@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Print a compact summary of the strategy layer (standalone; works with or without an active context).
+#
+# Usage  str-status
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+exec python3 - "$CTX_STRATEGY" "$CTX_CODE" "$CTX_BIN" "$CTX_DATA" <<'PY'
+import datetime
+import os
+import re
+import subprocess
+import sys
+
+strategy_dir, code_dir, bin_dir, data_dir = sys.argv[1:5]
+strategy_path = os.path.join(strategy_dir, "STRATEGY.md")
+today = datetime.date.today()
+today_s = today.isoformat()
+
+if not os.path.isdir(strategy_dir):
+    print("strategy  : (none) not configured. Run ctx-setup --strategy <path> (default ~/z-agent-data/strategy).")
+    sys.exit(0)
+
+real_dir = os.path.realpath(strategy_dir)
+if not os.path.isfile(strategy_path):
+    print("strategy  : %s (not initialized)" % real_dir)
+    print("  Run /z-str-init ($z-str-init in Codex) with plain text or .md/.csv files to populate strategy data.")
+    sys.exit(0)
+
+with open(strategy_path, encoding="utf-8", errors="replace") as f:
+    text = f.read()
+
+fm = {}
+m = re.match(r"---\n(.*?)\n---\n", text, re.S)
+if m:
+    for line in m.group(1).splitlines():
+        if ":" in line:
+            k, _, v = line.partition(":")
+            fm[k.strip()] = v.strip()
+
+body = re.sub(r"<!--.*?-->", "", text[m.end() if m else 0:], flags=re.S)
+layers_raw = fm.get("active_layers", "")
+layers = [x.strip() for x in re.split(r"[\s,\[\]]+", layers_raw) if x.strip()] if layers_raw else []
+as_of = fm.get("as_of", "?")
+review_by = fm.get("review_by", "?")
+
+print("strategy  : %s" % real_dir)
+print("as_of %s · review_by %s%s" % (as_of, review_by, " · layers: " + ", ".join(layers) if layers else ""))
+if review_by != "?" and review_by < today_s:
+    print("  ⚠ review_by (%s) has passed. Run /z-str-update to refresh." % review_by)
+
+
+def section(patterns):
+    rx = re.compile(r"^## (?:" + "|".join(patterns) + r")[ \t]*\n(.*?)(?=^## |\Z)", re.S | re.M | re.I)
+    hit = rx.search(body)
+    return [l for l in hit.group(1).strip().splitlines() if l.strip()] if hit else []
+
+
+focus = section(["Focus This Quarter", "Focus", "이번 분기 집중"])
+if focus:
+    print("\n--- Focus ---")
+    for line in focus:
+        print("  " + line)
+
+deadlines = section(["Deadlines & Gates", "Deadlines", "마감"])
+if deadlines and (not layers or "deadlines" in layers):
+    print("\n--- Deadlines & Gates ---")
+    for line in deadlines:
+        warn = ""
+        for ds in re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", line):
+            try:
+                d = datetime.date.fromisoformat(ds)
+                delta = (d - today).days
+                if delta < 0:
+                    warn = "  ⚠ overdue (%dd)" % (-delta)
+                elif delta <= 14:
+                    warn = "  ⚠ due in %dd" % delta
+            except ValueError:
+                pass
+        print("  %s%s" % (line, warn))
+
+nongoals = section(["Non-Goals", "Non-goals", "하지 않을 것"])
+if nongoals and (not layers or "non_goals" in layers):
+    print("\n--- Non-Goals ---")
+    for line in nongoals:
+        print("  " + line)
+
+# Verify referenced layer files exist.
+missing = []
+for key, layer in (("okr_file", "okr"), ("promo_file", "promo")):
+    rel = fm.get(key, "")
+    if rel and (not layers or layer in layers) and not os.path.isfile(os.path.join(strategy_dir, rel)):
+        missing.append("%s (%s)" % (key, rel))
+if missing:
+    print("\n  ⚠ Missing referenced files: %s" % ", ".join(missing))
+
+local_principles = os.path.join(strategy_dir, "principles.local.md")
+custom_principles = os.path.join(strategy_dir, "principles.md")
+core_principles = os.path.join(code_dir, "_template_strategy", "principles.md")
+primary_p = custom_principles if os.path.isfile(custom_principles) else core_principles
+pfiles = [p for p in (primary_p, local_principles) if os.path.isfile(p)]
+if pfiles:
+    print("\nprinciples: %s" % ", ".join(pfiles))
+
+# Report rubric gap count when promo layer and context workspaces are both available.
+if (not layers or "promo" in layers) and os.path.isdir(os.path.join(data_dir, "workspaces")):
+    p = subprocess.run([os.path.join(bin_dir, "ctx-impact"), "--gaps"], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    if p.returncode == 0:
+        gaps = [l for l in p.stdout.splitlines() if l.startswith("  rp:")]
+        print("rubric    : %d role-profile delta item(s) without recorded impact (run ctx-impact --gaps)" % len(gaps))
+PY

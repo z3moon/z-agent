@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Block large files because committed blobs stay in git history and are hard to strip before pushing.
+set -u
+
+LIMIT=$((5 * 1024 * 1024))
+fail=0
+
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  size=$(wc -c <"$f")
+  if [ "$size" -gt "$LIMIT" ]; then
+    printf 'pre-commit: %s (%s bytes) exceeds the 5MB limit.\n' "$f" "$size" >&2
+    fail=1
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACM)
+
+if [ "$fail" -ne 0 ]; then
+  echo "pre-commit: do not commit large artifacts. Use --no-verify only if intentional." >&2
+  exit 1
+fi

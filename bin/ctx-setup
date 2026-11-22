@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# Check whether this machine can run z-agent and fix what can be fixed safely. Idempotent.
+# Items requiring user input (git identity, install choices, context/strategy paths) are reported instead of guessed.
+#
+# Usage
+#   ctx-setup [--context <path>] [--strategy <path>]
+#             [--install [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]] [--test]
+#
+#   --context   Link .context to a context data repo (creates and git-inits if missing/empty; stops on non-empty non-git dir).
+#   --strategy  Link .strategy to a strategy data repo (creates and git-inits if missing/empty; stops on non-empty non-git dir).
+#   --install   Run ctx-install to install rules, skills, and hooks (forwards --tools/--with/--without).
+#   --test      Run tests/run at the end of the check.
+#
+# Output prefixes (one item per line)
+#   OK    Healthy
+#   FIX   Fixed by this script
+#   WARN  Usable, but requires user attention or recommendation
+#   FAIL  Must be fixed before use (exits 1)
+#   INFO  Optional feature status
+set -uo pipefail
+# Capture caller-provided CTX_STRATEGY before _ctx-lib.sh overwrites it.
+ENV_CTX_STRATEGY="${CTX_STRATEGY-}"
+# Allow broken .context so ctx-setup can report it as FAIL and repair it via --context.
+CTX_ALLOW_BROKEN_DATA=1
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+failed=0
+ok()   { printf 'OK   %s\n' "$*"; }
+fix()  { printf 'FIX  %s\n' "$*"; }
+warn() { printf 'WARN %s\n' "$*"; }
+bad()  { printf 'FAIL %s\n' "$*"; failed=1; }
+info() { printf 'INFO %s\n' "$*"; }
+
+# Expand leading ~ when passed inside quotes.
+abspath() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    "~"|"~/"*) printf '%s\n' "$HOME${1#\~}" ;;
+    *) printf '%s\n' "$PWD/$1" ;;
+  esac
+}
+
+# Only replace broken symlinks so live context or strategy targets are never redirected silently.
+link_dir() {
+  local link="$CTX_CODE/$1"
+  if [ "$(cd "$link" 2>/dev/null && pwd -P)" = "$2" ]; then
+    ok "$1 -> $2"
+    return
+  fi
+  if [ -L "$link" ] && [ ! -e "$link" ]; then
+    rm -f "$link"
+  elif [ -L "$link" ]; then
+    die "$link already points to $(readlink "$link"). To change it, confirm with the user, remove the symlink, and retry."
+  elif [ -e "$link" ]; then
+    die "$link exists as a regular file or directory. Leaving untouched."
+  fi
+  ln -s "$2" "$link"
+  fix "$1 -> $2"
+}
+
+setup_git_repo() {
+  local label="$1" link_name="$2" p
+  p="$(abspath "$3")"
+  [ ! -e "$p" ] || [ -d "$p" ] || die "not a directory: $p"
+  if [ -d "$p" ] && [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$p" && pwd -P)" ]; then
+    ok "$label repo $p (using existing git repo)"
+  elif [ -d "$p" ] && [ -n "$(ls -A "$p")" ]; then
+    die "$p is not empty and is not a git repo. Choose an empty directory or an existing git repo."
+  else
+    mkdir -p "$p" && git init -q "$p" || die "git init failed: $p"
+    fix "$label repo $p (created and initialized git repo)"
+  fi
+  link_dir "$link_name" "$(cd "$p" && pwd -P)"
+}
+
+CONTEXT_ARG=""
+STRATEGY_ARG=""
+DO_INSTALL=0
+DO_TEST=0
+HAS_INSTALL_OPT=0
+INSTALL_ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --context)  [ $# -ge 2 ] || die "--context requires a path."; CONTEXT_ARG="$2"; shift 2 ;;
+    --strategy) [ $# -ge 2 ] || die "--strategy requires a path."; STRATEGY_ARG="$2"; shift 2 ;;
+    --install)  DO_INSTALL=1; shift ;;
+    --test)     DO_TEST=1; shift ;;
+    --tools|--with|--without)
+      [ $# -ge 2 ] || die "$1 requires a value."
+      HAS_INSTALL_OPT=1
+      INSTALL_ARGS+=("$1" "$2")
+      shift 2 ;;
+    *) die "unknown argument: $1 (see usage in $0 header)" ;;
+  esac
+done
+[ "$DO_INSTALL" -eq 1 ] || [ "$HAS_INSTALL_OPT" -eq 0 ] \
+  || die "--tools, --with, and --without require --install."
+if [ -n "$CONTEXT_ARG$STRATEGY_ARG" ]; then
+  [ -z "$CONTEXT_ARG" ] || setup_git_repo context .context "$CONTEXT_ARG"
+  [ -z "$STRATEGY_ARG" ] || setup_git_repo strategy .strategy "$STRATEGY_ARG"
+  echo
+  # Re-exec so the check below resolves the newly created symlinks.
+  NEXT=()
+  [ "$DO_INSTALL" -eq 0 ] || NEXT+=(--install)
+  [ "$HAS_INSTALL_OPT" -eq 0 ] || NEXT+=("${INSTALL_ARGS[@]}")
+  [ "$DO_TEST" -eq 0 ] || NEXT+=(--test)
+  exec "$CTX_BIN/ctx-setup" ${NEXT[@]+"${NEXT[@]}"}
+fi
+
+origin() {
+  local link="$CTX_CODE/$1"
+  if [ -n "$3" ]; then echo "env $2, for testing"
+  elif [ -L "$link" ] && [ ! -e "$link" ]; then echo "broken link $link -> $(readlink "$link")"
+  elif [ -L "$link" ]; then echo "symlink $link"
+  elif [ -e "$link" ]; then echo "directory $link"
+  else echo "no $link"
+  fi
+}
+strategy="none"
+[ ! -d "$CTX_STRATEGY" ] || strategy="$(cd "$CTX_STRATEGY" && pwd -P)"
+
+os="$(uname -s)"
+echo "z-agent ($os)"
+echo "  code      $CTX_CODE (script location)"
+echo "  context   ${CTX_DATA:-none} ($(origin .context Z_AGENT_CONTEXT "${Z_AGENT_CONTEXT-}"))"
+echo "  strategy  $strategy ($(origin .strategy Z_AGENT_STRATEGY "${Z_AGENT_STRATEGY-}"))"
+echo
+
+[ -z "${Z_AGENT_CONTEXT-}" ] || warn "env Z_AGENT_CONTEXT is set ($Z_AGENT_CONTEXT). Test override; unset for normal use"
+[ -z "${Z_AGENT_STRATEGY-}" ] || warn "env Z_AGENT_STRATEGY is set ($Z_AGENT_STRATEGY). Test override; unset for normal use"
+[ -z "${AGENT_CONTEXT_DATA-}" ] || warn "env AGENT_CONTEXT_DATA is set ($AGENT_CONTEXT_DATA). Retired variable; unset it"
+[ -z "${AGENT_CONTEXT_STRATEGY-}" ] || warn "env AGENT_CONTEXT_STRATEGY is set ($AGENT_CONTEXT_STRATEGY). Retired variable; unset it"
+[ -z "${AGENT_CONTEXT_ROOT-}" ] || warn "env AGENT_CONTEXT_ROOT is set ($AGENT_CONTEXT_ROOT). Retired variable; unset it"
+[ -z "$ENV_CTX_STRATEGY" ] || warn "env CTX_STRATEGY is set ($ENV_CTX_STRATEGY). Retired variable; unset it"
+
+case "$os" in
+  Darwin) hint_git="xcode-select --install"; hint_py="xcode-select --install (or brew install python)" ;;
+  *)      hint_git="install git via your package manager"; hint_py="install python3 via your package manager" ;;
+esac
+
+ok "bash $BASH_VERSION"
+
+if v="$(git --version 2>/dev/null)"; then
+  # Strip vendor suffixes like "(Apple Git-154)" and compare major.minor only.
+  num="$(printf '%s' "$v" | sed -E 's/^git version ([0-9]+)\.([0-9]+).*/\1 \2/')"
+  set -- $num
+  if [ "${1:-0}" -gt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -ge 31 ]; }; then
+    ok "$v"
+  else
+    bad "$v. git 2.31+ is required (for rev-parse --path-format). $hint_git"
+  fi
+else
+  bad "git not found. $hint_git"
+fi
+
+if v="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2]); sys.exit(sys.version_info < (3, 7))' 2>/dev/null)"; then
+  ok "python3 $v"
+else
+  bad "python3 3.7+ is required${v:+ (found $v)}. $hint_py"
+fi
+
+if readlink -f / >/dev/null 2>&1; then
+  ok "readlink -f"
+else
+  bad "readlink -f is unavailable. macOS 12.3+ or GNU coreutils (brew install coreutils) is required"
+fi
+
+echo
+if [ -z "$CTX_DATA" ]; then
+  bad "$CTX_CODE/.context is a broken symlink ($(readlink "$CTX_CODE/.context")). If the context repo moved, ask the user for its path and run
+       $CTX_BIN/ctx-setup --context <path>"
+elif [ ! -d "$CTX_DATA/.git" ]; then
+  bad "context path $CTX_DATA is not a git repo. ctx-save commits changes, so it must be a git repo"
+else
+  if [ "$CTX_DATA" = "$CTX_CODE" ]; then
+    warn "$CTX_CODE/.context is missing, so context data is stored in the code repo. To separate it, ask the user for a path (default ~/z-agent-data/context) and run
+       $CTX_BIN/ctx-setup --context <path>"
+  fi
+
+  if ctx_has_git_identity; then
+    ok "git identity $(git -C "$CTX_DATA" config user.name) <$(git -C "$CTX_DATA" config user.email)>"
+  else
+    bad "git user.name / user.email is not configured (required by ctx-save).
+     Ask the user for their name, email, and scope (this repo only / global), then configure them.
+       this repo: git -C $CTX_DATA config user.name '<name>' && git -C $CTX_DATA config user.email '<email>'
+       global   : git config --global user.name '<name>' && git config --global user.email '<email>'"
+  fi
+
+  if ctx_data_wired; then
+    ok "core.hooksPath = $(ctx_hooks_path)"
+  else
+    ctx_wire_data_repo
+    fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard), playground exclude"
+  fi
+
+  url="$(git -C "$CTX_DATA" remote get-url origin 2>/dev/null || true)"
+  if [ -z "$url" ]; then
+    info "no origin remote on context repo; using local-only mode"
+  else
+    case "$url" in
+      git@github.com:*|ssh://git@github.com/*)
+        # GitHub SSH exits 1 even after authenticating, so match the output string instead.
+        ssh_out="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -T git@github.com 2>&1 || true)"
+        case "$ssh_out" in
+          *"successfully authenticated"*) ok "GitHub SSH auth ($url)" ;;
+          *) warn "GitHub SSH auth failed ($url). Only needed for push; add your SSH key to GitHub if you plan to push" ;;
+        esac ;;
+      *) info "origin = $url" ;;
+    esac
+  fi
+
+  # Skip symlinks so workspaces are not listed twice.
+  echo
+  found=0
+  for d in "$CTX_WS_ROOT"/*/; do
+    d="${d%/}"
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    found=1
+    ws="$(basename "$d")"
+    p="$(ctx_workspace_get "$ws" path)"
+    if [ -z "$p" ]; then
+      warn "workspace $ws is missing workspace.json. Owner path is unknown, so new workspaces will avoid this name"
+    elif [ -d "${p/#\~/$HOME}" ]; then
+      ok "workspace $ws -> $p"
+    else
+      warn "workspace $ws -> $p does not exist on this machine. Clone at that path to reuse this workspace"
+    fi
+  done
+  [ "$found" -eq 1 ] || info "no workspaces yet; ctx-start creates one in your first worktree"
+fi
+
+echo
+CODE_LINK="$HOME/.config/z-agent/.code"
+code_real="$(cd "$CODE_LINK" 2>/dev/null && pwd -P || true)"
+if [ "$DO_INSTALL" -eq 1 ]; then
+  if [ -L "$CODE_LINK" ] && [ -e "$CODE_LINK" ] && [ "$code_real" != "$CTX_CODE" ]; then
+    bad "$CODE_LINK points to another clone ($(readlink "$CODE_LINK")); skipped install. To switch to this clone, confirm with the user, remove that symlink, and retry"
+  elif [ -e "$CODE_LINK" ] && [ ! -L "$CODE_LINK" ]; then
+    bad "$CODE_LINK exists as a regular file or directory; skipped install"
+  elif "$CTX_BIN/ctx-install" ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}; then
+    ok "rules, skills, and hooks installed (any WARN lines above were intentionally skipped; notify the user)"
+  else
+    bad "failed to install rules, skills, and hooks"
+  fi
+else
+  if [ -L "$CODE_LINK" ] && [ ! -e "$CODE_LINK" ]; then
+    bad "$CODE_LINK points to a missing path ($(readlink "$CODE_LINK")). If the clone moved, run $CTX_BIN/ctx-setup --install"
+  elif [ -L "$CODE_LINK" ] && [ "$code_real" != "$CTX_CODE" ]; then
+    warn "sessions use another clone ($(readlink "$CODE_LINK")). To switch to this clone, confirm with the user, remove $CODE_LINK, and run $CTX_BIN/ctx-setup --install"
+  elif [ -e "$CODE_LINK" ] && [ ! -L "$CODE_LINK" ]; then
+    bad "$CODE_LINK exists as a regular file or directory. Leaving untouched"
+  elif "$CTX_BIN/ctx-install" --check; then
+    ok "rules, skills, and hooks installed (any WARN lines above were intentionally skipped; notify the user)"
+  else
+    warn "rules, skills, and hooks are not installed or incomplete. Ask the user and run $CTX_BIN/ctx-setup --install"
+  fi
+fi
+
+echo
+if [ -f "$CTX_STRATEGY/STRATEGY.md" ]; then
+  ok "strategy layer active ($strategy)"
+elif [ -d "$CTX_STRATEGY" ]; then
+  info "strategy repo linked ($strategy), not initialized yet. Run /z-str-init (\$z-str-init in Codex) in a session to add OKRs, deadlines, and rubrics (plain text or .md/.csv files)"
+elif [ -L "$CTX_CODE/.strategy" ]; then
+  warn "$CTX_CODE/.strategy is a broken symlink ($(readlink "$CTX_CODE/.strategy")). If it moved, run $CTX_BIN/ctx-setup --strategy <path>"
+else
+  info "no strategy layer; running without goal checks. To enable, run $CTX_BIN/ctx-setup --strategy <path> (default ~/z-agent-data/strategy)"
+fi
+
+if [ "$DO_TEST" -eq 1 ]; then
+  echo
+  if [ ! -x "$CTX_CODE/tests/run" ]; then
+    bad "tests/run not found ($CTX_CODE/tests/run)"
+  else
+    test_out="$("$CTX_CODE/tests/run" 2>&1)"
+    test_rc=$?
+    test_sum="$(printf '%s\n' "$test_out" | tail -n 1)"
+    if [ "$test_rc" -eq 0 ]; then
+      ok "tests/run $test_sum"
+    else
+      printf '%s\n' "$test_out"
+      bad "tests/run failed (rc=$test_rc${test_sum:+, $test_sum})"
+    fi
+  fi
+fi
+
+echo
+if [ "$failed" -ne 0 ]; then
+  echo "Resolve FAIL items and run again."
+  exit 1
+fi
+echo "Essential checks passed."

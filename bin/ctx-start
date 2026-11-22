@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# Run the session startup sequence in one command (ctx-init if needed, ctx-session, ctx-workspace, ctx-status).
+# Enforces an output budget (9000 bytes, 240 lines) so agent tools do not truncate the middle.
+# Blocks over budget spill into 00_playground/ctx-start-*.txt and are listed under Files to read.
+#
+# Usage  ctx-start [--session <conversation-ID>] [--topic <topic>] [--rebind] [--existing continue|keep]
+#   --session   ID written to HANDOFF sessions (omitting generates YYYY-MM-DD-N).
+#   --topic     Topic to bind in dir mode (disallowed in worktrees).
+#   --rebind    Confirm moving an already-bound session ID to --topic (dir mode only).
+#   --existing  User choice when an unlinked worktree meets a same-name context (forwarded to ctx-init).
+#
+#   When user selection is needed, nothing is written and exit code is 0 with first line
+#     "ctx-start: choose a topic ..."
+#     "ctx-start: choose how to handle existing context ..."
+#     "ctx-start: confirm switching topic ..."
+set -uo pipefail
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+BUDGET_BYTES=9000
+BUDGET_LINES=240
+
+SESSION=""
+TOPIC=""
+EXISTING=""
+REBIND=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session) [ $# -ge 2 ] || die "--session requires an ID."; SESSION="$2"; shift 2 ;;
+    --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
+    --rebind) REBIND=1; shift ;;
+    --existing) [ $# -ge 2 ] || die "--existing requires continue or keep."; EXISTING="$2"; shift 2 ;;
+    *) die "unknown argument: $1 (see usage in $0 header)" ;;
+  esac
+done
+case "$EXISTING" in ""|continue|keep) ;; *) die "--existing must be continue or keep: $EXISTING" ;; esac
+[ "$REBIND" -eq 0 ] || [ -n "$TOPIC" ] || die "--rebind requires --topic."
+
+INIT_OUT=""
+TARGET=""
+TABLE=""
+SAME=""
+REBIND_INFO=""
+DIRTY=""
+MODE=""
+if ctx_is_linked_worktree; then
+  [ -z "$TOPIC" ] || die "worktrees do not use topics (--topic $TOPIC): $PWD"
+  WLINK="$(ctx_worktree_root)/.agent-context"
+  if [ ! -e "$WLINK" ]; then
+    # Ask the user on a same-name worktree context (B5); let ctx-init fail on topic or non-context collisions.
+    if [ -z "$EXISTING" ] && [ ! -L "$WLINK" ] && [ "$( (ctx_resolve && ctx_same_name "$CTX_DIR") 2>/dev/null)" = worktree ]; then
+      MODE=existing
+    elif ! INIT_OUT="$("$CTX_BIN/ctx-init" ${EXISTING:+--existing "$EXISTING"} 2>&1)"; then
+      printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
+      exit 1
+    fi
+  fi
+  ctx_resolve
+  if [ "$MODE" = existing ]; then
+    H="$CTX_DIR/HANDOFF.md"
+    SAME="$(printf '%s\t' "$CTX_DIR" "$(ctx_fm_get "$H" branch)" "$(ctx_fm_get "$H" status)" "$(ctx_fm_get "$H" updated)" \
+      "$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD 2>/dev/null)" "$CTX_WORKTREE" \
+      "$(ctx_free_name "$CTX_WS_DIR" "$CTX_BRANCH_DIR")" "$CTX_WS" "$CTX_BRANCH_DIR")"
+    # No context link exists yet, so spill oversized blocks into the workspace playground.
+    SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WS_DIR" CTX_DIR="$CTX_WS_DIR"
+  else
+    MODE=worktree SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WORKTREE/.agent-context"
+  fi
+else
+  # Skip directories without dir mode enabled (including bare repos and inside .git).
+  ROOT="$(ctx_dir_root 2>/dev/null)" || ROOT=""
+  if [ -z "$ROOT" ] || { [ ! -L "$ROOT/.agent-context" ] && [ ! -e "$ROOT/.agent-context" ]; }; then
+    printf 'ctx-start: skip (not a linked worktree) %s\n' "$PWD"
+    exit 0
+  fi
+  [ -z "$EXISTING" ] || die "--existing is only used in worktrees: $PWD"
+  ctx_resolve_dir_on
+  [ -z "$TOPIC" ] || ctx_check_topic "$TOPIC"
+  ENV_SID="$(ctx_session_id)" || exit 1
+  SID="${SESSION:-$ENV_SID}"
+  [ -z "$SID" ] || ctx_is_ascii_id "$SID" \
+    || die "session ID must use ASCII letters, digits, ._- and start with a letter or digit: $SID"
+  PICK="$(ctx_topic pick "$CTX_WS_DIR" "$TOPIC" "$SID")" || exit 1
+  case "$PICK" in
+    *$'\t'*) TARGET="${PICK%%$'\t'*}" REBIND_FROM="${PICK#*$'\t'}" ;;
+    *) TARGET="$PICK" REBIND_FROM="" ;;
+  esac
+  if [ -z "$TARGET" ]; then
+    TABLE="$(ctx_topic table "$CTX_WS_DIR" "$SID")" || exit 1
+    MODE=choose NAME="$CTX_WS" LINK="$CTX_ROOT/.agent-context" CTX_DIR="$CTX_WS_DIR"
+  else
+    if [ -n "$ENV_SID" ] && [ "$ENV_SID" != "$SID" ]; then
+      # Subsequent ctx-* calls check ENV_SID, so verify upfront that ENV_SID will not conflict after binding.
+      ERR="$(ctx_topic find "$CTX_WS_DIR" "$TARGET" "$ENV_SID" 2>&1 >/dev/null)" || die "${ERR#ctx: }
+  env session ID ($ENV_SID) differs from --session ($SID). Other ctx-* commands check the env ID, so nothing was bound."
+    fi
+    if [ -n "$REBIND_FROM" ] && [ "$REBIND" -eq 0 ]; then
+      # Scope status to the old topic so dirty files in sibling topics do not trigger a save.
+      DIRTY="$(git -C "$CTX_DATA" --no-optional-locks status --porcelain -uall -- "workspaces/$CTX_WS/$REBIND_FROM" 2>/dev/null || true)"
+      REBIND_INFO="$(printf '%s\t%s' "$REBIND_FROM" "$CTX_WS")"
+      MODE=rebind NAME="$CTX_WS" LINK="$CTX_ROOT/.agent-context" CTX_DIR="$CTX_WS_DIR"
+    else
+      MODE=dir NAME="$CTX_WS/$TARGET" LINK="$CTX_ROOT/.agent-context/$TARGET" CTX_DIR="$CTX_WS_DIR/$TARGET"
+    fi
+  fi
+fi
+
+exec python3 - "$CTX_BIN" "$SID" "$BUDGET_BYTES" "$BUDGET_LINES" "$NAME" "$LINK" "$CTX_DIR" "$CTX_STRATEGY" \
+    "$INIT_OUT" "$MODE" "$TARGET" "$TABLE" "$SAME" "$REBIND_INFO" "$DIRTY" <<'PY'
+import os, subprocess, sys
+bin_dir, sid, budget_b, budget_l, name, link, ctx_dir, strategy, init, mode, topic, table, same, rebind_info, dirty = sys.argv[1:16]
+budget_b, budget_l = int(budget_b), int(budget_l)
+
+
+def run(script, *args):
+    p = subprocess.run([os.path.join(bin_dir, script)] + list(args), stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    return p.stdout, p.returncode == 0
+
+
+topic_arg = ["--topic", topic] if topic else []
+session, ok_session, ws, ok_ws, status, ok_status = "", True, "", True, "", True
+asking = mode in ("choose", "existing", "rebind")
+# Run ctx-workspace concurrently because it only reads AGENTS.md and lessons.
+ws_proc = None
+if mode != "rebind":
+    ws_proc = subprocess.Popen([os.path.join(bin_dir, "ctx-workspace")], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+if not asking:
+    session, ok_session = run("ctx-session", *(topic_arg + ([sid] if sid else [])))
+    status, ok_status = run("ctx-status", *topic_arg)
+if ws_proc is not None:
+    out, _ = ws_proc.communicate()
+    ws, ok_ws = out.decode("utf-8", "replace"), ws_proc.returncode == 0
+
+# Prefer the symlink path so tools that restrict reads outside the workspace can open files cleanly.
+# Fall back to the resolved path when the symlink points somewhere else.
+base, warn = link, ""
+if os.path.realpath(link) != os.path.realpath(ctx_dir):
+    base = ctx_dir
+    target = os.readlink(link) if os.path.islink(link) else "a non-symlink directory"
+    warn = "⚠ %s points to %s. Paths below use the resolved context. Notify the user.\n" % (link, target)
+pg = os.path.join(base, "00_playground")
+head = ["ctx-start: %s\n" % name, warn]
+head += [t.rstrip("\n") + "\n" for t in (init, session) if t]
+handoff = os.path.join(base, "HANDOFF.md")
+code_dir = os.path.dirname(bin_dir)
+if os.path.isfile(os.path.join(strategy, "STRATEGY.md")):
+    custom_p = os.path.join(strategy, "principles.md")
+    core_p = os.path.join(code_dir, "_template_strategy", "principles.md")
+    local_p = os.path.join(strategy, "principles.local.md")
+    strategy_files = [p for p in (
+        os.path.join(strategy, "STRATEGY.md"),
+        custom_p if os.path.isfile(custom_p) else core_p,
+        local_p,
+    ) if os.path.isfile(p)]
+else:
+    strategy_files = []
+hint = "ctx-workspace and ctx-status"
+if mode == "choose":
+    # Place the topic list ahead of workspace so it stays visible even if workspace spills.
+    rows = [r.split("\t") for r in table.split("\n") if r]
+    dup = sorted(r[0] for r in rows if r[2] == "1")
+    why = ("session ID %s is bound to multiple topics" % sid if dup
+           else "this session is not bound to a topic" if rows
+           else "no topics exist")
+    cmd = os.path.join(bin_dir, "ctx-start") + (" --session " + sid if sid else "") + " --topic <topic>"
+    head = ["ctx-start: choose a topic (%s, %s)\n" % (name, why)]
+    if dup:
+        head.append("⚠ Session ID %s is bound to multiple topics (%s). Binding to the chosen topic removes this ID from the others.\n"
+                    % (sid, ", ".join(dup)))
+    head.append("Next: ask the user to pick a topic from the list below and run %s.\n" % cmd)
+    head.append("      To create a new topic, the user runs /z-ctx-on <topic>.\n")
+    width = max([len(r[0]) for r in rows] + [0])
+    listing = ["--- Topics (%d, most recently updated first) ---\n" % len(rows)]
+    listing += ["  %s  %s  %s\n" % (r[0].ljust(width), r[1], r[3]) for r in rows] or ["  (none)\n"]
+    blocks = [("topics", "".join(listing), os.path.join(pg, "ctx-start-topics.txt")),
+              ("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt"))]
+    handoff, strategy_files, hint = None, [], "ctx-workspace"
+elif mode == "existing":
+    edir, ebranch, estatus, eupdated, cbranch, wt, keep, ws_name, cname = (same.split("\t") + [""] * 9)[:9]
+    start = os.path.join(bin_dir, "ctx-start") + (" --session " + sid if sid else "")
+    head = ["ctx-start: choose how to handle existing context (%s, %s)\n"
+            % (name, "same branch" if ebranch == cbranch else "different branch")]
+    head.append("Existing context: %s (branch %s, status %s, updated %s)\n"
+                % (edir, ebranch or "?", estatus or "?", eupdated or "?"))
+    head.append("Current worktree: %s (branch %s). No link exists, so nothing was written.\n" % (wt, cbranch or "?"))
+    head.append("Next: ask the user to choose one of the three options below and run its command.\n")
+    choices = {
+        "continue": "Continue here: %s --existing continue" % start,
+        "archive": "Archive the existing context and start fresh: follow the archive flow with %s -w %s %s --merged|--abandoned, then run %s"
+                   % (os.path.join(bin_dir, "ctx-archive"), ws_name, cname, start),
+        "keep": "Keep the existing context and start fresh (%s): %s --existing keep" % (keep, start),
+    }
+    order = ["continue", "archive", "keep"] if ebranch == cbranch else ["archive", "continue", "keep"]
+    head += ["  %d. %s\n" % (i + 1, choices[k]) for i, k in enumerate(order)]
+    blocks = [("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt"))]
+    handoff, strategy_files, hint = None, [], "ctx-workspace"
+elif mode == "rebind":
+    old_topic, ws_name = (rebind_info.split("\t") + [""] * 2)[:2]
+    dirty_lines = [l for l in dirty.splitlines() if l]
+    prefix = "workspaces/%s/%s/" % (ws_name, old_topic)
+    start = os.path.join(bin_dir, "ctx-start") + (" --session " + sid if sid else "") + " --topic %s --rebind" % topic
+    save = os.path.join(bin_dir, "ctx-save") + ' --topic %s "<summary>"' % old_topic
+    head = ["ctx-start: confirm switching topic (%s, %s -> %s)\n" % (ws_name, old_topic, topic)]
+    head.append("Session ID %s is already bound to topic %s. Nothing was written.\n" % (sid, old_topic))
+    if dirty_lines:
+        noun = "file" if len(dirty_lines) == 1 else "files"
+        head.append("Uncommitted changes in %s (%d %s):\n" % (old_topic, len(dirty_lines), noun))
+        for l in dirty_lines[:20]:
+            head.append("  %s\n" % l.replace(prefix, ""))
+        if len(dirty_lines) > 20:
+            head.append("  ... (+%d more)\n" % (len(dirty_lines) - 20))
+        head.append("Next: ask the user whether to switch from %s to %s (Yes / No).\n" % (old_topic, topic))
+        head.append("  Yes: save uncommitted changes in %s first (%s), then run %s\n" % (old_topic, save, start))
+    else:
+        head.append("Uncommitted changes in %s: none.\n" % old_topic)
+        head.append("Next: ask the user whether to switch from %s to %s (Yes / No).\n" % (old_topic, topic))
+        head.append("  Yes: run %s\n" % start)
+    head.append("  No : keep topic %s and run nothing.\n" % old_topic)
+    blocks = []
+    handoff, strategy_files, hint = None, [], "ctx-status --topic " + old_topic
+else:
+    if mode == "dir":
+        head.append("Topic for this session: %s. Pass --topic %s to ctx-* commands, and edit context files only under %s.\n"
+                    % (topic, topic, base))
+        hint = "ctx-workspace and ctx-status --topic " + topic
+    # Put workspace rules and lessons ahead of status so they stay inline whenever budget is tight.
+    blocks = [("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt")),
+              ("ctx-status", status, os.path.join(pg, "ctx-start-status.txt"))]
+handoff_size = "missing"
+if handoff and os.path.isfile(handoff):
+    with open(handoff, encoding="utf-8", errors="replace") as f:
+        handoff_size = "%d lines" % sum(1 for _ in f)
+
+
+def nbytes(s):
+    return len(s.encode())
+
+
+def render(moved):
+    out = list(head)
+    read = ["1. %s (%s). Read this first\n" % (handoff, handoff_size)] if handoff else []
+    for label, text, path in blocks:
+        if label in moved:
+            read.append("%d. %s (%s output %d bytes, moved over budget)\n" % (len(read) + 1, path, label, nbytes(text)))
+    if strategy_files:
+        read.append("%d. %s (skip if already read via global instructions)\n" % (len(read) + 1, ", ".join(strategy_files)))
+    if read:
+        out.append("\n--- Files to read (read in order to the end) ---\n")
+        out += read
+    for label, text, path in blocks:
+        out.append("\n")
+        out.append("--- %s output moved to %s ---\n" % (label, path) if label in moved else text.rstrip("\n") + "\n")
+    return "".join(out)
+
+
+def footer(nb, nl):
+    return ("\n--- ctx-start output %d bytes, %d lines (budget %d bytes, %d lines) ---\n"
+            "If truncated, run %s separately.\n" % (nb, nl, budget_b, budget_l, hint))
+
+
+def fits(body):
+    s = body + footer(10 ** 6, 10 ** 4)
+    return nbytes(s) <= budget_b and s.count("\n") <= budget_l
+
+
+moved = set(label for label, _, _ in blocks)
+for label, _, _ in blocks:
+    if fits(render(moved - {label})):
+        moved.discard(label)
+body = render(moved)
+
+for label, text, path in blocks:
+    if label in moved:
+        if not os.path.isdir(pg):
+            os.makedirs(pg)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.rstrip("\n") + "\n")
+    elif os.path.exists(path):
+        # Remove stale spill files from earlier runs once the block fits inline again.
+        os.remove(path)
+
+# Iterate to a fixed point because the byte count in the footer includes its own digits.
+nl = body.count("\n") + footer(0, 0).count("\n")
+nb = nbytes(body)
+total = nb
+while nb + nbytes(footer(total, nl)) != total:
+    total = nb + nbytes(footer(total, nl))
+sys.stdout.buffer.write((body + footer(total, nl)).encode())
+sys.exit(0 if ok_session and ok_ws and ok_status else 1)
+PY

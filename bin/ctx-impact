@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Aggregate `## ★ Impact:` entries across all workspaces (including _archive/).
+# Computed on demand so archiving or backfilling never causes drift.
+#
+# Usage  ctx-impact [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by kr|rp|branch] [--gaps]
+#   --by    Grouping key (default kr)
+#   --gaps  Show role-profile delta items with no recorded evidence
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+python3 - "$CTX_WS_ROOT" "$CTX_STRATEGY" "$@" <<'PY'
+import argparse, collections, glob, os, re, sys
+
+ws_root, strategy_dir = sys.argv[1:3]
+promo_dir = os.path.join(strategy_dir, "promo")
+ap = argparse.ArgumentParser(prog="ctx-impact")
+ap.add_argument("--since", default="")
+ap.add_argument("--until", default="9999")
+ap.add_argument("--by", choices=("kr", "rp", "branch"), default="kr")
+ap.add_argument("--gaps", action="store_true")
+opt = ap.parse_args(sys.argv[3:])
+
+FIELDS = {
+    "kr": "kr",
+    "change": "change", "변화": "change",
+    "evidence": "evidence", "증거": "evidence",
+    "rp": "rp",
+    "beneficiary": "who", "수혜자·증언": "who",
+    "date": "date", "날짜": "date",
+}
+IMPACT_HEAD = re.compile(r"## ★ (?:(?i:impact)|성과)\s*:\s*(.*)$")
+MEASURED_EN = re.compile(r"(?i)measured(?=$|[\s—–:-])")
+
+
+def is_measured(change):
+    return change.startswith("실측") or bool(MEASURED_EN.match(change))
+
+
+def find_checklist(strategy, promo):
+    sp = os.path.join(strategy, "STRATEGY.md")
+    if os.path.isfile(sp):
+        with open(sp, encoding="utf-8", errors="replace") as f:
+            m = re.match(r"---\n(.*?)\n---\n", f.read(), re.S)
+        if m:
+            for line in m.group(1).splitlines():
+                if line.startswith("promo_file:"):
+                    rel = line.split(":", 1)[1].strip()
+                    p = os.path.join(strategy, rel)
+                    if rel and os.path.isfile(p):
+                        return p
+    p = os.path.join(promo, "checklist.md")
+    if os.path.isfile(p):
+        return p
+    matches = sorted(glob.glob(os.path.join(promo, "*checklist*.md")))
+    return matches[0] if matches else p
+
+
+def split_ids(s):
+    return [x for x in re.split(r"[\s,]+", s) if x]
+
+entries = []
+for path in sorted(glob.glob(os.path.join(ws_root, "*", "**", "history", "*.md"), recursive=True)):
+    # Skip compatibility symlinks so the same workspace is not counted twice.
+    if os.path.islink(os.path.join(ws_root, os.path.relpath(path, ws_root).split(os.sep)[0])):
+        continue
+    name = os.path.basename(path)
+    date = name[:10]
+    rel = os.path.relpath(os.path.dirname(os.path.dirname(path)), ws_root)
+    cur, fenced = None, False
+    with open(path) as f:
+        for line in f:
+            if line.startswith("```"):
+                fenced = not fenced
+            if fenced:
+                continue
+            hm = IMPACT_HEAD.match(line)
+            if hm:
+                cur = {"date": date, "branch": rel, "title": hm.group(1).strip(),
+                       "kr": [], "rp": [], "change": "", "evidence": "", "who": ""}
+                entries.append(cur)
+            elif line.startswith("#"):
+                cur = None
+            elif cur is not None:
+                m = re.match(r"- ([^:]+):\s*(.*)", line.strip())
+                if m:
+                    key = FIELDS.get(m.group(1).strip().lower())
+                    if key:
+                        val = m.group(2).strip()
+                        cur[key] = split_ids(val) if key in ("kr", "rp") else val
+
+# Backfilled entries carry a Date field so date-range filtering uses the landing date.
+entries = [e for e in entries if opt.since <= e["date"] <= opt.until]
+
+if opt.gaps:
+    checklist = find_checklist(strategy_dir, promo_dir)
+    if not os.path.isfile(checklist):
+        sys.exit("ctx-impact: checklist not found: " + checklist)
+    have = collections.Counter(r for e in entries for r in e["rp"])
+    print("Role-profile gaps without evidence (%s ~ %s)" % (opt.since or "start", opt.until))
+    with open(checklist) as f:
+        for line in f:
+            cols = [c.strip() for c in line.split("|")]
+            if len(cols) > 3 and cols[1].startswith("rp:") and any("Δ" in c for c in cols[3:]) and not have[cols[1]]:
+                print("  %-8s %s" % (cols[1], cols[2]))
+    sys.exit(0)
+
+groups = collections.defaultdict(list)
+for e in entries:
+    keys = {"kr": e["kr"], "rp": e["rp"], "branch": [e["branch"]]}[opt.by] or ["(untagged)"]
+    for k in keys:
+        groups[k].append(e)
+
+measured = sum(1 for e in entries if is_measured(e["change"]))
+print("★ Impact %d (measured %d · estimated %d) · %s ~ %s · by %s"
+      % (len(entries), measured, len(entries) - measured, opt.since or "start", opt.until, opt.by))
+for k in sorted(groups, key=lambda k: (-len(groups[k]), k)):
+    print()
+    print("[%s] %d" % (k, len(groups[k])))
+    for e in sorted(groups[k], key=lambda e: e["date"]):
+        tag = "measured" if is_measured(e["change"]) else "estimated"
+        print("  %s %s %s" % (e["date"], tag, e["title"]))
+        print("      %s · evidence: %s" % (e["branch"], e["evidence"] or "(none)"))
+PY

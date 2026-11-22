@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Print the workspace AGENTS.md and applicable lessons for the current context without modifying files.
+#
+# Usage  ctx-workspace [--topic <topic>]
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+ctx_take_topic "$@"
+ctx_resolve_ws "$CTX_TOPIC_ARG"
+f="$CTX_WS_DIR/AGENTS.md"
+echo "--- workspace AGENTS.md ($f) ---"
+if [ "$CTX_MODE" = dir ]; then
+  echo "Shared guidelines for this directory's workspace. Apply for the entire session."
+else
+  echo "Shared guidelines for this worktree's workspace. Apply for the entire session."
+fi
+echo
+if [ -f "$f" ]; then
+  cat "$f"
+else
+  echo "(none)"
+fi
+
+lessons="$(python3 "$CTX_BIN/_ctx_lessons.py" render "$CTX_WS_DIR/lessons" "$CTX_CHECKOUT")"
+if [ -n "$lessons" ]; then
+  printf '\n%s\n' "$lessons"
+fi

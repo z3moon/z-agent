@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Test ctx-hook SessionStart integration for Antigravity, Claude, and Codex.
+# Verifies injection, skip/subagent/bad-input/failure/timeout handling, pre-check, and bounded logging.
+#
+# Usage  tests/test_hook.sh
+set -u
+BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
+SRC="$(cd "$BIN/.." && pwd -P)"
+S=$(mktemp -d /tmp/ctxtest.XXXX)
+S=$(cd "$S" && pwd -P)
+trap 'rm -rf "$S"' EXIT
+unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID CTX_HOOK_LIMIT
+unset Z_AGENT_CONTEXT Z_AGENT_STRATEGY AGENT_CONTEXT_DATA AGENT_CONTEXT_STRATEGY AGENT_CONTEXT_ROOT CTX_STRATEGY
+export HOME=$S/home
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+pass=0; fail=0
+ok()  { echo "PASS $*"; pass=$((pass+1)); }
+bad() { echo "FAIL $*"; fail=$((fail+1)); }
+MARK='[z-agent hook]'
+
+# Simulate an installed clone with .context symlink so test override notices do not enter hook output.
+mkcode() {
+  mkdir -p "$1"
+  cp -R "$SRC/bin" "$SRC/rules" "$SRC/skills" "$SRC/.githooks" "$SRC"/_template_* "$1/"
+  ln -s "$S/data" "$1/.context"
+  ln -s "$S/strat" "$1/.strategy"
+}
+mkdir -p "$HOME" "$S/data" "$S/strat" "$S/plain"
+git init -q -b main "$S/data" && git -C "$S/data" commit -q --allow-empty -m seed
+C=$S/code; mkcode "$C"
+LOG=$HOME/.local/state/z-agent/hook.log
+git init -q -b main "$HOME/repo" && git -C "$HOME/repo" commit -q --allow-empty -m init
+WT=$HOME/wt-a
+git -C "$HOME/repo" worktree add -q -b wt-a "$WT" main
+H=$S/data/workspaces/repo/wt-a/HANDOFF.md
+
+hk() {
+  out=$(printf '%s' "$2" | "${3:-$C/bin/ctx-hook}" "$1" 2>"$S/hook.err"); rc=$?
+}
+agy() { printf '{"conversationId": "%s", "workspacePaths": ["%s"]%s}' "$1" "$2" "${3-}"; }
+std() { printf '{"session_id": "%s", "cwd": "%s", "hook_event_name": "SessionStart", "source": "startup"}' "$1" "$2"; }
+amsg() {
+  python3 -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+assert isinstance(d, dict) and set(d) <= {"injectSteps"}
+sys.stdout.write("".join(s["systemMessage"]["systemMessage"] for s in d.get("injectSteps", [])))' <<<"$1"
+}
+marked() { case "$1" in "$MARK"*) return 0 ;; esac; return 1; }
+lastlog() { tail -n 1 "$LOG" 2>/dev/null; }
+nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
+
+# Skipped directories
+good=1
+for d in "$HOME/repo" "$S/plain"; do
+  for t in claude codex; do
+    hk $t "$(std sid-n "$d")"; [ $rc -eq 0 ] && [ -z "$out" ] || good=0
+  done
+  hk antigravity "$(agy sid-n "$d")"; [ $rc -eq 0 ] && [ "$out" = "{}" ] || good=0
+done
+if [ $good -eq 1 ] && grep -q ' antigravity skip ' "$LOG" && grep -q ' codex skip ' "$LOG"; then
+  ok "non-context directories inject nothing (Antigravity emits {})"; else bad "skip [$out] $(cat "$S/hook.err" "$LOG")"; fi
+
+# Worktree injection
+hk claude "$(std sid-c "$WT")"
+l1=$(sed -n 1p <<<"$out"); l2=$(sed -n 2p <<<"$out")
+n=$(nbytes "$out"); m=$(nbytes "$l1")
+if [ $rc -eq 0 ] && marked "$out" && grep -q 'sid-c' <<<"$l1" && [ "$l2" = "ctx-start: repo/wt-a" ] \
+   && grep -qx 'ctx-session: sid-c added' <<<"$out" && grep -qx '  - sid-c' "$H" \
+   && [ "$n" -le $((9000 + m + 1)) ] && ! grep -q '^ctx: ' <<<"$out" && lastlog | grep -q ' claude start parent=- sid=sid-c src=startup '; then
+  ok "worktree emits marker line followed by ctx-start output (${n} bytes)"; else bad "worktree claude rc=$rc $out $(cat "$S/hook.err")"; fi
+
+hk antigravity "$(agy sid-j "$WT")"
+msg=$(amsg "$out"); jrc=$?
+if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && marked "$msg" && grep -qx 'ctx-session: sid-j added' <<<"$msg" \
+   && grep -qx '  - sid-j' "$H" && lastlog | grep -q ' antigravity start parent=no sid=sid-j '; then
+  ok "Antigravity wraps output in injectSteps systemMessage"; else bad "worktree antigravity rc=$rc/$jrc $out"; fi
+
+hk codex "$(std sid-x "$WT")"
+if [ $rc -eq 0 ] && marked "$out" && grep -qx 'ctx-session: sid-x added' <<<"$out" && lastlog | grep -q ' codex start '; then
+  ok "Codex emits plain text"; else bad "worktree codex rc=$rc $out"; fi
+
+# Dir mode
+N=$HOME/notes; mkdir -p "$N"
+(cd "$N" && "$C/bin/ctx-init" --on --topic a >/dev/null 2>&1 && "$C/bin/ctx-init" --on --topic b >/dev/null 2>&1)
+hk claude "$(std sid-d "$N")"
+l2=$(sed -n 2p <<<"$out")
+if [ $rc -eq 0 ] && marked "$out" && [ "${l2#ctx-start: choose a topic}" != "$l2" ] \
+   && grep -qF -- '--session sid-d --topic <topic>' <<<"$out" && ! grep -rqx '  - sid-d' "$S/data/workspaces/notes"; then
+  ok "multiple topics emit choose-a-topic output without binding"; else bad "dir mode choose rc=$rc $out"; fi
+
+N1=$HOME/one; mkdir -p "$N1"
+(cd "$N1" && "$C/bin/ctx-init" --on >/dev/null 2>&1)
+hk codex "$(std sid-q "$N1")"
+if [ $rc -eq 0 ] && marked "$out" && grep -q '^Topic for this session: main' <<<"$out" && grep -qx '  - sid-q' "$S/data/workspaces/one/main/HANDOFF.md"; then
+  ok "single topic binds automatically with session ID"; else bad "dir mode bind rc=$rc $out"; fi
+
+out=$(std sid-e "$N1" | ANTIGRAVITY_CONVERSATION_ID=other "$C/bin/ctx-hook" codex 2>/dev/null); rc=$?
+if [ $rc -eq 0 ] && [ -z "$out" ] && lastlog | grep -q ' codex fail rc=1 ' && ! grep -qx '  - sid-e' "$S/data/workspaces/one/main/HANDOFF.md"; then
+  ok "conflicting session env var injects nothing"; else bad "env conflict rc=$rc $out $(lastlog)"; fi
+
+# Subagent
+before=$(cat "$H")
+hk antigravity "$(agy sid-sub "$WT" ', "parentConversationId": "sid-j"')"
+if [ $rc -eq 0 ] && [ "$out" = "{}" ] && [ "$(cat "$H")" = "$before" ] && lastlog | grep -q ' antigravity subagent parent=yes '; then
+  ok "Antigravity subagent skips ctx-start"; else bad "subagent rc=$rc $out $(lastlog)"; fi
+
+# Invalid stdin or missing path/session ID
+good=1
+for t in antigravity claude codex; do
+  want=""; [ $t = antigravity ] && want="{}"
+  for inp in "" "not json" "[]" '"x"' '{"cwd": 5, "session_id": 5, "conversationId": 5}' "{\"cwd\": \"$WT\"}" \
+             "{\"session_id\": \"s\", \"conversationId\": \"s\", \"cwd\": \"rel\", \"workspacePaths\": [\"rel\"]}" \
+             "{\"session_id\": \"a b\", \"conversationId\": \"a b\", \"cwd\": \"$WT\", \"workspacePaths\": [\"$WT\"]}"; do
+    hk $t "$inp"
+    [ $rc -eq 0 ] && [ "$out" = "$want" ] || { good=0; echo "  $t [$inp] rc=$rc [$out]"; }
+  done
+done
+for inp in '{"conversationId": "s"}' '{"conversationId": "s", "workspacePaths": []}' \
+           "{\"conversationId\": \"s\", \"workspacePaths\": [\"$WT\", \"$S/plain\"]}"; do
+  hk antigravity "$inp"
+  [ $rc -eq 0 ] && [ "$out" = "{}" ] || { good=0; echo "  antigravity [$inp] rc=$rc [$out]"; }
+done
+hk bogus "$(std s "$WT")"; [ $rc -eq 0 ] && [ -z "$out" ] || good=0
+if [ $good -eq 1 ] && [ "$(cat "$H")" = "$before" ] && grep -q ' badinput ' "$LOG" && grep -q ' antigravity nodir ' "$LOG"; then
+  ok "invalid stdin and missing path/ID exit 0 without injecting"; else bad "bad input $(tail -n 5 "$LOG")"; fi
+
+# ctx-start failure and timeout
+C2=$S/code2; mkcode "$C2"
+printf '#!/bin/sh\necho "ctx-start: x"\nexit 1\n' > "$C2/bin/ctx-start"; chmod +x "$C2/bin/ctx-start"
+hk claude "$(std sid-f "$WT")" "$C2/bin/ctx-hook"; r1=$rc; o1=$out
+hk antigravity "$(agy sid-f "$WT")" "$C2/bin/ctx-hook"
+if [ $r1 -eq 0 ] && [ -z "$o1" ] && [ $rc -eq 0 ] && [ "$out" = "{}" ] && lastlog | grep -q ' antigravity fail rc=1 '; then
+  ok "failed ctx-start injects nothing"; else bad "ctx-start fail rc=$r1/$rc [$o1] [$out]"; fi
+
+printf '#!/bin/sh\necho $$ > %s\nsleep 30\necho late > %s\n' "$S/pid" "$S/late" > "$C2/bin/ctx-start"
+t0=$(date +%s)
+out=$(std sid-t "$WT" | CTX_HOOK_LIMIT=1 "$C2/bin/ctx-hook" codex 2>/dev/null); rc=$?
+t1=$(date +%s)
+pid=$(cat "$S/pid" 2>/dev/null)
+if [ $rc -eq 0 ] && [ -z "$out" ] && [ $((t1 - t0)) -le 5 ] && [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null \
+   && [ ! -e "$S/late" ] && lastlog | grep -q ' codex timeout '; then
+  ok "timed-out ctx-start is killed and injects nothing ($((t1 - t0))s)"; else bad "timeout rc=$rc [$out] $((t1 - t0))s pid=$pid $(lastlog)"; fi
+
+# Pre-check
+C3=$S/code3; mkcode "$C3"
+printf '#!/bin/sh\ntouch %s\necho "ctx-start: skip (stub)"\n' "$S/called" > "$C3/bin/ctx-start"
+git -C "$HOME/repo" worktree add -q -b w2 "$HOME/w2" main
+G=$HOME/g; git init -q -b main "$G" && git -C "$G" commit -q --allow-empty -m init
+mkdir -p "$G/sub" "$WT/sub" "$N1/sub"
+(cd "$G" && "$C/bin/ctx-init" --on >/dev/null 2>&1)
+pre() {
+  rm -f "$S/called"; hk claude "$(std sid-p "$1")" "$C3/bin/ctx-hook"
+  if [ -e "$S/called" ]; then echo run; else echo skip; fi
+}
+real() {
+  case "$(cd "$1" && "$C/bin/ctx-start" --session sid-p </dev/null 2>&1 | head -1)" in
+    "ctx-start: skip"*) echo skip ;;
+    *) echo run ;;
+  esac
+}
+good=1
+while read -r wp wr d; do
+  p=$(pre "$d"); r=$(real "$d")
+  [ "$p" = "$wp" ] && [ "$r" = "$wr" ] || { good=0; echo "  $d pre=$p(want $wp) ctx-start=$r(want $wr)"; }
+done <<EOF
+run run $WT
+run run $HOME/w2
+run run $WT/sub
+run run $G
+run run $G/sub
+run run $N1
+run skip $N1/sub
+skip skip $S/plain
+skip skip $HOME/repo
+EOF
+rm -f "$S/called"
+std sid-p "$S/plain" | GIT_DIR="$HOME/repo/.git/worktrees/wt-a" "$C3/bin/ctx-hook" claude >/dev/null 2>&1
+[ -e "$S/called" ] || { good=0; echo "  skipped even with GIT_DIR set"; }
+if [ $good -eq 1 ]; then
+  ok "pre-check only skips locations where ctx-start also skips"; else bad "pre-check $(tail -n 3 "$LOG")"; fi
+
+# Log rotation and error tolerance
+n0=$(wc -l <"$LOG"); hk claude "$(std sid-n "$S/plain")"; n1=$(wc -l <"$LOG")
+python3 -c 'import sys; open(sys.argv[1], "a").write(("x" * 99 + "\n") * 400)' "$LOG"
+hk claude "$(std sid-n "$S/plain")"
+size=$(wc -c <"$LOG" | tr -d ' ')
+if [ $((n1 - n0)) -eq 1 ] && [ "$size" -le 32768 ] && lastlog | grep -q ' claude skip '; then
+  ok "log writes one line per run and trims past 32KiB (${size} bytes)"; else bad "log $((n1 - n0)) lines ${size} bytes"; fi
+
+mv "$HOME/.local/state/z-agent" "$S/logdir"; printf 'x\n' > "$HOME/.local/state/z-agent"
+hk claude "$(std sid-c "$WT")"
+if [ $rc -eq 0 ] && marked "$out" && grep -qx 'ctx-session: sid-c already present' <<<"$out"; then
+  ok "unwritable log does not affect hook output"; else bad "log failure rc=$rc $out"; fi
+rm -f "$HOME/.local/state/z-agent"; mv "$S/logdir" "$HOME/.local/state/z-agent"
+
+if grep -qF "\`$MARK\`" "$SRC/rules/agent_context.md"; then
+  ok "rule documents the exact hook marker"; else bad "rules/agent_context.md missing marker $MARK"; fi
+
+echo "pass=$pass fail=$fail"
+[ $fail -eq 0 ]

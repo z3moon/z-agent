@@ -1,0 +1,589 @@
+#!/usr/bin/env bash
+# Shared helper library for ctx-* scripts. Sourced, not executed directly.
+
+# Code lives next to this file. Context and strategy data live behind gitignored .context and .strategy symlinks.
+CTX_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+CTX_CODE="$(dirname "$CTX_BIN")"
+
+die() { printf 'ctx: %s\n' "$*" >&2; exit 1; }
+
+# Warn on retired variables instead of silently ignoring them.
+[ -z "${AGENT_CONTEXT_ROOT-}" ] || printf 'ctx: ignoring AGENT_CONTEXT_ROOT; set location via %s/.context symlink (ctx-setup)\n' "$CTX_CODE" >&2
+[ -z "${AGENT_CONTEXT_DATA-}" ] || printf 'ctx: ignoring AGENT_CONTEXT_DATA; use Z_AGENT_CONTEXT for test overrides\n' >&2
+[ -z "${AGENT_CONTEXT_STRATEGY-}" ] || printf 'ctx: ignoring AGENT_CONTEXT_STRATEGY; use Z_AGENT_STRATEGY for test overrides\n' >&2
+[ -z "${CTX_STRATEGY-}" ] || printf 'ctx: ignoring CTX_STRATEGY; set location via %s/.strategy symlink (ctx-setup)\n' "$CTX_CODE" >&2
+
+# Test overrides must announce themselves so storage paths do not shift silently.
+if [ -n "${Z_AGENT_CONTEXT-}" ]; then
+  CTX_DATA="$Z_AGENT_CONTEXT"
+  printf 'ctx: context location overridden by Z_AGENT_CONTEXT=%s (for testing)\n' "$CTX_DATA" >&2
+elif [ -L "$CTX_CODE/.context" ] || [ -e "$CTX_CODE/.context" ]; then
+  # Stop on a broken .context symlink so writes do not fall back into the code repo.
+  CTX_DATA="$(cd "$CTX_CODE/.context" 2>/dev/null && pwd -P)" || [ -n "${CTX_ALLOW_BROKEN_DATA-}" ] \
+    || die "$CTX_CODE/.context is a broken symlink ($(readlink "$CTX_CODE/.context")).
+  If the context repo moved, ask the user for its path and run $CTX_BIN/ctx-setup --context <path>."
+else
+  CTX_DATA="$CTX_CODE"
+fi
+if [ -n "${Z_AGENT_STRATEGY-}" ]; then
+  CTX_STRATEGY="$Z_AGENT_STRATEGY"
+  printf 'ctx: strategy location overridden by Z_AGENT_STRATEGY=%s (for testing)\n' "$CTX_STRATEGY" >&2
+else
+  # Readers check for files directly, so keeping this path when no symlink exists is safe.
+  CTX_STRATEGY="$CTX_CODE/.strategy"
+fi
+CTX_WS_ROOT="$CTX_DATA/workspaces"
+
+ctx_worktree_root() {
+  git rev-parse --show-toplevel 2>/dev/null || die "not inside a git worktree."
+}
+
+# Only linked worktrees have distinct git-dir and common-dir. Testing .git as a file cannot separate submodules.
+ctx_is_linked_worktree() {
+  local out gitdir common
+  out="$(git rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null)" || return 1
+  gitdir="${out%%$'\n'*}"
+  common="${out#*$'\n'}"
+  [ "$gitdir" != "$common" ]
+}
+
+# Map any checkout or worktree to its main repository path.
+ctx_main_repo() {
+  local common
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  # Regular clones end in /.git while bare repos use common-dir itself.
+  case "$common" in
+    */.git) dirname "$common" ;;
+    *) printf '%s\n' "$common" ;;
+  esac
+}
+
+# Run git on the main repo using --git-dir for bare repos to satisfy safe.bareRepository=explicit.
+ctx_git_repo() {
+  local repo="$1"
+  shift
+  if [ -e "$repo/.git" ]; then
+    git -C "$repo" "$@"
+  else
+    git --git-dir="$repo" "$@"
+  fi
+}
+
+# Derive a workspace name from a path. Keep rules in sync with AGENTS.md.
+ctx_path_workspace() {
+  # Fast path for an existing ASCII workspace to avoid Python startup.
+  if [ -d "$1" ]; then
+    local LC_ALL=C real home rel base wj js rest p preal ws=$' \t\r\n'
+    real="$(cd "$1" 2>/dev/null && pwd -P)" || real=""
+    home="$(cd ~ 2>/dev/null && pwd -P)" || home=""
+    if [ -n "$real" ] && [ -n "$home" ] && [ "$home" != "/" ] && [ "$real" != "$home" ] && [ "$real" != "/" ]; then
+      case "$real/" in
+        "$home/"*) rel="${real#"$home/"}" ;;
+        *) rel="${real#/}" ;;
+      esac
+      case "$rel" in
+        ""|*[!A-Za-z0-9._/-]*) ;;
+        *)
+          base="${rel//\//-}"
+          while [ "${base#.}" != "$base" ]; do base="${base#.}"; done
+          wj="$CTX_WS_ROOT/$base/workspace.json"
+          if [ -n "$base" ] && [ ! -L "$CTX_WS_ROOT/$base" ] && [ -f "$wj" ]; then
+            js="$(<"$wj")"
+            p=""
+            case "$js" in
+              *'"path"'*)
+                rest="${js#*\"path\"}"
+                rest="${rest#"${rest%%[!$ws]*}"}"
+                case "$rest" in
+                  :*)
+                    rest="${rest#:}"
+                    rest="${rest#"${rest%%[!$ws]*}"}"
+                    case "$rest" in
+                      '"'*)
+                        rest="${rest#\"}"
+                        p="${rest%%\"*}"
+                        case "$p" in ""|*\\*) p="" ;; esac ;;
+                    esac ;;
+                esac ;;
+            esac
+            if [ -n "$p" ]; then
+              case "$p" in "~") p="$home" ;; "~/"*) p="$home/${p#\~/}" ;; esac
+              preal="$(cd "$p" 2>/dev/null && pwd -P)" || preal=""
+              if [ "$preal" = "$real" ]; then
+                printf '%s\n' "$base"
+                return 0
+              fi
+            fi
+          fi ;;
+      esac
+    fi
+  fi
+  python3 - "$1" "$CTX_WS_ROOT" <<'PY'
+import json, os, re, sys
+path, ws_root = sys.argv[1:3]
+real = os.path.realpath(path)
+home = os.path.join(os.path.realpath(os.path.expanduser("~")), "")
+rel = real[len(home):] if (real + "/").startswith(home) else real.lstrip("/")
+base = re.sub(r"[^A-Za-z0-9._-]", "_", rel.replace("/", "-")).lstrip(".")
+if not base:
+    sys.exit("ctx: cannot derive workspace name; ~ and / cannot be workspaces: " + path)
+
+
+def owner(name):
+    d = os.path.join(ws_root, name)
+    if os.path.islink(d) or not os.path.isfile(os.path.join(d, "workspace.json")):
+        return None
+    with open(os.path.join(d, "workspace.json")) as f:
+        p = json.load(f).get("path", "")
+    return os.path.realpath(os.path.expanduser(p)) if p else None
+
+
+names = sorted(os.listdir(ws_root)) if os.path.isdir(ws_root) else []
+for name in names:
+    if re.match(re.escape(base) + r"(-[0-9]+)?$", name) and owner(name) == real:
+        print(name)
+        sys.exit(0)
+# Treat directories without workspace.json and symlinks as occupied.
+n, name = 1, base
+while os.path.lexists(os.path.join(ws_root, name)):
+    n += 1
+    name = "%s-%d" % (base, n)
+print(name)
+PY
+}
+
+# Resolve a symlinked workspace name to its real directory so git pathspecs work.
+ctx_ws_real() {
+  if [ -L "$CTX_WS_ROOT/$1" ]; then
+    basename "$(readlink -f "$CTX_WS_ROOT/$1")"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+ctx_workspace_name() {
+  local repo name
+  repo="$(ctx_main_repo "$1")" || return 1
+  name="$(ctx_path_workspace "$repo")" || return 1
+  ctx_ws_real "$name"
+}
+
+# Read a workspace.json field (path or main_branch).
+ctx_workspace_get() {
+  python3 - "$CTX_WS_ROOT/$1/workspace.json" "$2" <<'PY'
+import json, os, sys
+path, key = sys.argv[1:3]
+if os.path.isfile(path):
+    with open(path) as f:
+        print(json.load(f).get(key, ""))
+PY
+}
+
+ctx_fm_get() {
+  local line val trim first=1 prefix="$2:" ws=$' \t\r'
+  while IFS= read -r line || [ -n "$line" ]; do
+    trim="${line#"${line%%[!$ws]*}"}"
+    trim="${trim%"${trim##*[!$ws]}"}"
+    if [ "$first" -eq 1 ]; then
+      [ "$trim" = "---" ] || return 0
+      first=0
+      continue
+    fi
+    [ "$trim" != "---" ] || return 0
+    case "$line" in
+      "$prefix"*)
+        val="${line#"$prefix"}"
+        val="${val#"${val%%[!$ws]*}"}"
+        val="${val%"${val##*[!$ws]}"}"
+        printf '%s\n' "$val"
+        return 0 ;;
+    esac
+  done < "$1"
+}
+
+ctx_fm_set() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+path, key, value = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path) as f:
+    lines = f.read().split("\n")
+if not lines or lines[0].strip() != "---":
+    sys.exit("ctx: missing frontmatter: " + path)
+for i, line in enumerate(lines[1:], start=1):
+    if line.strip() == "---":
+        sys.exit("ctx: key not found: " + key)
+    if line.startswith(key + ":"):
+        lines[i] = "%s: %s" % (key, value)
+        break
+with open(path, "w") as f:
+    f.write("\n".join(lines))
+PY
+}
+
+# Match a value in a newline-separated list without piping to grep, which triggers SIGPIPE under pipefail.
+ctx_list_has() {
+  case $'\n'"$1"$'\n' in
+    *$'\n'"$2"$'\n'*) return 0 ;;
+  esac
+  return 1
+}
+
+# Reject git's hostname-guessed identity while still accepting GIT_AUTHOR_* env vars.
+ctx_has_git_identity() {
+  git -C "$CTX_DATA" -c user.useConfigOnly=true var GIT_AUTHOR_IDENT >/dev/null 2>&1 \
+    && git -C "$CTX_DATA" -c user.useConfigOnly=true var GIT_COMMITTER_IDENT >/dev/null 2>&1
+}
+
+# Call before mutating files so missing identity does not leave partial state on disk.
+ctx_require_git_identity() {
+  ctx_has_git_identity || die "git user.name / user.email is not configured, so commits cannot be created.
+  Ask the user for their name, email, and scope (this repo only / global), configure them, and retry.
+    this repo: git -C $CTX_DATA config user.name '<name>' && git -C $CTX_DATA config user.email '<email>'
+    global   : git config --global user.name '<name>' && git config --global user.email '<email>'"
+}
+
+# Use a relative hooksPath when code and data share one repo so moving the clone keeps hooks working.
+ctx_hooks_path() {
+  if [ "$CTX_DATA" = "$CTX_CODE" ]; then echo .githooks; else echo "$CTX_CODE/.githooks"; fi
+}
+
+# Keep playground excludes in info/exclude rather than the code repo's .gitignore.
+CTX_DATA_EXCLUDES='**/00_playground/*
+!**/00_playground/shared/'
+
+ctx_data_wired() {
+  local line
+  [ "$(git -C "$CTX_DATA" config core.hooksPath || true)" = "$(ctx_hooks_path)" ] || return 1
+  while IFS= read -r line; do
+    grep -qxF -- "$line" "$CTX_DATA/.git/info/exclude" 2>/dev/null || return 1
+  done <<<"$CTX_DATA_EXCLUDES"
+}
+
+ctx_wire_data_repo() {
+  local line ex="$CTX_DATA/.git/info/exclude"
+  git -C "$CTX_DATA" config core.hooksPath "$(ctx_hooks_path)"
+  mkdir -p "$(dirname "$ex")"
+  while IFS= read -r line; do
+    grep -qxF -- "$line" "$ex" 2>/dev/null || printf '%s\n' "$line" >>"$ex"
+  done <<<"$CTX_DATA_EXCLUDES"
+}
+
+# Scoped commit (ctx_git_commit_scoped <repo-rel-path> <message> [extra-paths...]).
+# Multiple worktree sessions share one data repo and index, so both add and commit take pathspecs
+# and serialize via fcntl.flock (flock(1) is missing on macOS; kernel releases on crash).
+# Acquire this lock only here so nested script calls cannot deadlock.
+ctx_git_commit_scoped() {
+  [ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
+  ctx_require_git_identity
+
+  python3 - "$CTX_DATA" "$@" <<'PY'
+import fcntl, subprocess, sys, time
+
+root, scope, msg = sys.argv[1:4]
+scopes = [scope] + sys.argv[4:]
+git = ["git", "-C", root]
+
+with open(root + "/.git/ctx.lock", "w") as lock:
+    deadline = time.time() + 30
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if time.time() > deadline:
+                sys.exit("ctx: another ctx command has held the lock for over 30s (%s/.git/ctx.lock).\n"
+                         "  Another worktree session may be saving. Retry shortly, and report to the user if it persists." % root)
+            time.sleep(0.2)
+    try:
+        status = subprocess.run(git + ["status", "--porcelain", "--"] + scopes, check=True,
+                                stdout=subprocess.PIPE, universal_newlines=True).stdout
+        if not status.strip():
+            print("ctx-save: no changes (%s)" % scope)
+        else:
+            subprocess.run(git + ["add", "-A", "--"] + scopes, check=True)
+            subprocess.run(git + ["commit", "-q", "-m", msg, "--"] + scopes, check=True)
+            head = subprocess.run(git + ["log", "-1", "--format=%h %s"], check=True,
+                                  stdout=subprocess.PIPE, universal_newlines=True).stdout
+            print("ctx-save: " + head.strip())
+    except subprocess.CalledProcessError as e:
+        # Git already printed the error to stderr.
+        sys.exit(e.returncode)
+PY
+}
+
+# Populate CTX_WS, CTX_BRANCH_DIR, CTX_WS_DIR, CTX_DIR, CTX_WORKTREE, and CTX_MAIN_REPO for a linked worktree.
+ctx_resolve() {
+  local out gitdir rest common t n wsr
+  out="$(git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel 2>/dev/null)" \
+    || die "not a linked worktree: $PWD
+  agent-context is only used in git worktrees."
+  gitdir="${out%%$'\n'*}"
+  rest="${out#*$'\n'}"
+  common="${rest%%$'\n'*}"
+  CTX_WORKTREE="${rest#*$'\n'}"
+  [ "$gitdir" != "$common" ] || die "not a linked worktree: $PWD
+  agent-context is only used in git worktrees."
+  case "$common" in
+    */.git) CTX_MAIN_REPO="${common%/.git}" ;;
+    *) CTX_MAIN_REPO="$common" ;;
+  esac
+  CTX_WS="$(ctx_path_workspace "$CTX_MAIN_REPO")" || exit 1
+  CTX_WS="$(ctx_ws_real "$CTX_WS")"
+  CTX_BRANCH_DIR="$(basename "$CTX_WORKTREE")"
+  CTX_WS_DIR="$CTX_WS_ROOT/$CTX_WS"
+  # A kept same-name context (<name>-<N>) is tracked only by the worktree symlink.
+  if [ -L "$CTX_WORKTREE/.agent-context" ]; then
+    t="$(readlink "$CTX_WORKTREE/.agent-context")"
+    case "$t" in /*) ;; *) t="$CTX_WORKTREE/$t" ;; esac
+    n="$(basename "$t")"
+    wsr="$(cd "$CTX_WS_DIR" 2>/dev/null && pwd -P)" || wsr=""
+    case "${n#"$CTX_BRANCH_DIR"-}" in
+      "$n"|""|*[!0-9]*|0*|1) ;;
+      *) [ -z "$wsr" ] || [ "$(cd "$(dirname "$t")" 2>/dev/null && pwd -P)" != "$wsr" ] || CTX_BRANCH_DIR="$n" ;;
+    esac
+  fi
+  CTX_DIR="$CTX_WS_DIR/$CTX_BRANCH_DIR"
+}
+
+ctx_free_name() {
+  local n=1 name="$2"
+  while [ -e "$1/$name" ] || [ -L "$1/$name" ]; do
+    n=$((n + 1))
+    name="$2-$n"
+  done
+  printf '%s\n' "$name"
+}
+
+# Classify an existing entry occupying a new worktree's name as worktree, topic, or other.
+ctx_same_name() {
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  if [ ! -f "$1/HANDOFF.md" ]; then
+    echo other
+  elif [ -n "$(ctx_fm_get "$1/HANDOFF.md" topic)" ]; then
+    echo topic
+  else
+    echo worktree
+  fi
+}
+
+# Target directory for .agent-context in dir mode (repo root for git, current directory otherwise).
+ctx_dir_root() {
+  git rev-parse --show-toplevel 2>/dev/null && return 0
+  ! git rev-parse --path-format=absolute --git-dir >/dev/null 2>&1 || die "git directory without a working tree (bare repo or inside .git): $PWD"
+  pwd -P
+}
+
+# Populate CTX_ROOT, CTX_GIT, CTX_WS, and CTX_WS_DIR for a non-worktree directory.
+ctx_resolve_dir() {
+  CTX_ROOT="$(ctx_dir_root)" || exit 1
+  if git -C "$CTX_ROOT" rev-parse --path-format=absolute --git-dir >/dev/null 2>&1; then
+    CTX_GIT=1
+    CTX_WS="$(ctx_workspace_name "$CTX_ROOT")" || exit 1
+  else
+    CTX_GIT=""
+    CTX_WS="$(ctx_path_workspace "$CTX_ROOT")" || exit 1
+    CTX_WS="$(ctx_ws_real "$CTX_WS")"
+  fi
+  CTX_WS_DIR="$CTX_WS_ROOT/$CTX_WS"
+}
+
+# Match ASCII identifiers in C locale so UTF-8 locales cannot accept non-ASCII letters.
+ctx_is_ascii_id() {
+  local LC_ALL=C
+  case "$1" in
+    [A-Za-z0-9]*)
+      case "$1" in
+        *[!A-Za-z0-9._-]*) return 1 ;;
+        *) return 0 ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+}
+
+# Restrict topic names to ASCII to avoid macOS NFD normalization mismatches. lessons is reserved.
+ctx_check_topic() {
+  ctx_is_ascii_id "$1" && [ "$1" != lessons ] \
+    || die "topic name must use ASCII letters, digits, ._- and start with a letter or digit (excluding lessons): $1"
+}
+
+# Extract --topic <topic> into CTX_TOPIC_ARG and store remaining args in CTX_ARGS.
+# Restore with set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"} because bash 3.2 treats empty arrays as unbound.
+ctx_take_topic() {
+  CTX_TOPIC_ARG=""
+  CTX_ARGS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --topic)
+        [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."
+        CTX_TOPIC_ARG="$2"
+        shift 2 ;;
+      *) CTX_ARGS+=("$1"); shift ;;
+    esac
+  done
+}
+
+ctx_session_id() {
+  local a="${ANTIGRAVITY_CONVERSATION_ID-}" c="${CODEX_THREAD_ID-}" k="${CLAUDE_CODE_SESSION_ID-}" v="" x
+  # Nested tools inherit the outer tool's variable, making session ownership ambiguous if values differ.
+  for x in "$a" "$c" "$k"; do
+    [ -n "$x" ] || continue
+    [ -z "$v" ] || [ "$x" = "$v" ] \
+      || die "conflicting session ID environment variables (ANTIGRAVITY_CONVERSATION_ID=$a, CODEX_THREAD_ID=$c, CLAUDE_CODE_SESSION_ID=$k).
+  Unset variables that do not belong to this tool and retry."
+    v="$x"
+  done
+  printf '%s\n' "$v"
+}
+
+# Query dir-mode topics (subdirectories whose HANDOFF frontmatter defines topic).
+# Modes are list, find, pick, and table.
+ctx_topic() {
+  python3 - "$@" <<'PY'
+import os, re, sys
+mode, ws_dir = sys.argv[1:3]
+
+
+def front(path):
+    # Matches ctx-session's sessions parser.
+    with open(path) as f:
+        lines = f.read().split("\n")
+    topic, updated, sessions, inside, body = "", "", [], False, len(lines)
+    if not lines or lines[0].strip() != "---":
+        return topic, sessions, updated, lines
+    clean = lambda x: x.split("#", 1)[0].strip().strip("'\"")
+    for i, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            body = i + 1
+            break
+        if inside and re.match(r"\s*- ", line):
+            sessions.append(clean(line.split("-", 1)[1]))
+            continue
+        if line and not line[0].isspace():
+            inside = False
+        if line.startswith("topic:"):
+            topic = line[len("topic:"):].strip()
+        elif line.startswith("updated:"):
+            updated = line[len("updated:"):].strip()
+        elif line.startswith("sessions:"):
+            v = line.split(":", 1)[1].split("#", 1)[0].strip()
+            sessions += [clean(x) for x in v.strip("[]").split(",") if clean(x)]
+            inside = not v
+    return topic, sessions, updated, lines[body:]
+
+
+def first_sentence(body):
+    text, inside = [], False
+    for line in body:
+        if line.startswith("## "):
+            if inside:
+                break
+            heading = line[3:].strip()
+            inside = heading.lower() == "current status" or heading == "현재 상태"
+        elif inside:
+            text.append(line)
+    para = []
+    for line in re.sub(r"<!--.*?-->", "", "\n".join(text), flags=re.S).split("\n"):
+        if line.strip():
+            para.append(line.strip())
+        elif para:
+            break
+    s = re.sub(r"\s+", " ", " ".join(para))
+    m = re.match(r"(.+?[.!?])(?=\s|$)", s)
+    s = m.group(1) if m else s
+    return (s if len(s) <= 100 else s[:99] + "…") or "(no current status)"
+
+
+topics = []
+for name in sorted(os.listdir(ws_dir)) if os.path.isdir(ws_dir) else []:
+    h = os.path.join(ws_dir, name, "HANDOFF.md")
+    if os.path.isfile(h):
+        topic, sessions, updated, body = front(h)
+        if topic:
+            topics.append((name, sessions, updated, body))
+names = [t[0] for t in topics]
+if mode == "list":
+    sys.stdout.write("".join(n + "\n" for n in names))
+    sys.exit(0)
+if mode == "table":
+    sid = sys.argv[3]
+    # Stable sort preserves alphabetical order on ties.
+    for name, sessions, updated, body in sorted(topics, key=lambda t: t[2], reverse=True):
+        print("\t".join([name, updated or "?", "1" if sid and sid in sessions else "0", first_sentence(body)]))
+    sys.exit(0)
+
+want, sid = sys.argv[3:5]
+listing = "\n  topics: " + (", ".join(names) or "(none)")
+if want and want not in names:
+    if os.path.isfile(os.path.join(ws_dir, want, "HANDOFF.md")):
+        sys.exit("ctx: %s is a worktree context, not a topic: %s" % (want, os.path.join(ws_dir, want)))
+    sys.exit("ctx: topic %s does not exist: %s%s" % (want, os.path.join(ws_dir, want), listing))
+bound = [t[0] for t in topics if sid and sid in t[1]]
+if mode == "pick":
+    # Report a single different binding so ctx-start can confirm before moving the ID.
+    if want and len(bound) == 1 and bound[0] != want:
+        print("%s\t%s" % (want, bound[0]))
+        sys.exit(0)
+    if not want and len(bound) == 1:
+        want = bound[0]
+    elif not want and not bound and len(names) == 1:
+        want = names[0]
+    print(want)
+    sys.exit(0)
+if len(bound) > 1:
+    sys.exit("ctx: session ID %s is bound to multiple topics: %s. Ask the user which topic to use." % (sid, ", ".join(bound)))
+if want and bound and bound[0] != want:
+    sys.exit("ctx: session ID %s is bound to topic %s, but --topic %s was passed. Confirm with the user which one is right."
+             % (sid, bound[0], want))
+if want or bound or len(names) == 1:
+    print(want or (bound or names)[0])
+    sys.exit(0)
+why = "session ID %s is not bound to any topic" % sid if sid else "no session ID"
+sys.exit("ctx: cannot determine topic (%s, %d topics). Pass --topic or ask the user.%s"
+         % (why, len(names), listing))
+PY
+}
+
+# Resolve an enabled dir-mode directory only when .agent-context points to its own workspace.
+ctx_resolve_dir_on() {
+  local root
+  root="$(ctx_dir_root)" || exit 1
+  [ -L "$root/.agent-context" ] || [ -e "$root/.agent-context" ] || die "not a linked worktree: $PWD
+  agent-context is only used in git worktrees and user-enabled directories."
+  ctx_resolve_dir
+  # Stop on mismatched symlinks because we cannot tell what context the session has been reading.
+  [ -L "$CTX_ROOT/.agent-context" ] && [ -d "$CTX_WS_DIR" ] \
+    && [ "$(cd "$CTX_ROOT/.agent-context" 2>/dev/null && pwd -P)" = "$(cd "$CTX_WS_DIR" && pwd -P)" ] \
+    || die "$CTX_ROOT/.agent-context does not point to this directory's workspace.
+  link $(readlink "$CTX_ROOT/.agent-context" || echo '(not a symlink)'), workspace $CTX_WS_DIR. Notify the user."
+  CTX_CHECKOUT=""
+  [ -z "$CTX_GIT" ] || CTX_CHECKOUT="$CTX_ROOT"
+}
+
+# Resolve the active context (worktree or dir mode) and set CTX_MODE, CTX_TOPIC, and CTX_CHECKOUT.
+ctx_resolve_ctx() {
+  local sid
+  if ctx_is_linked_worktree; then
+    [ -z "${1-}" ] || die "worktrees do not use topics (--topic $1): $PWD"
+    ctx_resolve
+    CTX_MODE=worktree CTX_TOPIC="" CTX_CHECKOUT="$CTX_WORKTREE"
+    return 0
+  fi
+  ctx_resolve_dir_on
+  [ -z "${1-}" ] || ctx_check_topic "$1"
+  sid="$(ctx_session_id)" || exit 1
+  CTX_TOPIC="$(ctx_topic find "$CTX_WS_DIR" "${1-}" "$sid")" || exit 1
+  CTX_MODE=dir
+  # Reuse CTX_BRANCH_DIR for the topic so commit scopes and messages share one code path.
+  CTX_BRANCH_DIR="$CTX_TOPIC"
+  CTX_DIR="$CTX_WS_DIR/$CTX_TOPIC"
+}
+
+# Resolve workspace without requiring a bound topic in dir mode unless --topic is passed.
+ctx_resolve_ws() {
+  if [ -n "${1-}" ] || ctx_is_linked_worktree; then
+    ctx_resolve_ctx "${1-}"
+  else
+    ctx_resolve_dir_on
+    CTX_MODE=dir CTX_TOPIC=""
+  fi
+}

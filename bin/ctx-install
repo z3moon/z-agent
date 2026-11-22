@@ -1,0 +1,608 @@
+#!/usr/bin/env python3
+"""Install rules/*.md, skills/*, and SessionStart hooks for Antigravity, Claude, and Codex. Idempotent.
+
+Usage
+  ctx-install [--check | --uninstall] [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]
+
+  No flags     Detect installed tools and install. Creates missing target directories.
+  --check      Report status without modifying files. Exits 1 if installation needs changes.
+  --uninstall  Remove only links, Codex block, SessionStart hook entries, and ~/.config/z-agent/.code
+               managed by this clone. Keeps .context/.strategy and data files untouched.
+               Refuses to modify anything and exits 1 if .code points to another clone.
+  --tools      Comma-separated subset of antigravity, claude, codex (skips auto-detection).
+               With --uninstall, removes only the listed tools and keeps .code.
+  --with       Comma-separated optional modules to enable. --without disables them.
+
+Optional modules (other rules/*.md are always linked)
+  strategy             agent_strategy.md       Goal, OKR, deadline, and growth-rubric guidance
+  publishing_approval  publishing_approval.md  Require approval before external publishing
+  No state file is stored; installed module symlinks per tool are the state.
+  First-time installs (no agent_context.md link yet) enable publishing_approval by default.
+
+Tool detection (config directory exists)
+  Antigravity  ~/.gemini/config or ~/.gemini/antigravity
+  Claude       ~/.claude
+  Codex        ~/.codex
+
+Install targets
+  ~/.config/z-agent/.code -> this clone
+  Rules   ~/.gemini/config/rules, ~/.claude/rules, ~/.codex/rules (+ managed block in ~/.codex/AGENTS.md)
+  Skills  ~/.gemini/config/skills, ~/.claude/skills, ~/.agents/skills
+  Hooks   ~/.gemini/config/hooks.json, ~/.claude/settings.json, ~/.codex/hooks.json
+          (unrelated entries are preserved byte-for-byte)
+"""
+# Link individual rules and skills rather than parent directories so other sources coexist cleanly.
+# Codex only loads .rules policy files from ~/.codex/rules, so .md rules are referenced via ~/.codex/AGENTS.md.
+# Keep .code outside tool rules directories because Claude recurses through symlinked directories.
+import json
+import os
+import re
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_jsonspan as jsonspan  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+RULES = os.path.join(ROOT, "rules")
+SKILLS = os.path.join(ROOT, "skills")
+HOME = os.path.expanduser("~")
+CODE_LINK = os.path.join(HOME, ".config", "z-agent", ".code")
+CORE = "agent_context.md"
+MODULES = {
+    "strategy": "agent_strategy.md",
+    "publishing_approval": "publishing_approval.md",
+}
+DEFAULT_ON = ("publishing_approval",)
+# Detect Antigravity via its subdirectories because Gemini CLI also uses ~/.gemini.
+TOOLS = {
+    "antigravity": ("Antigravity", ("~/.gemini/config", "~/.gemini/antigravity"), "~/.gemini/config/rules", "~/.gemini/config/skills"),
+    "claude": ("Claude", ("~/.claude",), "~/.claude/rules", "~/.claude/skills"),
+    "codex": ("Codex", ("~/.codex",), "~/.codex/rules", "~/.agents/skills"),
+}
+ORDER = ("antigravity", "claude", "codex")
+CODEX_MD = "~/.codex/AGENTS.md"
+BEGIN = "<!-- z-agent:begin (managed by ctx-install; do not edit) -->"
+END = "<!-- z-agent:end -->"
+BLOCK = re.compile(r"<!-- (?:z-agent|agent-context):begin[^\n]*-->.*?<!-- (?:z-agent|agent-context):end -->\n?", re.S)
+# Must exceed ctx-hook's LIMIT + 2 * GRACE so ctx-hook exits cleanly before the tool kills it.
+HOOK_TIMEOUT = 6
+# Use ~ so hook config stays identical across machines with different HOME paths.
+HOOK_CMD = "~/.config/z-agent/.code/bin/ctx-hook"
+HOOK_FILES = {"antigravity": "~/.gemini/config/hooks.json", "claude": "~/.claude/settings.json", "codex": "~/.codex/hooks.json"}
+ANTIGRAVITY_GROUP = "z-agent"
+
+check = False
+dirty = False
+changed = False
+
+
+def report(kind, msg):
+    # Only TODO (fixable by install) fails --check; WARN marks intentionally skipped user files.
+    global dirty, changed
+    if kind == "TODO":
+        dirty = True
+    if kind == "FIX":
+        changed = True
+    print("%-4s %s" % ("WARN" if kind == "TODO" else kind, msg))
+
+
+def short(p):
+    return "~" + p[len(HOME):] if p.startswith(HOME + os.sep) else p
+
+
+def rule_names(modules):
+    on = [MODULES[m] for m in modules]
+    return sorted(n for n in os.listdir(RULES)
+                  if n.endswith(".md") and (n not in MODULES.values() or n in on))
+
+
+def skill_names():
+    return sorted(n for n in os.listdir(SKILLS) if os.path.isfile(os.path.join(SKILLS, n, "SKILL.md")))
+
+
+def usage(msg=None):
+    if msg:
+        print("ctx-install: %s" % msg)
+    print(__doc__.strip())
+    sys.exit(2)
+
+
+def parse_args(args):
+    """Return (mode, chosen_tools, enable_mods, disable_mods)."""
+    mode, chosen, mods, i = "install", [], {"--with": set(), "--without": set()}, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--check", "--uninstall") and mode == "install":
+            mode = a[2:]
+        elif a == "--tools" and not chosen and i + 1 < len(args):
+            i += 1
+            for t in args[i].split(","):
+                if t not in TOOLS:
+                    usage("unknown tool '%s'. Choose comma-separated from %s" % (t, ", ".join(ORDER)))
+                chosen.append(t)
+        elif a in mods and not mods[a] and i + 1 < len(args):
+            i += 1
+            for m in args[i].split(","):
+                if m not in MODULES:
+                    usage("unknown module '%s'. Choose comma-separated from %s" % (m, ", ".join(sorted(MODULES))))
+                mods[a].add(m)
+        else:
+            usage()
+        i += 1
+    on, off = mods["--with"], mods["--without"]
+    if on & off:
+        usage("cannot both enable and disable module (%s)" % ", ".join(sorted(on & off)))
+    if mode == "uninstall" and (on or off):
+        usage("--uninstall cannot be combined with --with or --without")
+    return mode, [t for t in ORDER if t in chosen], on, off
+
+
+def detect():
+    return [t for t in ORDER if any(os.path.isdir(os.path.expanduser(p)) for p in TOOLS[t][1])]
+
+
+def report_tools(tools, chosen):
+    names = ", ".join(TOOLS[t][0] for t in tools)
+    if chosen:
+        report("INFO", "tools: %s (--tools)" % names)
+    elif tools:
+        skipped = ", ".join("%s (missing %s)" % (TOOLS[t][0], " / ".join(TOOLS[t][1])) for t in ORDER if t not in tools)
+        report("INFO", "tools: %s (detected by config dir)%s" % (names, ". skipped: " + skipped if skipped else ""))
+    else:
+        report("WARN", "no tools detected (missing %s). Run a tool once and retry, or pass --tools"
+               % ", ".join(p for t in ORDER for p in TOOLS[t][1]))
+
+
+def modules_for(tool, on, off):
+    """Return (enabled_modules, is_first_install) for tool."""
+    d = os.path.expanduser(TOOLS[tool][2])
+
+    def linked(name):
+        p = os.path.join(d, name)
+        return os.path.islink(p) and ours(p, "rules")
+
+    # Installed symlinks are the only module state, so apply defaults only when agent_context.md is absent.
+    have = {m for m, f in MODULES.items() if linked(f)}
+    first = not linked(CORE)
+    if first:
+        have |= set(DEFAULT_ON)
+    return (have | on) - off, first
+
+
+def report_modules(tool, want, first):
+    on = ", ".join(m for m in sorted(MODULES) if m in want) or "none"
+    off = ", ".join(m for m in sorted(MODULES) if m not in want) or "none"
+    report("INFO", "%s modules: on %s · off %s%s" % (TOOLS[tool][0], on, off, " (first install)" if first else ""))
+
+
+def install_code_link():
+    """Point ~/.config/z-agent/.code to this clone. Returns True when rule/skill install can proceed."""
+    shown = "code: ~/.config/z-agent/.code"
+    if os.path.islink(CODE_LINK) and os.path.exists(CODE_LINK):
+        if os.path.realpath(CODE_LINK) == ROOT:
+            report("OK", "%s -> %s" % (shown, short(ROOT)))
+            return True
+        # Only one active clone is allowed per user; switching clones requires explicit confirmation.
+        report("TODO", "%s points to another clone (%s). Left rules untouched. To switch to this clone, "
+               "confirm with the user, remove that symlink, and run again" % (shown, os.readlink(CODE_LINK)))
+        return False
+    if os.path.exists(CODE_LINK):
+        report("TODO", "%s exists as a regular file or directory. Left rules untouched" % shown)
+        return False
+    if check:
+        if os.path.islink(CODE_LINK):
+            report("TODO", "%s points to a missing path (%s). Re-run install if the clone moved" % (shown, os.readlink(CODE_LINK)))
+        else:
+            report("TODO", "%s not installed" % shown)
+        return True
+    if os.path.islink(CODE_LINK):
+        os.remove(CODE_LINK)
+    os.makedirs(os.path.dirname(CODE_LINK), exist_ok=True)
+    os.symlink(ROOT, CODE_LINK)
+    report("FIX", "%s -> %s" % (shown, short(ROOT)))
+    return True
+
+
+def install_dir(tool, target, kind, names, drop=()):
+    src_dir, what = (RULES, "rule") if kind == "rules" else (SKILLS, "skill")
+    d = os.path.expanduser(target)
+    if os.path.islink(d):
+        report("WARN", "%s: %s is a directory symlink. Skipping without writing into its target" % (tool, target))
+        return
+    if not os.path.isdir(d):
+        if check:
+            report("TODO", "%s: %s missing (not installed)" % (tool, target))
+            return
+        os.makedirs(d)
+        report("FIX", "%s: created %s" % (tool, target))
+
+    for name in names:
+        src = os.path.join(src_dir, name)
+        want = os.path.join(CODE_LINK, kind, name)
+        link = os.path.join(d, name)
+        shown = "%s: %s/%s" % (tool, target, name)
+        if os.path.islink(link):
+            if os.readlink(link) == want:
+                report("OK", shown)
+                continue
+            if os.path.realpath(link) != os.path.realpath(src):
+                report("WARN", "%s points elsewhere (%s). Leaving untouched" % (shown, os.readlink(link)))
+                continue
+            # Migrate legacy direct clone links through .code so moving the clone only updates one symlink.
+            if check:
+                report("TODO", "%s should point through .code" % shown)
+            else:
+                os.remove(link)
+                os.symlink(want, link)
+                report("FIX", "%s -> relinked through .code" % shown)
+        elif os.path.exists(link):
+            report("WARN", "%s already exists as a regular file or directory. Leaving untouched" % shown)
+        elif check:
+            report("TODO", "%s not installed" % shown)
+        else:
+            os.symlink(want, link)
+            report("FIX", "%s -> %s" % (shown, short(want)))
+
+    for name in drop:
+        link = os.path.join(d, name)
+        if not (os.path.islink(link) and ours(link, kind)):
+            continue
+        if check:
+            report("TODO", "%s: %s/%s should be removed (disabled module)" % (tool, target, name))
+        else:
+            os.remove(link)
+            report("FIX", "%s: removed %s/%s (disabled module)" % (tool, target, name))
+
+    # Clean up stale links whose source rule or skill was deleted from this repo.
+    for name in sorted(os.listdir(d)):
+        link = os.path.join(d, name)
+        if not os.path.islink(link) or name in names:
+            continue
+        real = os.path.realpath(link)
+        if os.path.dirname(real) == os.path.realpath(src_dir) and not os.path.exists(real):
+            if check:
+                report("TODO", "%s: %s/%s points to a deleted %s" % (tool, target, name, what))
+            else:
+                os.remove(link)
+                report("FIX", "%s: removed %s/%s (deleted %s)" % (tool, target, name, what))
+
+
+def codex_block(names):
+    files = "\n".join("- `~/.codex/rules/%s`" % n for n in names)
+    return ("%s\n## z-agent rules\n\n"
+            "At session start, read every file below **in full** before your first response and follow them as rules. "
+            "Do not skim or read only the ones that look relevant.\n"
+            "Codex does not auto-load `.md` files from `~/.codex/rules/`, so this block is the only loading path.\n\n"
+            "%s\n%s\n" % (BEGIN, files, END))
+
+
+def install_codex_md(names):
+    path = os.path.expanduser(CODEX_MD)
+    block = codex_block(names)
+    if os.path.islink(path):
+        # Do not modify symlink targets owned by dotfiles or another manager.
+        text = open(path).read() if os.path.exists(path) else ""
+        if block in text:
+            report("OK", "Codex: %s block" % CODEX_MD)
+        else:
+            report("WARN", "Codex: %s is a symlink to %s; leaving untouched. To enable rules in Codex, "
+                   "confirm with the user and add the block below to the link target.\n%s"
+                   % (CODEX_MD, os.readlink(path), block))
+        return
+    text = open(path).read() if os.path.exists(path) else ""
+    if BLOCK.search(text):
+        new = BLOCK.sub(lambda m: block, text, count=1)
+    else:
+        new = text + ("\n" if text and not text.endswith("\n") else "") + ("\n" if text else "") + block
+    if new == text:
+        report("OK", "Codex: %s block" % CODEX_MD)
+    elif check:
+        report("TODO", "Codex: %s block %s" % (CODEX_MD, "needs update" if BLOCK.search(text) else "missing"))
+    else:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(new)
+        report("FIX", "Codex: %s block %s" % (CODEX_MD, "updated" if BLOCK.search(text) else "added"))
+
+
+def read_text(path):
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def write_text(path, text):
+    """Write atomically via a temp file while preserving existing file permissions."""
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    if os.path.exists(path):
+        mode = os.stat(path).st_mode & 0o7777
+    else:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, tmp = tempfile.mkstemp(dir=d, prefix="." + os.path.basename(path) + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def hook_entry(tool):
+    """Build our SessionStart hook config entry for tool."""
+    h = {"type": "command", "command": "%s %s" % (HOOK_CMD, tool), "timeout": HOOK_TIMEOUT}
+    if tool == "antigravity":
+        return {"SessionStart": [h]}
+    if tool == "codex":
+        # Codex estimates tokens as UTF-8 bytes / 4 (default cap 2500); leave room for 9KB output + header.
+        h["additionalContextLimit"] = 5000
+    return {"hooks": [h]}
+
+
+def hook_kind(tool, item):
+    """Classify a hook entry as 'ours', 'mixed', or None."""
+    handlers = item.get("SessionStart" if tool == "antigravity" else "hooks") if isinstance(item, dict) else None
+    cmds = [h.get("command") if isinstance(h, dict) else None for h in handlers] if isinstance(handlers, list) else []
+    mine = [isinstance(c, str) and (c == HOOK_CMD or c.startswith(HOOK_CMD + " ")) for c in cmds]
+    if not any(mine):
+        return None
+    if all(mine) and (tool != "antigravity" or set(item) <= {"SessionStart", "enabled"}):
+        return "ours"
+    return "mixed"
+
+
+def hook_plan(tool, text):
+    """Return (updated_text, 'ok'|'add'|'update') without modifying unrelated bytes."""
+    want = hook_entry(tool)
+    if text is None:
+        doc = {ANTIGRAVITY_GROUP: want} if tool == "antigravity" else {"hooks": {"SessionStart": [want]}}
+        return json.dumps(doc, ensure_ascii=False, indent=2) + "\n", "add"
+    root, doc = jsonspan.parse(text), json.loads(text)
+    if root.kind != "obj":
+        raise ValueError("top-level JSON value is not an object")
+    if tool == "antigravity":
+        i = root.index(ANTIGRAVITY_GROUP)
+        if i < 0:
+            new, kind = jsonspan.add(text, root, want, ANTIGRAVITY_GROUP), "add"
+        else:
+            old = doc[ANTIGRAVITY_GROUP]
+            if hook_kind(tool, old) != "ours":
+                raise ValueError("existing %s group contains other commands or events" % ANTIGRAVITY_GROUP)
+            # Keep user-disabled groups ("enabled": false) disabled.
+            if "enabled" in old:
+                want = dict(want, enabled=old["enabled"])
+            if old == want:
+                return text, "ok"
+            new, kind = jsonspan.replace(text, root, i, want), "update"
+        doc[ANTIGRAVITY_GROUP] = want
+    elif root.get("hooks") is None:
+        new, kind = jsonspan.add(text, root, {"SessionStart": [want]}, "hooks"), "add"
+        doc["hooks"] = {"SessionStart": [want]}
+    elif root.get("hooks").kind != "obj":
+        raise ValueError("hooks is not a JSON object")
+    elif root.get("hooks").get("SessionStart") is None:
+        new, kind = jsonspan.add(text, root.get("hooks"), [want], "SessionStart"), "add"
+        doc["hooks"]["SessionStart"] = [want]
+    else:
+        arr, items = root.get("hooks").get("SessionStart"), doc["hooks"]["SessionStart"]
+        if arr.kind != "arr":
+            raise ValueError("hooks.SessionStart is not a JSON array")
+        kinds = [hook_kind(tool, it) for it in items]
+        mine = [i for i, k in enumerate(kinds) if k == "ours"]
+        if "mixed" in kinds or len(mine) > 1:
+            raise ValueError("our hook command shares an entry with other commands or appears multiple times")
+        if mine and items[mine[0]] == want:
+            return text, "ok"
+        if mine:
+            new, kind = jsonspan.replace(text, arr, mine[0], want), "update"
+            items[mine[0]] = want
+        else:
+            new, kind = jsonspan.add(text, arr, want), "add"
+            items.append(want)
+    # Verify parsed structure before writing so span bugs cannot corrupt unrelated entries.
+    if json.loads(new) != doc:
+        raise ValueError("edited JSON did not match expected structure")
+    return new, kind
+
+
+def install_hook(tool):
+    path = os.path.expanduser(HOOK_FILES[tool])
+    shown = "%s: %s SessionStart hook" % (TOOLS[tool][0], HOOK_FILES[tool])
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
+        report("WARN", "skipping %s. Config path is a symlink or not a regular file. Confirm with the user "
+               "and add the hook manually" % shown)
+        return
+    try:
+        new, kind = hook_plan(tool, read_text(path))
+    except ValueError as e:
+        report("WARN", "skipping %s. %s. Fix the file and run again" % (shown, e))
+        return
+    if kind == "ok":
+        report("OK", shown)
+    elif check:
+        report("TODO", "%s %s" % (shown, "not installed" if kind == "add" else "needs update"))
+    else:
+        write_text(path, new)
+        report("FIX", "%s %s" % (shown, "added" if kind == "add" else "updated"))
+        if tool == "codex":
+            report("INFO", "Codex: approve added or updated hooks once in Codex via /hooks")
+
+
+def ours(link, kind):
+    """Return True if link goes through .code or directly into this clone."""
+    src_dir = RULES if kind == "rules" else SKILLS
+    return (os.readlink(link).startswith(os.path.join(CODE_LINK, kind) + os.sep)
+            or os.path.dirname(os.path.realpath(link)) == os.path.realpath(src_dir))
+
+
+def uninstall_dir(tool, target, kind):
+    d = os.path.expanduser(target)
+    if os.path.islink(d) or not os.path.isdir(d):
+        return
+    for name in sorted(os.listdir(d)):
+        link = os.path.join(d, name)
+        if os.path.islink(link) and ours(link, kind):
+            os.remove(link)
+            report("FIX", "%s: removed %s/%s" % (tool, target, name))
+
+
+def uninstall_codex_md():
+    path = os.path.expanduser(CODEX_MD)
+    text = open(path).read() if os.path.isfile(path) else ""
+    m = BLOCK.search(text)
+    if not m:
+        return
+    if os.path.islink(path):
+        report("WARN", "Codex: %s is a symlink to %s; leaving untouched. Confirm with the user "
+               "and remove the z-agent block from the link target" % (CODEX_MD, os.readlink(path)))
+        return
+    pre, post = text[:m.start()], text[m.end():]
+    # Also drop the blank line that install_codex_md inserted before the block.
+    if not post and pre.endswith("\n\n"):
+        pre = pre[:-1]
+    if (pre + post).strip():
+        with open(path, "w") as f:
+            f.write(pre + post)
+        report("FIX", "Codex: removed %s block" % CODEX_MD)
+    else:
+        os.remove(path)
+        report("FIX", "Codex: removed %s (contained only our block)" % CODEX_MD)
+
+
+def hook_without(tool, text):
+    """Remove all of our hook entries and any empty containers we created. Returns None if file becomes empty."""
+    while True:
+        root, doc = jsonspan.parse(text), json.loads(text)
+        if root.kind != "obj":
+            return text
+        if tool == "antigravity":
+            i = root.index(ANTIGRAVITY_GROUP)
+            if i < 0 or hook_kind(tool, doc[ANTIGRAVITY_GROUP]) != "ours":
+                return text
+            if len(root.kids) == 1:
+                return None
+            new = jsonspan.remove(text, root, i)
+            del doc[ANTIGRAVITY_GROUP]
+        else:
+            hooks = root.get("hooks")
+            arr = hooks.get("SessionStart") if hooks is not None and hooks.kind == "obj" else None
+            if arr is None or arr.kind != "arr":
+                return text
+            items = doc["hooks"]["SessionStart"]
+            mine = [i for i, it in enumerate(items) if hook_kind(tool, it) == "ours"]
+            if not mine:
+                return text
+            del items[mine[0]]
+            # Drop empty SessionStart/hooks containers so uninstall restores pre-install bytes.
+            if len(arr.kids) > 1:
+                new = jsonspan.remove(text, arr, mine[0])
+            elif len(hooks.kids) > 1:
+                new = jsonspan.remove(text, hooks, hooks.index("SessionStart"))
+                del doc["hooks"]["SessionStart"]
+            elif len(root.kids) > 1:
+                new = jsonspan.remove(text, root, root.index("hooks"))
+                del doc["hooks"]
+            else:
+                return None
+        if json.loads(new) != doc:
+            raise ValueError("edited JSON did not match expected structure")
+        text = new
+
+
+def uninstall_hook(tool):
+    path = os.path.expanduser(HOOK_FILES[tool])
+    shown = "%s: %s SessionStart hook" % (TOOLS[tool][0], HOOK_FILES[tool])
+    if not os.path.lexists(path):
+        return
+    text = ""
+    try:
+        text = read_text(path) if os.path.isfile(path) else ""
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise ValueError("config path is a symlink or not a regular file")
+        new = hook_without(tool, text)
+    except ValueError as e:
+        if HOOK_CMD in text:
+            report("WARN", "did not remove %s. %s. Confirm with the user and remove it manually" % (shown, e))
+        return
+    if new == text:
+        return
+    if new is None:
+        os.remove(path)
+        report("FIX", "removed %s (deleted file containing only this hook)" % shown)
+    else:
+        write_text(path, new)
+        report("FIX", "removed %s" % shown)
+
+
+def uninstall(chosen):
+    """Remove items installed by this clone and return the exit code."""
+    shown = "code: ~/.config/z-agent/.code"
+    # Refuse to uninstall another clone's active installation so its sessions keep working.
+    if os.path.islink(CODE_LINK) and os.path.exists(CODE_LINK) and os.path.realpath(CODE_LINK) != ROOT:
+        report("WARN", "%s points to another clone (%s). Nothing was removed. Run ctx-install --uninstall "
+               "from that clone instead" % (shown, os.readlink(CODE_LINK)))
+        return 1
+    if os.path.lexists(CODE_LINK) and not os.path.islink(CODE_LINK):
+        report("WARN", "%s exists as a regular file or directory. Nothing was removed" % shown)
+        return 1
+    tools = chosen or list(ORDER)
+    for t in tools:
+        uninstall_dir(TOOLS[t][0], TOOLS[t][2], "rules")
+    if "codex" in tools:
+        uninstall_codex_md()
+    for t in tools:
+        uninstall_hook(t)
+    for t in tools:
+        uninstall_dir(TOOLS[t][0], TOOLS[t][3], "skills")
+    if chosen:
+        if os.path.lexists(CODE_LINK):
+            report("INFO", "kept %s (removed only tools selected by --tools)" % shown)
+    elif os.path.islink(CODE_LINK):
+        os.remove(CODE_LINK)
+        report("FIX", "removed %s" % shown)
+    if not changed:
+        report("OK", "no installed z-agent items to remove")
+    report("INFO", "data (.context and .strategy symlinks and their targets) left untouched")
+    return 0
+
+
+def main():
+    global check
+    mode, chosen, on, off = parse_args(sys.argv[1:])
+    if mode == "uninstall":
+        sys.exit(uninstall(chosen))
+    check = mode == "check"
+    if not install_code_link():
+        sys.exit(1 if check else 0)
+    tools = chosen or detect()
+    report_tools(tools, bool(chosen))
+    drop = [MODULES[m] for m in sorted(off)]
+    has_strategy = os.path.isdir(os.path.join(ROOT, ".strategy"))
+    rules = {}
+    for t in tools:
+        # Inspect existing links before writing so first-install defaults apply accurately.
+        want, first = modules_for(t, on, off)
+        report_modules(t, want, first)
+        if has_strategy and "strategy" not in want:
+            report("WARN", "%s: strategy layer is configured, but the strategy module is off. Enable with %s --with strategy"
+                   % (TOOLS[t][0], short(os.path.join(ROOT, "bin", "ctx-install"))))
+        rules[t] = rule_names(want)
+        install_dir(TOOLS[t][0], TOOLS[t][2], "rules", rules[t], drop)
+    if "codex" in tools:
+        install_codex_md(rules["codex"])
+    for t in tools:
+        install_hook(t)
+    for t in tools:
+        install_dir(TOOLS[t][0], TOOLS[t][3], "skills", skill_names())
+    sys.exit(1 if check and dirty else 0)
+
+
+if __name__ == "__main__":
+    main()

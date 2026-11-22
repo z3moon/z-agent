@@ -1,0 +1,111 @@
+# SETUP: Setting Up z-agent on a New Machine
+
+Follow this guide when asked to set up `z-agent` on a machine.
+Scripts handle everything deterministic; ask the user only for choices that require human judgment (such as data directory paths and optional modules).
+
+## Prerequisites at a Glance
+
+`bin/ctx-setup` checks every item below.
+
+**Required**:
+
+| Item | Requirement | If Missing |
+|---|---|---|
+| OS | macOS 12.3+ or Linux | `readlink -f` was added in macOS 12.3 |
+| bash | 3.2+ (macOS default bash works) | n/a |
+| git | 2.31+ | macOS: `xcode-select --install`; Linux: package manager |
+| python3 | 3.7+, standard library only | macOS: `xcode-select --install`; Linux: package manager |
+| git identity | `user.name` and `user.email` (repo-local or global) | Required because `ctx-save` commits. Ask the user for scope |
+| Workflow | Context runs automatically in **git linked worktrees** (plain `git worktree` or worktree managers like herdr/Orca). Opt into other directories with `/z-ctx-on` | Unenabled main checkouts and plain directories are skipped by `ctx-start`; strategy layer still runs standalone if configured |
+
+**Automatic**:
+
+- Code location: clone anywhere. Scripts locate themselves from their own path; rules, skills, and hooks resolve through `~/.config/z-agent/.code`.
+- `core.hooksPath` (5MB commit guard) and playground excludes: wired automatically on the context repo by `ctx-setup` and `ctx-init`.
+- Worktree location: works with plain `git worktree add` as well as worktree managers (herdr, Orca, Claude Code, Codex), including bare repos.
+- Workspace name: derived automatically from the main repo path (`~/dev/my-app` -> `dev-my-app`).
+
+**Recommended**:
+
+| Item | Default Path | Reason |
+|---|---|---|
+| Context data repo (`--context`) | `~/z-agent-data/context` | Separate git repo storing session handoffs, history, and workspace lessons |
+| Strategy data repo (`--strategy`) | `~/z-agent-data/strategy` | Separate git repo storing OKRs/goals, deadlines, non-goals, and growth rubric (works standalone even without context) |
+| Rules, skills, and hooks (`--install`) | `~/.config/z-agent/.code` | Enables SessionStart hooks, rules, and `/z-ctx-*` + `/z-str-*` skills in Antigravity, Claude Code, and Codex |
+| GitHub SSH key | n/a | Needed only for `git push`; optional for local-only use |
+
+**No external dependencies** on dotfiles repos, worktree managers, the `flock` CLI, or Homebrew bash.
+Cross-machine sync (`git pull`/`push`) is managed by the user.
+
+## 1. Ask the User for Paths & Modules (Required)
+
+Before running `ctx-setup`, ask the user explicitly using the tool's multiple-choice question UI (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`) so the user knows and remembers where their data lives:
+
+1. **Context data directory** (`--context`):
+   - Option 1: `(Recommended) ~/z-agent-data/context`
+   - (User may provide another path.)
+2. **Strategy data directory** (`--strategy`):
+   - Option 1: `(Recommended) ~/z-agent-data/strategy`
+   - Option 2: `Skip strategy layer`
+   - (User may provide another path.)
+   - **Important:** When the user enables strategy, inform them clearly that after installation finishes, they should run `/z-str-init` (`$z-str-init` in Codex) in a session to populate OKRs, deadlines, non-goals, and growth criteria (accepts plain text, pasted notes, or `.md`/`.csv` files).
+3. **Rules, skills, hooks, and optional modules**:
+   - Confirm running `--install` and whether to enable `--with strategy` (enabled alongside `--strategy`) and keep `publishing_approval` (enabled by default on first install).
+
+## 2. One-Command Setup
+
+If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` creates it and runs `git init`. If it is already a git repo, it links it as is. Existing valid symlinks are never overwritten silently.
+
+```bash
+# Link context & strategy repos + run checks + install rules, skills, and hooks
+<repo>/bin/ctx-setup --context ~/z-agent-data/context --strategy ~/z-agent-data/strategy --install --with strategy [--test]
+```
+
+- `--install` invokes `ctx-install` for detected tools (`--tools`, `--with`, `--without` require `--install`).
+- `--test` runs `tests/run` in temporary directories at the end.
+- Run the same command a second time: setup is complete when every line reports `OK` (or `INFO` for optional items) with no `FIX`, `WARN`, or `FAIL`.
+
+## 3. Handling `ctx-setup` Output
+
+```bash
+<repo>/bin/ctx-setup
+```
+
+| Output | Action |
+|---|---|
+| `FAIL git` / `python3` / `readlink -f` | Show the install hint and ask the user to install |
+| `FAIL ... .context is a broken symlink` | Context repo moved. Ask the user for its path and run `ctx-setup --context <path>` |
+| `FAIL .../.code points to a missing path` | Code clone moved. Run `ctx-setup --install` to relink `.code` |
+| `FAIL .../.code points to another clone` | Confirm with the user, remove `.code`, and re-run |
+| `FAIL git user.name / user.email` | Ask for name, email, and scope (repo / global) and configure |
+| `WARN env ...` | A test override (`Z_AGENT_CONTEXT`, `Z_AGENT_STRATEGY`) or retired variable is set. Unset for normal use |
+| `WARN ... strategy module is off` | `.strategy` is linked while the `strategy` rule module is disabled. Run `ctx-install --with strategy` |
+| `WARN GitHub SSH` | Only needed for `git push`; safe to ignore for local-only use |
+| `INFO strategy repo linked ..., not initialized yet` | Remind the user to run `/z-str-init` (`$z-str-init` in Codex) with plain text or `.md`/`.csv` files |
+
+## 4. Install Details (`ctx-install`)
+
+```bash
+<repo>/bin/ctx-install                          # Install for detected tools (idempotent)
+<repo>/bin/ctx-install --with strategy          # Enable strategy module (--without to disable)
+<repo>/bin/ctx-install --tools claude,codex     # Target specific tools explicitly
+<repo>/bin/ctx-install --check                  # Check status only
+<repo>/bin/ctx-install --uninstall              # Remove only links, blocks, hooks, and .code created here
+```
+
+| Tool | Detection Directory | Rule Location | Skill Location | SessionStart Hook |
+|---|---|---|---|---|
+| Antigravity | `~/.gemini/config` or `~/.gemini/antigravity` | `~/.gemini/config/rules/<rule>.md` | `~/.gemini/config/skills/<skill>` (`/z-ctx-on`, `/z-str-init`) | Named group `z-agent` in `~/.gemini/config/hooks.json` |
+| Claude | `~/.claude` | `~/.claude/rules/<rule>.md` | `~/.claude/skills/<skill>` (`/z-ctx-on`, `/z-str-init`) | `hooks.SessionStart` in `~/.claude/settings.json` (interactive sessions run after workspace trust) |
+| Codex | `~/.codex` | `~/.codex/rules/<rule>.md` + block in `~/.codex/AGENTS.md` | `~/.agents/skills/<skill>` (`$z-ctx-on`, `$z-str-init`) | `hooks.SessionStart` in `~/.codex/hooks.json` (requires one-time approval in `/hooks`) |
+
+- **Optional modules.** `strategy` (`agent_strategy.md`) and `publishing_approval` (`publishing_approval.md`, default on first install) are linked only when enabled; `agent_context.md` is always linked. Installed symlinks per tool are the state.
+- **SessionStart hook.** Runs `~/.config/z-agent/.code/bin/ctx-hook <tool>` with a 6-second timeout. Unrelated entries in the same JSON file are preserved byte-for-byte. Logs go to `~/.local/state/z-agent/hook.log`.
+- **Skills.** Write-gated skills (`/z-ctx-on`, `/z-str-init`, `/z-str-update`) are user-invoked only (`disable-model-invocation: true` / `allow_implicit_invocation: false`). Read-only and confirmation-gated skills (`/z-ctx-off`, `/z-ctx-archive`, `/z-str-next`, `/z-str-review`, `/z-str-check`) can also be triggered by natural-language requests.
+- **`--uninstall`** removes only symlinks, the Codex block, hook entries, and `~/.config/z-agent/.code`. `.context`, `.strategy`, and all data repos stay untouched.
+
+## 5. First Use
+
+- **Context (worktrees):** Open any linked git worktree (`git worktree add ...` or a worktree manager). The SessionStart hook runs `ctx-start` automatically.
+- **Context (other directories):** Run `/z-ctx-on [topic]` (`$z-ctx-on` in Codex). Disable with `/z-ctx-off`.
+- **Strategy (any session):** Run `/z-str-init` (`$z-str-init` in Codex) with plain text, pasted notes, or `.md`/`.csv` files to initialize `STRATEGY.md`, `okr/`, and `promo/`. Use `/z-str-update`, `/z-str-next`, `/z-str-review`, and `/z-str-check` afterward.

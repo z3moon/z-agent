@@ -1,0 +1,6 @@
+# Symlinks to the context and strategy data repos. Omit trailing / so git matches symlinks.
+/.context
+/.strategy
+
+# Created when Python imports or compiles modules under bin/.
+__pycache__/

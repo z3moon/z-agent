@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Test _ctx_lessons.py condition evaluation, output rendering, and expired lesson detection.
+#
+# Usage  tests/test_lessons.sh
+set -u
+BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
+S=$(mktemp -d /tmp/ctxtest.XXXX)
+S=$(cd "$S" && pwd -P)
+trap 'rm -rf "$S"' EXIT
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+pass=0; fail=0
+ok()  { echo "PASS $*"; pass=$((pass+1)); }
+bad() { echo "FAIL $*"; fail=$((fail+1)); }
+EVAL="$BIN/_ctx_lessons.py"
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+OTHER=$([ "$OS" = linux ] && echo darwin || echo linux)
+
+R=$S/repo
+git init -q -b main "$R"
+git -C "$R" commit -q --allow-empty -m A
+A=$(git -C "$R" rev-parse HEAD)
+mkdir -p "$R/tools"; printf 'needle here\n' > "$R/tools/gen.py"
+git -C "$R" add -A && git -C "$R" commit -q -m B
+B=$(git -C "$R" rev-parse HEAD)
+
+L=$S/lessons; mkdir -p "$L"
+lesson() {
+  local f="$L/$1" t="$2"; shift 2
+  { echo "---"; echo "id: ${1%%:*}"; echo "applies_if:"; for c in "$@"; do echo "  - $c"; done
+    echo "observed:"; echo "  - wt-x 2026-11-01"; echo "confirmed: 2026-11-01"; echo "---"
+    echo "# $t"; echo; echo "body of $t"; } > "$f"
+}
+verdict() {
+  local out; out=$(python3 "$EVAL" render "$L" "$R" --ref "$2")
+  if grep -q "^### .* $1 · applies" <<<"$out"; then echo yes
+  elif grep -q "^### .* $1 · unverified" <<<"$out"; then echo unknown
+  elif grep -q "^- .* $1 (false" <<<"$out"; then echo no
+  else echo missing; fi
+}
+expect() {
+  local got; got=$(verdict "$2" "$3")
+  if [ "$got" = "$4" ]; then ok "$1"; else bad "$1 (expected $4, got $got)"; fi
+}
+
+lesson t1.md T-has "tree_has: tools/gen.py"
+lesson t2.md T-lacks "tree_lacks: tools/gen.py"
+lesson t3.md T-grep "tree_grep: needle in tools/gen.py"
+lesson t4.md T-grepbad "tree_grep: needle"
+lesson t5.md T-contains "contains_commit: $B"
+lesson t6.md T-lacksc "lacks_commit: $B"
+lesson t7.md T-nosha "contains_commit: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+lesson t8.md T-host "host_has: sh" "host_lacks: /no/such/file"
+lesson t9.md T-hostno "host_has: /no/such/file"
+lesson ta.md T-os "os: $OS"
+lesson tb.md T-osno "os: $OTHER"
+lesson tc.md T-kind "magic: x"
+lesson td.md T-mixed "os: $OTHER" "tree_has: tools/gen.py"
+printf -- '---\nid: TE\napplies_if: always\n---\n# T-always\n\nx\n' > "$L/te.md"
+printf -- '---\nid: TF\n---\n# T-none\n\nx\n' > "$L/tf.md"
+
+expect "tree_has at commit B"              T-has      "$B" yes
+expect "tree_has at commit A"              T-has      "$A" no
+expect "tree_lacks at commit A"            T-lacks    "$A" yes
+expect "tree_grep matches"                 T-grep     "$B" yes
+expect "tree_grep missing file at A"       T-grep     "$A" no
+expect "tree_grep malformed is unverified" T-grepbad  "$B" unknown
+expect "contains_commit true"              T-contains "$B" yes
+expect "contains_commit false"             T-contains "$A" no
+expect "lacks_commit true"                 T-lacksc   "$A" yes
+expect "missing commit is unverified"      T-nosha    "$B" unknown
+expect "host condition true"               T-host     "$B" yes
+expect "host condition false"              T-hostno   "$B" no
+expect "os true"                           T-os       "$B" yes
+expect "os false"                          T-osno     "$B" no
+expect "unknown condition is unverified"   T-kind     "$B" unknown
+expect "always applies"                    T-always   "$A" yes
+expect "missing applies_if is unverified"  T-none     "$B" unknown
+expect "unreadable ref is unverified"      T-has      "no-such-ref" unknown
+
+# Tree conditions read commits, not the working tree (sparse checkout safe).
+rm "$R/tools/gen.py"
+expect "evaluates commit even when missing from working tree" T-has HEAD yes
+git -C "$R" checkout -q -- tools/gen.py
+
+out=$(python3 "$EVAL" render "$L" "$R" --ref "$B")
+if grep -q '^body of T-has$' <<<"$out" && grep -q '^body of T-nosha$' <<<"$out" \
+   && ! grep -q '^body of T-osno$' <<<"$out" && grep -q 'not found in this repo' <<<"$out" \
+   && grep -q '^source wt-x 2026-11-01 · confirmed 2026-11-01$' <<<"$out"; then
+  ok "render output format"; else bad "render output format $out"; fi
+
+# Expired candidates only include lessons whose tree condition is false.
+out=$(python3 "$EVAL" expired "$L" "$R" --ref "$A")
+if grep -q 'T-has' <<<"$out" && grep -q 'T-grep ' <<<"$out" && ! grep -q 'T-osno' <<<"$out" \
+   && ! grep -q 'T-hostno' <<<"$out" && ! grep -q 'T-lacks ' <<<"$out" && grep -q 'T-mixed' <<<"$out"; then
+  ok "expired candidates"; else bad "expired candidates $out"; fi
+
+out=$(python3 "$EVAL" render "$S/none" "$R"); rc=$?
+if [ $rc -eq 0 ] && [ -z "$out" ]; then ok "missing lessons dir prints nothing"; else bad "missing lessons dir rc=$rc $out"; fi
+
+echo "pass=$pass fail=$fail"
+[ $fail -eq 0 ]

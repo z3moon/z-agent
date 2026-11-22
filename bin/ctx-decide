@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Count and validate decisions in history and HANDOFF without modifying files.
+# Run before ctx-save after recording a decision. Exits 1 when issues are found.
+#
+# Usage  ctx-decide [--topic <topic>]
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+ctx_take_topic "$@"
+set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"}
+[ $# -eq 0 ] || die "unknown arguments: $* (see usage in $0 header)"
+ctx_resolve_ctx "$CTX_TOPIC_ARG"
+[ -f "$CTX_DIR/HANDOFF.md" ] || die "HANDOFF not found. Run ctx-init first."
+exec python3 "$CTX_BIN/_ctx_decisions.py" report "$CTX_DIR" "$(date +%F)" "$CTX_WS/$CTX_BRANCH_DIR"

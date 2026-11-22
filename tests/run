@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Run tests/test_*.sh from a temporary snapshot of the working tree so edits during a run do not mix code.
+#
+# Usage  tests/run [test_<name>.sh ...]
+#   When filenames are given, only those tests run. Unknown names fail immediately.
+#   CTX_BASH32  Path to bash 3.2 (default /tmp/b32bin/bash). Runs syntax checks on bin and tests first.
+set -u
+SRC="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)"
+FILES=""
+for a in "$@"; do
+  f=$(basename -- "$a")
+  case "$f" in
+    test_*.sh) [ -f "$SRC/tests/$f" ] || f="" ;;
+    *) f="" ;;
+  esac
+  [ -n "$f" ] || { echo "tests/run: unknown test file '$a'. Pass test_*.sh filenames from tests/." >&2; exit 2; }
+  FILES="$FILES $f"
+done
+SNAP=$(mktemp -d /tmp/ctxrun.XXXX)
+SNAP=$(cd "$SNAP" && pwd -P)
+trap 'rm -rf "$SNAP"' EXIT
+# Copy only files read by tests (CTX_CODE and tests itself).
+PARTS="bin rules skills tests .githooks _template_*"
+(cd "$SRC" && cp -R $PARTS "$SNAP/") || { echo "tests/run: failed to create snapshot ($SRC)" >&2; exit 2; }
+if rev=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null); then
+  [ -z "$(cd "$SRC" && git status --porcelain -- $PARTS)" ] || rev="$rev+dirty"
+else
+  rev="(not git)"
+fi
+echo "tests/run: running from $rev snapshot of $PARTS ($SNAP)"
+# Catch bash 3.2 syntax errors before running any tests.
+B32="${CTX_BASH32:-/tmp/b32bin/bash}"
+if [ -x "$B32" ]; then
+  errs=""
+  for p in "$SNAP"/bin/* "$SNAP"/tests/*; do
+    [ -f "$p" ] || continue
+    f=${p#"$SNAP"/}
+    case "$f" in
+      *.sh) ;;
+      *) head -1 "$p" | grep -q '^#!.*bash' || continue ;;
+    esac
+    e=$(cd "$SNAP" && "$B32" -n "$f" 2>&1) || errs="$errs$e
+"
+  done
+  if [ -n "$errs" ]; then
+    echo "tests/run: bash 3.2 syntax check failed ($B32). Skipped running tests."
+    printf '%s' "$errs" | sed 's/^/    /'
+    exit 1
+  fi
+else
+  echo "tests/run: bash 3.2 not found; skipping syntax check ($B32, override with CTX_BASH32)"
+fi
+export BIN=$SNAP/bin
+# Let tests that check gitignore inspect the real repository.
+export CTX_TEST_REPO=$SRC
+cd "$SNAP/tests"
+re='^pass=([0-9]+) fail=([0-9]+)$'
+total_pass=0; total_fail=0; failed=0
+for t in ${FILES:-test_*.sh}; do
+  out=$(bash "$t" 2>&1); rc=$?
+  last=${out##*$'\n'}
+  printf '%-24s %s\n' "$t" "$last"
+  if [[ $last =~ $re ]]; then
+    total_pass=$((total_pass + BASH_REMATCH[1]))
+    total_fail=$((total_fail + BASH_REMATCH[2]))
+  fi
+  if [ $rc -ne 0 ]; then
+    failed=$((failed + 1))
+    printf '%s\n' "$out" | sed 's/^/    /'
+  fi
+done
+echo "Total pass=$total_pass fail=$total_fail (failed files $failed)"
+[ $failed -eq 0 ]

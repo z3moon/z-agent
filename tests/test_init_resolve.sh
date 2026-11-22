@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Test ctx-init, ctx-status, and ctx-archive across worktree locations and repository types.
+#
+# Usage  tests/test_init_resolve.sh
+set -u
+BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
+S=$(mktemp -d /tmp/ctxtest.XXXX)
+S=$(cd "$S" && pwd -P)
+trap 'rm -rf "$S"' EXIT
+export HOME=$S
+export Z_AGENT_CONTEXT=$S/ctx
+export Z_AGENT_STRATEGY=$S/no-strategy
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+pass=0; fail=0
+ok()  { echo "PASS $*"; pass=$((pass+1)); }
+bad() { echo "FAIL $*"; fail=$((fail+1)); }
+
+mkdir -p "$Z_AGENT_CONTEXT"
+git init -q -b main "$Z_AGENT_CONTEXT"
+git -C "$Z_AGENT_CONTEXT" commit -q --allow-empty -m seed
+
+git init -q -b main "$S/repo" && git -C "$S/repo" commit -q --allow-empty -m init
+
+# Main checkout is skipped by ctx-init and rejected by ctx-status/ctx-save.
+out=$(cd "$S/repo" && "$BIN/ctx-init" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'skip' <<<"$out" && [ ! -e "$S/repo/.agent-context" ]; then
+  ok "main checkout ctx-init skips"; else bad "main checkout ctx-init rc=$rc $out"; fi
+out=$(cd "$S/repo" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'not a linked worktree' <<<"$out"; then
+  ok "main checkout ctx-status rejected"; else bad "main checkout ctx-status rc=$rc $out"; fi
+out=$(cd "$S/repo" && "$BIN/ctx-save" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'not a linked worktree' <<<"$out"; then
+  ok "main checkout ctx-save rejected"; else bad "main checkout ctx-save rc=$rc $out"; fi
+
+# Different worktree layouts all resolve to the same main repo workspace.
+for wt in "$S/wt/wt-a" "$S/repo/.claude/worktrees/wt-b" "$S/codex/worktrees/1234/wt-c"; do
+  name=$(basename "$wt")
+  git -C "$S/repo" worktree add -q -b "$name" "$wt" main
+  out=$(cd "$wt" && "$BIN/ctx-init" 2>&1); rc=$?
+  if [ $rc -eq 0 ] && [ -f "$wt/.agent-context/HANDOFF.md" ] \
+     && [ "$(cd "$wt/.agent-context" && pwd -P)" = "$Z_AGENT_CONTEXT/workspaces/repo/$name" ]; then
+    ok "ctx-init $wt"; else bad "ctx-init $wt rc=$rc $out"; fi
+done
+
+# Placeholder substitution touches only the newly created context directory.
+OLD="$Z_AGENT_CONTEXT/workspaces/repo/wt-a/history/2026-01-01-ph.md"
+printf 'branch: {{BRANCH}}\n' > "$OLD"
+git -C "$S/repo" worktree add -q -b wt-d "$S/wt/wt-d" main
+out=$(cd "$S/wt/wt-d" && "$BIN/ctx-init" 2>&1); rc=$?
+NEW="$Z_AGENT_CONTEXT/workspaces/repo/wt-d"
+if [ $rc -eq 0 ] && grep -qxF 'branch: {{BRANCH}}' "$OLD" && grep -qx 'branch: wt-d' "$NEW/HANDOFF.md" \
+   && ! grep -rqF '{{' "$NEW" && grep -qx '# repo' "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md"; then
+  ok "placeholders substituted only in newly created files"; else bad "placeholder scope rc=$rc $out $(cat "$OLD")"; fi
+
+out=$(cd "$S/wt/wt-a" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q '(none)' <<<"$out"; then
+  ok "ctx-status works without strategy layer"; else bad "no strategy rc=$rc $out"; fi
+
+mkdir -p "$S/strategy/okr"
+printf -- '---\nas_of: 2026-01-01\nreview_by: 9999-12-31\n---\n\n## Focus This Quarter\n\n- KR1 test\n' > "$S/strategy/STRATEGY.md"
+printf 'KR1\n' > "$S/strategy/okr/2026-q1.md"
+out=$(cd "$S/wt/wt-a" && Z_AGENT_STRATEGY=$S/strategy "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'KR1 test' <<<"$out" && grep -q 'metrics is empty' <<<"$out"; then
+  ok "ctx-status reads strategy layer and flags empty metrics"; else bad "with strategy rc=$rc $out"; fi
+
+printf '\n## ★ Impact: x\n' >> "$S/repo/.claude/worktrees/wt-b/.agent-context/history/2026-01-01-x.md"
+out=$(cd /tmp && "$BIN/ctx-archive" -w repo wt-b --merged 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ -d "$Z_AGENT_CONTEXT/workspaces/repo/_archive/wt-b" ] \
+   && [ ! -e "$S/repo/.claude/worktrees/wt-b/.git" ] && [ ! -L "$S/repo/.claude/worktrees/wt-b/.agent-context" ]; then
+  ok "ctx-archive detaches nested worktree"; else bad "ctx-archive rc=$rc $out"; fi
+
+# Unrecognized main branch stops and asks for --main-branch.
+git init -q -b trunk "$S/other" && git -C "$S/other" commit -q --allow-empty -m init
+git -C "$S/other" worktree add -q -b feat "$S/elsewhere/feat" trunk
+out=$(cd "$S/elsewhere/feat" && "$BIN/ctx-init" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q -- '--main-branch' <<<"$out" \
+   && [ ! -e "$Z_AGENT_CONTEXT/workspaces/other" ] && [ ! -e "$S/elsewhere/feat/.agent-context" ]; then
+  ok "prompts for --main-branch when undetectable"; else bad "main branch prompt rc=$rc $out"; fi
+out=$(cd "$S/elsewhere/feat" && "$BIN/ctx-init" --main-branch trunk 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ -f "$S/elsewhere/feat/.agent-context/HANDOFF.md" ] \
+   && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != {"path": "~/other", "main_branch": "trunk"})' \
+        "$Z_AGENT_CONTEXT/workspaces/other/workspace.json" \
+   && [ -z "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/other)" ]; then
+  ok "ctx-init --main-branch"; else bad "ctx-init --main-branch rc=$rc $out"; fi
+
+git clone -q "$S/other" "$S/cl"
+git -C "$S/cl" worktree add -q -b cl-wt "$S/elsewhere/cl-wt" trunk
+out=$(cd "$S/elsewhere/cl-wt" && "$BIN/ctx-init" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qF '"main_branch": "trunk"' "$Z_AGENT_CONTEXT/workspaces/cl/workspace.json"; then
+  ok "detects main branch from origin/HEAD"; else bad "origin/HEAD rc=$rc $out"; fi
+
+git clone -q --bare "$S/repo" "$S/bare.git"
+git --git-dir="$S/bare.git" worktree add -q -b bare-wt "$S/bare-wts/bare-wt" main
+out=$(cd "$S/bare-wts/bare-wt" && "$BIN/ctx-init" 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(readlink "$S/bare-wts/bare-wt/.agent-context")" = "$Z_AGENT_CONTEXT/workspaces/bare.git/bare-wt" ]; then
+  ok "bare repo worktree"; else bad "bare repo worktree rc=$rc $out"; fi
+
+git -C "$S/repo" worktree add -q -b noid "$S/wt/noid" main
+mkdir -p "$S/home"
+out=$(cd "$S/wt/noid" && env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME \
+      -u GIT_COMMITTER_EMAIL HOME="$S/home" XDG_CONFIG_HOME="$S/home/.config" GIT_CONFIG_NOSYSTEM=1 \
+      "$BIN/ctx-init" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'user.email' <<<"$out" && [ ! -e "$Z_AGENT_CONTEXT/workspaces/repo/noid" ]; then
+  ok "rejects missing git identity before creating files"; else bad "missing identity rc=$rc $out"; fi
+
+echo "pass=$pass fail=$fail"
+[ $fail -eq 0 ]

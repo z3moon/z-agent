@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# Print tier, promotion triggers, health checks, and cleanup candidates as concrete numbers (P5).
+#
+# Usage  ctx-status [--topic <topic>]
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+ctx_take_topic "$@"
+ctx_resolve_ctx "$CTX_TOPIC_ARG"
+HANDOFF="$CTX_DIR/HANDOFF.md"
+[ -f "$HANDOFF" ] || die "HANDOFF not found. Run ctx-init first."
+
+REPO=""
+[ "$CTX_MODE" = dir ] || REPO="${CTX_MAIN_REPO:-$(ctx_main_repo "$CTX_WORKTREE")}"
+WIRED="$(ctx_data_wired && echo ok || echo no)"
+
+exec python3 - "$CTX_BIN" "$CTX_DATA" "$CTX_STRATEGY" "$CTX_MODE" "$CTX_WS" "$CTX_WS_DIR" \
+    "$CTX_BRANCH_DIR" "$CTX_DIR" "${CTX_TOPIC-}" "${CTX_ROOT-}" "${CTX_WORKTREE-}" \
+    "${CTX_CHECKOUT-}" "$REPO" "$WIRED" <<'PY'
+import datetime
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+(bin_dir, data_dir, strategy_dir, mode, ws, ws_dir, branch_dir, ctx_dir,
+ topic, root, worktree, checkout, repo, wired) = sys.argv[1:15]
+
+sys.path.insert(0, bin_dir)
+import _ctx_decisions  # noqa: E402
+import _ctx_lessons  # noqa: E402
+
+
+def read_main_branch():
+    ws_json = os.path.join(ws_dir, "workspace.json")
+    val = ""
+    if os.path.isfile(ws_json):
+        with open(ws_json, encoding="utf-8", errors="replace") as f:
+            val = json.load(f).get("main_branch", "")
+    return val or "main"
+
+
+def parse_handoff(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        lines = f.read().splitlines()
+    fm = {}
+    sessions = 0
+    start = 0
+    if lines and lines[0].strip() == "---":
+        inside_sessions = False
+        for i, line in enumerate(lines[1:], start=1):
+            if line.strip() == "---":
+                start = i + 1
+                break
+            if line.startswith("sessions:"):
+                v = line.split(":", 1)[1].strip()
+                sessions += len([x for x in v.strip("[]").split(",") if x.strip()])
+                inside_sessions = not v
+                continue
+            if inside_sessions:
+                if re.match(r"\s*- ", line):
+                    sessions += 1
+                elif line and not line[0].isspace():
+                    inside_sessions = False
+            if ":" in line:
+                k, _, v = line.partition(":")
+                if k not in fm:
+                    fm[k] = v.strip()
+    return fm, sessions, lines[start:]
+
+
+def run_git(args):
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       encoding="utf-8", errors="replace")
+    return p.returncode, p.stdout
+
+
+def git_repo(*args):
+    base = ["git", "-C", repo] if os.path.exists(os.path.join(repo, ".git")) else ["git", "--git-dir=" + repo]
+    return run_git(base + list(args))
+
+
+def mark(val, threshold):
+    if val in ("?", "-"):
+        return val
+    return "x" if int(val) >= threshold else " "
+
+
+today = datetime.date.today().isoformat()
+main_branch = read_main_branch()
+handoff_path = os.path.join(ctx_dir, "HANDOFF.md")
+histdir = os.path.join(ctx_dir, "history")
+
+fm, sessions, body = parse_handoff(handoff_path)
+tier = fm.get("tier", "")
+status = fm.get("status", "")
+branch = fm.get("branch", "")
+metrics = fm.get("metrics", "")
+updated = fm.get("updated", "")
+
+hist_count = 0
+if os.path.isdir(histdir):
+    for dirpath, _, fs in os.walk(histdir):
+        hist_count += sum(1 for name in fs if name.endswith(".md") and not os.path.islink(os.path.join(dirpath, name)))
+
+if mode == "dir":
+    changed = "-"
+    changed_note = "skipped in dir mode"
+else:
+    rc, diff_out = run_git(["git", "-C", worktree, "diff", "--name-only", main_branch + "...HEAD"])
+    if rc == 0:
+        changed = str(sum(1 for l in diff_out.splitlines() if l))
+        changed_note = "vs " + main_branch
+    else:
+        # Report '?' on diff failure rather than 0 so a missing local ref cannot hide a met trigger.
+        changed = "?"
+        changed_note = "vs %s failed, missing local ref or no common ancestor" % main_branch
+
+strategy_path = os.path.join(strategy_dir, "STRATEGY.md")
+print("workspace : " + ws)
+if mode == "dir":
+    print("topic     : " + topic)
+    # Show the symlink path so tools that restrict reads outside the workspace can open files cleanly.
+    shown_dir = os.path.join(root, ".agent-context", topic)
+else:
+    print("branch_dir: " + branch_dir)
+    print("branch    : " + branch)
+    shown_dir = ctx_dir
+print("tier      : " + tier)
+print("status    : " + status)
+print("context   : " + shown_dir)
+print()
+print("--- Strategy (%s) ---" % strategy_path)
+
+# Print quarterly focus directly here because strategy files referenced only in rules are easy to skip.
+if not os.path.isfile(strategy_path):
+    print("  (none) No strategy layer on this machine. Proceeding without goal checks.")
+else:
+    with open(strategy_path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    sfm = {}
+    m = re.match(r"---\n(.*?)\n---\n", text, re.S)
+    if m:
+        for line in m.group(1).splitlines():
+            k, _, v = line.partition(":")
+            sfm[k.strip()] = v.strip()
+    sbody = re.sub(r"<!--.*?-->", "", text[m.end() if m else 0:], flags=re.S)
+    print("as_of %s · review_by %s" % (sfm.get("as_of", "?"), sfm.get("review_by", "?")))
+    sec = re.search(r"^## (?:(?i:Focus This Quarter)|이번 분기 집중)[ \t]*\n(.*?)(?=^## |\Z)", sbody, re.S | re.M)
+    for line in (sec.group(1).strip().splitlines() if sec else []):
+        print("  " + line)
+    if sfm.get("review_by", "9999") < today:
+        print("  ⚠ review_by has passed. KPIs may be outdated; notify the user.")
+
+    ids = [x for x in re.split(r"[\s,\[\]]+", metrics) if x]
+    layers_raw = sfm.get("active_layers", "")
+    layers = [x.strip() for x in re.split(r"[\s,\[\]]+", layers_raw) if x.strip()] if layers_raw else []
+    okr_active = not layers or "okr" in layers
+    known = set()
+    okr_files = set(glob.glob(os.path.join(os.path.dirname(strategy_path), "okr", "*.md")))
+    if sfm.get("okr_file"):
+        cand = os.path.join(os.path.dirname(strategy_path), sfm["okr_file"])
+        if os.path.isfile(cand):
+            okr_files.add(cand)
+    for p in okr_files:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            known |= set(re.findall(r"\b(?:KR|O|G|KPI)\d+\b", f.read()))
+    star_re = re.compile(r"## ★ (?:(?i:impact)|성과)(?=[:\s]|$)")
+    stars = 0
+    for p in glob.glob(os.path.join(histdir, "*.md")):
+        with open(p, encoding="utf-8", errors="replace") as f:
+            stars += sum(1 for line in f if star_re.match(line))
+    print("Branch metrics: %s · ★ Impact %d" % (", ".join(ids) or "(none)", stars))
+    if okr_active and not ids:
+        print("  ⚠ metrics is empty. Confirm the target goal ID with the user and add it to HANDOFF (or hygiene).")
+    unknown = [x for x in ids if x != "hygiene" and okr_active and known and x not in known]
+    if unknown:
+        print("  ⚠ IDs not found in OKR files: %s. Check for typos or past-quarter IDs." % ", ".join(unknown))
+    print("  → Read STRATEGY.md and principles at session start. Confirm the goal before non-trivial work.")
+
+print()
+print("--- promotion triggers ---")
+print("[%s] sessions >= 3       : %d" % (mark(sessions, 3), sessions))
+print("[%s] history files >= 2  : %d" % (mark(hist_count, 2), hist_count))
+print("[%s] changed files >= 10 : %s   (%s)" % (mark(changed, 10), changed, changed_note))
+print("[ ] design options >= 2 : LLM judgment")
+print("[ ] subsystems >= 2     : LLM judgment")
+if tier == "lite":
+    print("  → If any trigger is met, propose ctx-promote to the user. Do not promote on your own.")
+
+# Health checks enforce line limits, one-line rules, freshness, and hook wiring by script (P5).
+print()
+print("--- Health check ---")
+warn = []
+
+n = len(body)
+print("HANDOFF body        : %d / 150 lines (target 60~80, excluding frontmatter)" % n)
+if n > 150:
+    warn.append("HANDOFF body exceeds 150 lines. Move narrative to history.")
+elif n > 120:
+    warn.append("HANDOFF body exceeds 120 lines. Trim before reaching the limit.")
+
+stats, sec = {}, None
+for line in re.sub(r"<!--.*?-->", "", "\n".join(body), flags=re.S).split("\n"):
+    if line.startswith("## "):
+        sec = line[3:].strip()
+        stats[sec] = [0, 0]
+    elif sec and line.strip():
+        stats[sec][0] += 1
+        stats[sec][1] += line.startswith("- ")
+for key, prefixes in (
+    ("Confirmed Decisions", ("confirmed decisions", "확정된 결정")),
+    ("Dead Ends", ("dead ends", "막다른 길")),
+):
+    for sec, (nl, ni) in stats.items():
+        if not any(sec.lower().startswith(p) for p in prefixes):
+            continue
+        per = nl / max(ni, 1)
+        print("%-20s: %d items %d lines (%.1f lines/item)" % (key, ni, nl, per))
+        if per > 2:
+            warn.append("'%s' averages %.1f lines/item. Trim to one line + link and move rationale to history."
+                        % (key, per))
+
+try:
+    ds, problems = _ctx_decisions.analyze(ctx_dir, today)
+    decide_line = _ctx_decisions.format_summary(ds)
+    decide_issues = len(problems)
+except Exception:
+    decide_line = ""
+    decide_issues = 0
+print("Decision log        : %s" % (decide_line or "? (run ctx-decide to check)"))
+if decide_issues:
+    warn.append("Decision check found %d issue(s). Run ctx-decide and fix them." % decide_issues)
+
+hist = []
+if os.path.isdir(histdir):
+    hist = sorted(f for f in os.listdir(histdir) if re.match(r"\d{4}-\d{2}-\d{2}-.*\.md$", f))
+latest = hist[-1][:10] if hist else ""
+print("updated             : %s (latest history: %s)" % (updated or "?", latest or "none"))
+if updated and latest > updated:
+    warn.append("HANDOFF (updated %s) is behind history (%s). Update it." % (updated, latest))
+
+if wired != "ok":
+    warn.append("Data repo wiring (core.hooksPath, playground exclude) is missing. The 5MB pre-commit guard may not run. Run ctx-init again.")
+
+for w in warn:
+    print("  ⚠ " + w)
+
+print()
+print("--- Recent history ---")
+for name in hist[-3:]:
+    print("  " + name)
+    fenced = False
+    with open(os.path.join(histdir, name), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("```"):
+                fenced = not fenced
+            elif not fenced and line.startswith("# "):
+                print("      " + line[2:].strip())
+if not hist:
+    print("  (none)")
+
+# Derive the workspace branch list from HANDOFF files instead of maintaining a shared index.
+print()
+print("--- Branches in this workspace ---")
+branches = []
+if os.path.isdir(ws_dir):
+    for name in sorted(os.listdir(ws_dir)):
+        if name.startswith("."):
+            continue
+        h = os.path.join(ws_dir, name, "HANDOFF.md")
+        if not os.path.isfile(h):
+            continue
+        bfm, _, _ = parse_handoff(h)
+        branches.append((name, bfm))
+        bmark = "*" if name == branch_dir else " "
+        print("  %s %-52s %-9s %-4s %s  %s" % (
+            bmark, name, bfm.get("status", ""), bfm.get("tier", ""),
+            bfm.get("updated", ""), bfm.get("metrics", "")))
+print("  (* = current session)")
+
+print()
+print("--- Cleanup candidates (fully merged into %s) ---" % main_branch)
+found = False
+others = [(name, bfm.get("branch", "")) for name, bfm in branches
+          if name != branch_dir and bfm.get("status", "") == "active"
+          and bfm.get("branch", "") and bfm.get("branch", "") != main_branch]
+# Run merged and first-parent git queries lazily so workspaces without active candidates skip them.
+if mode != "dir" and repo and os.path.isdir(repo) and others:
+    rc, merged_out = git_repo("branch", "--merged", main_branch, "--format=%(refname:short)")
+    merged = set(merged_out.splitlines()) if rc == 0 else set()
+    merged_others = [(name, b) for name, b in others if b in merged]
+    if merged_others:
+        rc, fp_out = git_repo("rev-list", "--first-parent", main_branch)
+        first_parent = set(fp_out.splitlines()) if rc == 0 else set()
+        for name, b in merged_others:
+            # Filter out branches with zero commits whose tip lies directly on main's first-parent chain.
+            rc, tip_out = git_repo("rev-parse", b)
+            tip = tip_out.strip() if rc == 0 else ""
+            if tip and tip in first_parent:
+                continue
+            print("  %s (branch: %s)" % (name, b))
+            found = True
+if mode == "dir":
+    print("  (skipped in dir mode)")
+elif not found:
+    print("  (none)")
+
+if mode != "dir":
+    print()
+    print("Note: squash/rebase merges are not detected because original commits are not in main (false negative).")
+    print("      fast-forward merges cannot be distinguished from branches with zero commits and are filtered out (false negative).")
+    print("      These are candidates only; confirm with the user first.")
+    print("      Archive with ctx-archive only after approval.")
+
+expired = []
+try:
+    for l in _ctx_lessons.load(os.path.join(ws_dir, "lessons"), checkout, main_branch, host=False):
+        if l["verdict"] == "no":
+            expired.append("  %s %s (false `%s`)" % (l["id"], l["title"], l["why"]))
+except Exception:
+    expired = []
+if expired:
+    print()
+    print("--- Expired lesson candidates (tree condition false on %s) ---" % main_branch)
+    for line in expired:
+        print(line)
+    print("  → Propose removal to the user. Do not delete on your own.")
+PY

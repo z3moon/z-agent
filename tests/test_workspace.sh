@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Test ctx-workspace, ctx-lessons, ctx-status expired lessons, and ctx-save --lesson.
+#
+# Usage  tests/test_workspace.sh
+set -u
+BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
+S=$(mktemp -d /tmp/ctxtest.XXXX)
+S=$(cd "$S" && pwd -P)
+trap 'rm -rf "$S"' EXIT
+export HOME=$S
+export Z_AGENT_CONTEXT=$S/ctx
+export Z_AGENT_STRATEGY=$S/no-strategy
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+pass=0; fail=0
+ok()  { echo "PASS $*"; pass=$((pass+1)); }
+bad() { echo "FAIL $*"; fail=$((fail+1)); }
+CANARY="canary-7f3a"
+
+mkdir -p "$Z_AGENT_CONTEXT/workspaces/repo"
+printf '# demo\n\n- %s\n' "$CANARY" > "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md"
+printf '{"path": "~/repo", "main_branch": "main"}\n' > "$Z_AGENT_CONTEXT/workspaces/repo/workspace.json"
+git init -q -b main "$Z_AGENT_CONTEXT"
+git -C "$Z_AGENT_CONTEXT" add -A && git -C "$Z_AGENT_CONTEXT" commit -q -m seed
+
+git init -q -b main "$S/repo" && git -C "$S/repo" commit -q --allow-empty -m init
+WT="$S/wt/wt-a"
+git -C "$S/repo" worktree add -q -b wt-a "$WT" main
+(cd "$WT" && "$BIN/ctx-init" >/dev/null 2>&1)
+
+LS="$Z_AGENT_CONTEXT/workspaces/repo/lessons"; mkdir -p "$LS"
+printf -- '---\nid: L1\napplies_if: always\n---\n# lesson-xyz\n\nlesson body\n' > "$LS/L1-x.md"
+
+out=$(cd "$WT" && "$BIN/ctx-workspace" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q '^--- workspace AGENTS.md' <<<"$out" && grep -q "$CANARY" <<<"$out" \
+   && grep -q '^### L1 lesson-xyz · applies$' <<<"$out" && grep -q '^lesson body$' <<<"$out"; then
+  ok "ctx-workspace output"; else bad "ctx-workspace rc=$rc $out"; fi
+
+out=$(cd "$S/repo" && "$BIN/ctx-workspace" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'not a linked worktree' <<<"$out"; then
+  ok "rejects main checkout"; else bad "main checkout rc=$rc $out"; fi
+
+mv "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md" "$S/agents.bak"
+out=$(cd "$WT" && "$BIN/ctx-workspace" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q '^(none)$' <<<"$out"; then
+  ok "missing AGENTS.md prints (none)"; else bad "missing AGENTS.md rc=$rc $out"; fi
+mv "$S/agents.bak" "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md"
+
+out=$(cd "$WT" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! grep -q "$CANARY" <<<"$out" && ! grep -q '^--- Expired lesson candidates' <<<"$out"; then
+  ok "ctx-status omits workspace AGENTS.md"; else bad "ctx-status rc=$rc $out"; fi
+
+printf -- '---\nid: L2\napplies_if:\n  - tree_has: no/such/path\n---\n# gone-lesson\n\nx\n' > "$LS/L2-y.md"
+out=$(cd "$WT" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q '^--- Expired lesson candidates' <<<"$out" && grep -q 'L2 gone-lesson' <<<"$out"; then
+  ok "prints expired lesson candidates"; else bad "expired lessons rc=$rc $out"; fi
+
+out=$(cd "$WT" && "$BIN/ctx-lessons" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'L1 lesson-xyz · applies' <<<"$out" && grep -q '^- L2 gone-lesson (false' <<<"$out"; then
+  ok "ctx-lessons"; else bad "ctx-lessons rc=$rc $out"; fi
+
+out=$(cd "$WT" && "$BIN/ctx-save" --lesson L1-x.md "add L1" 2>&1); rc=$?
+files=$(git -C "$Z_AGENT_CONTEXT" log -1 --name-only --format=)
+other=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/lessons/L2-y.md)
+bad_out=$(cd "$WT" && "$BIN/ctx-save" --lesson ../AGENTS.md 2>&1); bad_rc=$?
+if [ $rc -eq 0 ] && [ "$files" = "workspaces/repo/lessons/L1-x.md" ] && [ "$other" = "?? workspaces/repo/lessons/L2-y.md" ] \
+   && [ $bad_rc -ne 0 ]; then
+  ok "ctx-save --lesson isolates scope"; else bad "ctx-save --lesson rc=$rc files=[$files] other=[$other] bad=$bad_rc $out"; fi
+
+echo "pass=$pass fail=$fail"
+[ $fail -eq 0 ]

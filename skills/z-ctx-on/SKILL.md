@@ -1,0 +1,46 @@
+---
+name: z-ctx-on
+description: >-
+  Enable agent-context (dir mode) in this directory outside a git linked worktree, create or join a
+  topic, and bind this session to it. Use only when the user invokes /z-ctx-on [topic] or
+  $z-ctx-on [topic].
+disable-model-invocation: true
+---
+
+# z-ctx-on
+
+The user chose to enable agent-context in this directory. Enabling happens once per directory, and the same command creates a new topic or joins an existing one.
+`~/.config/z-agent/.code` is a symlink to the installed z-agent clone. Run the paths below verbatim.
+
+## Topic Name
+
+- The name given after the command is the topic. In Claude Code, it arrives on the `ARGUMENTS:` line at the end of this document.
+- If no name is given, omit `--topic`; the script defaults to `main`.
+- Pass the name as given without rewriting it. Allowed characters are ASCII letters, digits, and `._-`, starting with a letter or digit (non-ASCII names are rejected).
+- If it is unclear what the topic name is, ask the user.
+
+## Steps
+
+1. If this session is already bound to a different topic `<old>` than the requested `<topic>` (`main` if omitted), confirm before creating or switching topics. Ask the user Yes or No using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`), stating `<old>` and `<topic>`.
+   - If No, stop without running `ctx-init` or `ctx-start`.
+   - If Yes, save any uncommitted changes in `<old>` first (`~/.config/z-agent/.code/bin/ctx-save --topic <old> "<summary>"`), then continue from step 2 and pass `--rebind` in step 4.
+2. Enable dir mode. Omit `--topic` if no name was given.
+
+   ```bash
+   ~/.config/z-agent/.code/bin/ctx-init --on --topic <topic>
+   ```
+
+3. If `ctx-init` stops, relay its reason to the user without trying to work around it.
+   - If it stopped because this is a linked worktree, let the user know worktrees are always enabled and stop.
+   - If the topic name was rejected, state the allowed characters, ask for another name, and restart from step 2.
+   - If it could not detect the main branch, ask the user for the main branch name and run the `--main-branch` command shown in the output.
+   - For any other error, report the output and stop.
+4. Bind this session to the topic (`main` if omitted). Omit `--session` if the conversation ID is unknown.
+
+   ```bash
+   ~/.config/z-agent/.code/bin/ctx-start --session <conversation ID> --topic <topic>
+   ```
+
+   If `ctx-start` prints `ctx-start: confirm switching topic`, follow the Choice Prompts section of the `agent_context` rule (ask Yes or No, commit uncommitted changes in the old topic when dirty, and re-run with `--rebind`; if No, stay on the old topic and note that any newly created topic directory remains unused). Report any error as printed.
+5. Read the `ctx-start` output following the Session Start procedure in the `agent_context` rule (`HANDOFF.md` first). Pass `--topic <topic>` to every subsequent `ctx-*` command.
+6. Tell the user the enabled directory, the topic name, and whether it was a `new topic` or `joined existing topic` (shown in parentheses in `ctx-init` output). Note that `/z-ctx-off` disables it.

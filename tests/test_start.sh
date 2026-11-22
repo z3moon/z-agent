@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Test ctx-start and ctx-session in worktrees (idempotent IDs, output budget, spill files).
+#
+# Usage  tests/test_start.sh
+set -u
+BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
+S=$(mktemp -d /tmp/ctxtest.XXXX)
+S=$(cd "$S" && pwd -P)
+trap 'rm -rf "$S"' EXIT
+export HOME=$S
+export Z_AGENT_CONTEXT=$S/ctx
+export Z_AGENT_STRATEGY=$S/strategy
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+pass=0; fail=0
+ok()  { echo "PASS $*"; pass=$((pass+1)); }
+bad() { echo "FAIL $*"; fail=$((fail+1)); }
+CANARY="canary-5b1e"
+
+AG="$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md"
+mkdir -p "$(dirname "$AG")" "$Z_AGENT_STRATEGY"
+printf '# demo\n\n- %s\n' "$CANARY" > "$AG"
+cp "$AG" "$S/ag.orig"
+printf '{"path": "~/repo", "main_branch": "main"}\n' > "$(dirname "$AG")/workspace.json"
+printf '# s\n' > "$Z_AGENT_STRATEGY/STRATEGY.md"
+printf '# p\n' > "$Z_AGENT_STRATEGY/principles.md"
+git init -q -b main "$Z_AGENT_CONTEXT"
+git -C "$Z_AGENT_CONTEXT" add -A && git -C "$Z_AGENT_CONTEXT" commit -q -m seed
+
+git init -q -b main "$S/repo" && git -C "$S/repo" commit -q --allow-empty -m init
+WT="$S/wt/wt-a"
+git -C "$S/repo" worktree add -q -b wt-a "$WT" main
+H="$Z_AGENT_CONTEXT/workspaces/repo/wt-a/HANDOFF.md"
+WS_FILE="$WT/.agent-context/00_playground/ctx-start-workspace.txt"
+
+footer_bytes() { sed -n 's/^--- ctx-start output \([0-9]*\) bytes.*/\1/p' "$1"; }
+sessions_of() {
+  awk 'NR > 1 && /^---$/ { exit } /^sessions:/ { on = 1; print; next } on && /^ *- / { print; next } { on = 0 }' "$1"
+}
+rest_of() {
+  python3 - "$1" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+sys.stdout.write(re.sub(r"^sessions:.*\n( *- .*\n)*", "", s, count=1, flags=re.M))
+PY
+}
+set_sessions() {
+  python3 - "$S/h.orig" "$H" "$1" <<'PY'
+import re, sys
+src, dst, repl = sys.argv[1:4]
+s = open(src).read()
+s = re.sub(r"^sessions:.*\n( *- .*\n)*", repl + "\n" if repl else "", s, count=1, flags=re.M)
+open(dst, "w").write(s)
+PY
+}
+
+# Skip on main checkout
+out=$(cd "$S/repo" && "$BIN/ctx-start" --session x 2>/dev/null); rc=$?
+if [ $rc -eq 0 ] && [ "$(head -1 <<<"$out")" = "ctx-start: skip (not a linked worktree) $S/repo" ] \
+   && [ ! -e "$S/repo/.agent-context" ]; then
+  ok "main checkout skips"; else bad "skip rc=$rc $out"; fi
+
+# First session
+(cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out1" 2>"$S/err1"); rc=$?
+if [ $rc -eq 0 ] && [ -L "$WT/.agent-context" ] && grep -q '^ctx-init: ' "$S/out1" \
+   && grep -q '^ctx-session: s-1 added$' "$S/out1" && grep -q "$CANARY" "$S/out1" \
+   && grep -q '^--- promotion triggers ---$' "$S/out1"; then
+  ok "first session runs init, session, workspace, and status"; else bad "first session rc=$rc $(cat "$S/out1" "$S/err1")"; fi
+
+if grep -qF "1. $WT/.agent-context/HANDOFF.md (" "$S/out1" \
+   && grep -qF "$Z_AGENT_STRATEGY/STRATEGY.md, $Z_AGENT_STRATEGY/principles.md" "$S/out1"; then
+  ok "files to read lists HANDOFF first and includes strategy files"; else bad "files to read $(cat "$S/out1")"; fi
+
+n=$(footer_bytes "$S/out1"); real=$(wc -c <"$S/out1" | tr -d ' ')
+if [ -n "$n" ] && [ "$n" = "$real" ]; then
+  ok "footer byte count matches actual output ($real)"; else bad "byte count shown=[$n] real=$real"; fi
+
+# Repeat with same session ID
+(cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out2" 2>&1); rc=$?
+got=$(sessions_of "$H")
+if [ $rc -eq 0 ] && [ "$got" = $'sessions:\n  - s-1' ] && grep -q '^ctx-session: s-1 already present$' "$S/out2" \
+   && ! grep -q '^ctx-init: ' "$S/out2"; then
+  ok "repeat run keeps single session entry"; else bad "repeat run rc=$rc [$got] $(cat "$S/out2")"; fi
+
+# Worktrees ignore differing session env vars
+(cd "$WT" && env -u ANTIGRAVITY_CONVERSATION_ID -u CODEX_THREAD_ID -u CLAUDE_CODE_SESSION_ID "$BIN/ctx-start" --session s-1 >"$S/out8a" 2>/dev/null); rca=$?
+(cd "$WT" && ANTIGRAVITY_CONVERSATION_ID=other-1 CODEX_THREAD_ID=other-2 "$BIN/ctx-start" --session s-1 >"$S/out8b" 2>/dev/null); rcb=$?
+if [ $rca -eq 0 ] && [ $rcb -eq 0 ] && cmp -s "$S/out8a" "$S/out8b" && [ "$(sessions_of "$H")" = $'sessions:\n  - s-1' ]; then
+  ok "worktree ignores conflicting session env vars"; else bad "relay rc=$rca/$rcb $(diff "$S/out8a" "$S/out8b")"; fi
+
+# ctx-session formats
+cp "$H" "$S/h.orig"
+set_sessions 'sessions: [a, b]'
+out=$(cd "$WT" && "$BIN/ctx-session" c 2>&1); rc=$?
+got=$(sessions_of "$H")
+if [ $rc -eq 0 ] && [ "$got" = $'sessions:\n  - a\n  - b\n  - c' ] && [ "$(rest_of "$H")" = "$(rest_of "$S/h.orig")" ]; then
+  ok "converts inline list to block without altering other lines"; else bad "inline rc=$rc [$got] $out"; fi
+
+out=$(cd "$WT" && "$BIN/ctx-status" 2>&1)
+if grep -q '^\[x\] sessions >= 3 *: 3$' <<<"$out"; then
+  ok "ctx-status counts updated sessions accurately"; else bad "ctx-status sessions $out"; fi
+
+set_sessions $'sessions:\n- a'
+(cd "$WT" && "$BIN/ctx-session" b >/dev/null 2>&1)
+got=$(sessions_of "$H")
+if [ "$got" = $'sessions:\n- a\n- b' ]; then
+  ok "matches existing block indentation"; else bad "indent [$got]"; fi
+
+set_sessions 'sessions:'
+today=$(date +%F)
+(cd "$WT" && "$BIN/ctx-session" >/dev/null 2>&1 && "$BIN/ctx-session" >/dev/null 2>&1)
+got=$(sessions_of "$H")
+if [ "$got" = "sessions:"$'\n'"  - $today-1"$'\n'"  - $today-2" ]; then
+  ok "generates YYYY-MM-DD-N when no ID is given"; else bad "date ID [$got]"; fi
+
+cp "$H" "$S/h.before"
+out=$(cd "$WT" && "$BIN/ctx-session" 'a b' 2>&1); rc=$?
+if [ $rc -ne 0 ] && cmp -s "$H" "$S/h.before"; then
+  ok "rejects malformed session ID without touching HANDOFF"; else bad "bad ID rc=$rc $out"; fi
+
+set_sessions ''
+out=$(cd "$WT" && "$BIN/ctx-session" z 2>&1); rc=$?
+got=$(sessions_of "$H")
+if [ $rc -eq 0 ] && [ "$got" = $'sessions:\n  - z' ] && [ "$(rest_of "$H")" = "$(rest_of "$S/h.orig")" ]; then
+  ok "adds sessions key at end of frontmatter when missing"; else bad "missing key rc=$rc [$got] $out"; fi
+cp "$S/h.orig" "$H"
+
+# Output budget
+{ printf '# demo\n\n'; for i in $(seq 1 300); do printf -- '- %s line %03d padding padding padding\n' "$CANARY" "$i"; done; } > "$AG"
+(cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out3" 2>/dev/null); rc=$?
+bytes=$(wc -c <"$S/out3" | tr -d ' '); lines=$(wc -l <"$S/out3" | tr -d ' ')
+if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "$WS_FILE" "$S/out3" \
+   && ! grep -q 'line 150' "$S/out3" && grep -q '^--- promotion triggers ---$' "$S/out3" \
+   && [ "$(cat "$WS_FILE")" = "$(cd "$WT" && "$BIN/ctx-workspace" 2>&1)" ]; then
+  ok "spills oversized workspace output to file within budget ($bytes bytes, $lines lines)"
+else bad "byte budget rc=$rc bytes=$bytes lines=$lines $(head -20 "$S/out3")"; fi
+
+{ printf '# demo\n\n'; for i in $(seq 1 260); do printf -- '- %d\n' "$i"; done; } > "$AG"
+(cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out4" 2>/dev/null); rc=$?
+lines=$(wc -l <"$S/out4" | tr -d ' ')
+if [ $rc -eq 0 ] && [ "$lines" -le 240 ] && grep -qF "$WS_FILE" "$S/out4"; then
+  ok "enforces line budget ($lines lines)"; else bad "line budget rc=$rc lines=$lines"; fi
+
+cp "$S/ag.orig" "$AG"
+(cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out5" 2>/dev/null)
+if [ ! -e "$WS_FILE" ] && grep -q "$CANARY" "$S/out5" && ! grep -qF "$WS_FILE" "$S/out5"; then
+  ok "removes spill file once output fits inline again"; else bad "restore inline $(cat "$S/out5")"; fi
+
+# Symlink pointing elsewhere
+CTXD="$Z_AGENT_CONTEXT/workspaces/repo/wt-a"
+mkdir -p "$S/elsewhere"; ln -sfn "$S/elsewhere" "$WT/.agent-context"
+{ printf '# demo\n\n'; for i in $(seq 1 300); do printf -- '- %s line %03d padding padding padding\n' "$CANARY" "$i"; done; } > "$AG"
+(cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out6" 2>/dev/null); rc=$?
+if [ $rc -eq 0 ] && [ -f "$CTXD/00_playground/ctx-start-workspace.txt" ] && [ -z "$(ls -A "$S/elsewhere")" ] \
+   && grep -qF "1. $CTXD/HANDOFF.md (" "$S/out6" && grep -q '^⚠ .*points to' "$S/out6" \
+   && [ "$(readlink "$WT/.agent-context")" = "$S/elsewhere" ]; then
+  ok "warns on mismatched symlink and writes to resolved context"; else bad "mismatched link rc=$rc $(head -12 "$S/out6")"; fi
+ln -sfn "$CTXD" "$WT/.agent-context"
+cp "$S/ag.orig" "$AG"
+
+# Missing HANDOFF
+mv "$H" "$S/h.moved"
+(cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out7" 2>"$S/err7"); rc=$?
+if [ $rc -ne 0 ] && grep -qF "1. $WT/.agent-context/HANDOFF.md (missing)" "$S/out7" \
+   && grep -q 'HANDOFF not found' "$S/out7" && ! grep -q Traceback "$S/err7"; then
+  ok "missing HANDOFF surfaces subscript error and exits non-zero"; else bad "missing HANDOFF rc=$rc $(cat "$S/out7" "$S/err7")"; fi
+mv "$S/h.moved" "$H"
+
+# New repo attaches automatically when main branch is detectable
+git init -q -b main "$S/repo2" && git -C "$S/repo2" commit -q --allow-empty -m init
+git -C "$S/repo2" worktree add -q -b wt-b "$S/wt/wt-b" main
+out=$(cd "$S/wt/wt-b" && "$BIN/ctx-start" --session x 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(readlink "$S/wt/wt-b/.agent-context")" = "$Z_AGENT_CONTEXT/workspaces/repo2/wt-b" ] \
+   && grep -qF '"path": "~/repo2"' "$Z_AGENT_CONTEXT/workspaces/repo2/workspace.json"; then
+  ok "new repo worktree attaches automatically"; else bad "new repo rc=$rc $out"; fi
+
+# Undetectable main branch stops and instructs rerun
+git init -q -b trunk "$S/repo3" && git -C "$S/repo3" commit -q --allow-empty -m init
+git -C "$S/repo3" worktree add -q -b wt-c "$S/wt/wt-c" trunk
+out=$(cd "$S/wt/wt-c" && "$BIN/ctx-start" --session x 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q -- '--main-branch' <<<"$out" && grep -q 'run ctx-start again' <<<"$out" \
+   && [ ! -e "$S/wt/wt-c/.agent-context" ] && [ ! -e "$Z_AGENT_CONTEXT/workspaces/repo3" ]; then
+  ok "stops with instructions when main branch cannot be detected"; else bad "main branch rc=$rc $out"; fi
+
+echo "pass=$pass fail=$fail"
+[ $fail -eq 0 ]

@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""SessionStart hook for Antigravity, Claude, and Codex.
+
+Usage  ctx-hook antigravity|claude|codex   (stdin receives the tool's hook JSON)
+
+  When injecting  Prepends the MARK line so rules skip re-running ctx-start.
+                  Antigravity receives {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]};
+                  Claude and Codex receive plain text.
+  When skipping   Claude and Codex emit nothing and Antigravity emits {}, letting rules run ctx-start.
+                  Applies on ctx-start skip/failure/timeout, invalid stdin, missing path/session ID,
+                  or Antigravity subagents (parentConversationId set). Always exits 0.
+  Pre-check       Skips without spawning ctx-start when no ancestor has .agent-context or a .git file,
+                  unless git env overrides (GIT_DIR, etc.) are set.
+  Log             Appends one line per run to ~/.local/state/z-agent/hook.log and trims to 16KiB
+                  once past 32KiB.
+  CTX_HOOK_LIMIT  Test override for the ctx-start timeout in seconds.
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+# Tool -> (stdin session ID key, shell session ID env var)
+TOOLS = {
+    "antigravity": ("conversationId", "ANTIGRAVITY_CONVERSATION_ID"),
+    "claude": ("session_id", "CLAUDE_CODE_SESSION_ID"),
+    "codex": ("session_id", "CODEX_THREAD_ID"),
+}
+# Matched literally by rules/agent_context.md.
+MARK = "[z-agent hook]"
+# Keep LIMIT + 2 * GRACE below ctx-install's HOOK_TIMEOUT so ctx-hook exits cleanly first.
+LIMIT = 4.0
+GRACE = 0.5
+LOG = os.path.expanduser("~/.local/state/z-agent/hook.log")
+LOG_MAX = 32 * 1024
+SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+START = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ctx-start")
+# Any of these redirects git away from the directory passed on stdin.
+GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+
+
+class Skip(Exception):
+    """Stop without injecting; the single arg is the log action."""
+
+
+def short(p):
+    home = os.path.expanduser("~")
+    return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
+
+
+def location(tool, data):
+    if tool == "antigravity":
+        paths = data.get("workspacePaths")
+        # Multiple roots leave the shell working directory ambiguous.
+        if not isinstance(paths, list) or len(paths) != 1:
+            raise Skip("nodir")
+        d = paths[0]
+    else:
+        d = data.get("cwd")
+    if not isinstance(d, str) or not os.path.isabs(d) or not os.path.isdir(d):
+        raise Skip("nodir")
+    return d
+
+
+def surely_skip(d):
+    """Return True when ctx-start is guaranteed to skip directory d."""
+    # False negatives are safe because the session rule still runs ctx-start.
+    if any(os.environ.get(k) for k in GIT_ENV):
+        return False
+    p = os.path.realpath(d)
+    while True:
+        if os.path.lexists(os.path.join(p, ".agent-context")) or os.path.isfile(os.path.join(p, ".git")):
+            return False
+        if p == os.path.dirname(p):
+            return True
+        p = os.path.dirname(p)
+
+
+def stop(p):
+    # Send SIGTERM before SIGKILL so git can remove its lock files.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except OSError:
+            return
+        try:
+            p.communicate(timeout=GRACE)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def run_start(d, sid, env_name):
+    # Preserve other tools' session env vars so conflicts fail here just as in the shell.
+    env = dict(os.environ)
+    env[env_name] = sid
+    try:
+        limit = float(os.environ.get("CTX_HOOK_LIMIT", LIMIT))
+    except ValueError:
+        limit = LIMIT
+    p = subprocess.Popen([START, "--session", sid], cwd=d, env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        stop(p)
+        raise Skip("timeout")
+    out, err = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    if p.returncode != 0 or not out.strip():
+        raise Skip("fail rc=%d" % p.returncode)
+    if out.startswith("ctx-start: skip"):
+        raise Skip("skip")
+    head = ("%s SessionStart hook already ran ctx-start for this session (--session %s). "
+            "Output follows. Do not run ctx-start again.\n" % (MARK, sid))
+    return head + out.rstrip("\n") + "\n" + (err.rstrip("\n") + "\n" if err.strip() else "")
+
+
+def decide(tool, f):
+    """Return injected text, or raise Skip while populating log fields f."""
+    if tool not in TOOLS:
+        raise Skip("error")
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    except ValueError:
+        raise Skip("badinput")
+    if not isinstance(data, dict):
+        raise Skip("badinput")
+    key, env_name = TOOLS[tool]
+    if tool == "antigravity":
+        parent = data.get("parentConversationId")
+        f["parent"] = "yes" if parent else "no"
+        # Subagents and forked conversations inherit the parent session's startup.
+        if parent:
+            raise Skip("subagent")
+    src = data.get("source")
+    if isinstance(src, str) and src:
+        f["src"] = re.sub(r"\s", "_", src)[:16]
+    sid = data.get(key)
+    if not isinstance(sid, str) or not SID.match(sid):
+        raise Skip("badinput")
+    f["sid"] = sid[:8]
+    d = location(tool, data)
+    f["dir"] = short(d).replace("\n", "?")
+    if surely_skip(d):
+        raise Skip("skip")
+    return run_start(d, sid, env_name)
+
+
+def emit(tool, text):
+    if tool == "antigravity":
+        data = json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]} if text else {},
+                          ensure_ascii=False)
+    elif tool in TOOLS and text:
+        data = text
+    else:
+        return
+    try:
+        sys.stdout.buffer.write(data.encode("utf-8"))
+        sys.stdout.flush()
+    except OSError:
+        pass
+
+
+def log(tool, action, f, t0):
+    line = "%s %s %s parent=%s sid=%s src=%s %.2fs %s\n" % (
+        time.strftime("%Y-%m-%dT%H:%M:%S%z"), tool if tool in TOOLS else "?", action,
+        f["parent"], f["sid"], f["src"], time.time() - t0, f["dir"])
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        with open(LOG, "a", encoding="utf-8") as fh:
+            fh.write(line)
+        if os.path.getsize(LOG) > LOG_MAX:
+            with open(LOG, "rb") as fh:
+                fh.seek(-(LOG_MAX // 2), os.SEEK_END)
+                tail = fh.read()
+            with open(LOG, "wb") as fh:
+                fh.write(tail[tail.find(b"\n") + 1:])
+    except OSError:
+        pass
+
+
+def main():
+    t0 = time.time()
+    tool = sys.argv[1] if len(sys.argv) == 2 else ""
+    f = {"parent": "-", "sid": "-", "src": "-", "dir": "-"}
+    text = None
+    try:
+        text = decide(tool, f)
+        action = "start"
+    except Skip as e:
+        action = e.args[0]
+    except Exception:
+        action = "error"
+    emit(tool, text)
+    log(tool, action, f, t0)
+
+
+if __name__ == "__main__":
+    # Never block session startup on an unexpected hook error.
+    try:
+        main()
+    except Exception:
+        pass
+    sys.exit(0)

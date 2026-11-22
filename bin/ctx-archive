@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# Move a finished context into _archive/ instead of deleting it so decision history stays intact.
+#
+# Usage
+#   ctx-archive [-w <workspace>] <branch_dir> --merged|--abandoned [--keep-worktree] [--no-impact]
+#   ctx-archive [--topic <topic>] --merged|--abandoned [--no-impact]
+#
+#   Appends -2, -3 on _archive/ name collisions while keeping HANDOFF frontmatter untouched.
+#   Detaching the worktree checkout is the default so stale worktrees do not accumulate.
+#   Pass --keep-worktree only when the checkout must stay attached.
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+WS=""
+BRANCH_DIR=""
+NEW_STATUS=""
+KEEP_WORKTREE=""
+NO_IMPACT=""
+TOPIC=""
+BY_TOPIC=""
+NL=$'\n'
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -w) WS="$2"; shift 2 ;;
+    --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
+    --merged)    NEW_STATUS=merged;    shift ;;
+    --abandoned) NEW_STATUS=abandoned; shift ;;
+    --keep-worktree) KEEP_WORKTREE=1;  shift ;;
+    --no-impact) NO_IMPACT=1;          shift ;;
+    -*) die "unknown option: $1" ;;
+    *)  BRANCH_DIR="$1"; shift ;;
+  esac
+done
+
+# Inside an enabled dir-mode directory with no name given, target this session's topic.
+DIR_ROOT="$(ctx_dir_root 2>/dev/null)" || DIR_ROOT=""
+if [ -n "$TOPIC" ] || { [ -z "$WS$BRANCH_DIR" ] && ! ctx_is_linked_worktree && [ -n "$DIR_ROOT" ] \
+    && { [ -L "$DIR_ROOT/.agent-context" ] || [ -e "$DIR_ROOT/.agent-context" ]; }; }; then
+  [ -z "$WS$BRANCH_DIR" ] || die "--topic cannot be combined with -w or a context name."
+  [ -n "$NEW_STATUS" ] || die "--merged or --abandoned is required."
+  ctx_resolve_ctx "$TOPIC"
+  WS="$CTX_WS" BRANCH_DIR="$CTX_TOPIC" BY_TOPIC=1
+fi
+
+[ -n "$BRANCH_DIR" ]  || die "branch_dir is required."
+[ -n "$NEW_STATUS" ]  || die "--merged or --abandoned is required."
+case "$BRANCH_DIR" in .|..|*/*) die "provide a single context name: $BRANCH_DIR" ;; esac
+
+WS_GIVEN="$WS"
+if [ -z "$WS" ]; then
+  WS="$(ctx_workspace_name "$(ctx_worktree_root)")" \
+    || die "could not infer workspace. Specify -w <workspace>."
+fi
+# Resolve legacy compatibility symlinks to the real workspace directory before moving and committing.
+WS="$(ctx_ws_real "$WS")"
+
+SRC="$CTX_WS_ROOT/$WS/$BRANCH_DIR"
+[ -d "$SRC" ] || die "context not found: $SRC"
+[ -f "$SRC/HANDOFF.md" ] || die "not a context (missing HANDOFF.md): $SRC"
+IS_TOPIC=""
+if [ -n "$(ctx_fm_get "$SRC/HANDOFF.md" topic)" ]; then
+  IS_TOPIC=1
+  # Require --topic inside an enabled directory so session ID binding is checked.
+  [ -n "$BY_TOPIC$WS_GIVEN" ] || die "$WS/$BRANCH_DIR is a topic. Use --topic $BRANCH_DIR inside the enabled directory, or -w $WS $BRANCH_DIR outside."
+  [ -z "$KEEP_WORKTREE" ] || die "--keep-worktree is only for worktree contexts. $BRANCH_DIR is a topic."
+fi
+DST_NAME="$(ctx_free_name "$CTX_WS_ROOT/$WS/_archive" "$BRANCH_DIR")"
+DST="$CTX_WS_ROOT/$WS/_archive/$DST_NAME"
+
+ctx_require_git_identity
+
+# Check impact before mutating anything because detaching removes the worktree's ctx-save path.
+if [ "$NEW_STATUS" = merged ] && [ -z "$NO_IMPACT" ] \
+    && ! grep -iqsE '^## ★ (impact|성과)([:[:space:]]|$)' "$SRC"/history/*.md; then
+  die "missing ★ Impact entry. Record it in $SRC/history and run ctx-save, then retry.
+  If there is no impact to record, confirm with the user and pass --no-impact."
+fi
+
+BRANCH="$(ctx_fm_get "$SRC/HANDOFF.md" branch)"
+
+# Locate the checkout by matching .agent-context symlinks rather than basename alone
+# so an unlinked worktree or a -2 context sharing the same basename is never detached.
+WT=""
+OTHER=""
+REPO=""
+if [ -z "$IS_TOPIC" ]; then
+  REPO="$(ctx_workspace_get "$WS" path)"
+  REPO="${REPO/#\~/$HOME}"
+fi
+if [ -n "$REPO" ] && [ -d "$REPO" ]; then
+  SRC_REAL="$(cd "$SRC" && pwd -P)"
+  LIST="$(ctx_git_repo "$REPO" worktree list --porcelain | sed -n 's/^worktree //p')"
+  GONE=""
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if [ -L "$p/.agent-context" ] && [ "$(cd "$p/.agent-context" 2>/dev/null && pwd -P)" = "$SRC_REAL" ]; then
+      WT="${WT:+$WT$NL}$p"
+    elif [ "$(basename "$p")" = "$BRANCH_DIR" ]; then
+      if [ -d "$p" ]; then OTHER="${OTHER:+$OTHER$NL}$p"; else GONE="$p"; fi
+    fi
+  done <<<"$LIST"
+  WT="${WT:-$GONE}"
+fi
+case "$WT" in
+  *$'\n'*) die "multiple worktrees are linked to this context. Confirm with the user which one to detach.
+$WT" ;;
+esac
+
+ctx_fm_set "$SRC/HANDOFF.md" status "$NEW_STATUS"
+ctx_fm_set "$SRC/HANDOFF.md" updated "$(date +%F)"
+
+if [ -n "$WT" ] && [ -L "$WT/.agent-context" ] \
+    && [ "$(cd "$WT/.agent-context" 2>/dev/null && pwd -P)" = "$(cd "$SRC" && pwd -P)" ]; then
+  rm -f "$WT/.agent-context"
+  printf 'ctx-archive: removed link %s\n' "$WT/.agent-context"
+fi
+
+mkdir -p "$CTX_WS_ROOT/$WS/_archive"
+mv "$SRC" "$DST"
+
+# Pass only source and destination paths so other branches' uncommitted files are never swept in.
+# Omit source when never committed because git add fails on an unmatched pathspec.
+SRC_REL="workspaces/$WS/$BRANCH_DIR"
+DST_REL="workspaces/$WS/_archive/$DST_NAME"
+MSG="$WS/$BRANCH_DIR: archive ($NEW_STATUS)"
+if [ "$NEW_STATUS" = merged ] && [ -n "$NO_IMPACT" ]; then
+  MSG="$WS/$BRANCH_DIR: archive ($NEW_STATUS, no-impact)"
+fi
+if [ -n "$(git -C "$CTX_DATA" ls-files -- "$SRC_REL")" ]; then
+  ctx_git_commit_scoped "$DST_REL" "$MSG" "$SRC_REL"
+else
+  ctx_git_commit_scoped "$DST_REL" "$MSG"
+fi
+
+printf 'ctx-archive: %s -> %s (%s)\n' "$BRANCH_DIR" "_archive/$DST_NAME" "$NEW_STATUS"
+
+if [ "$NEW_STATUS" = merged ] && [ -n "$NO_IMPACT" ]; then
+  printf 'ctx-archive: --no-impact, archived without ★ Impact\n'
+fi
+
+[ -z "$IS_TOPIC" ] || exit 0
+
+while IFS= read -r p; do
+  [ -z "$p" ] || printf 'ctx-archive: leaving checkout %s untouched (not linked to this context)\n' "$p"
+done <<<"$OTHER"
+
+if [ -n "$KEEP_WORKTREE" ]; then
+  printf 'ctx-archive: --keep-worktree, leaving checkout untouched\n'
+  exit 0
+fi
+
+# Detach from git without deleting the directory so an active agent session running inside it survives.
+if [ -z "$WT" ] || [ ! -d "$WT" ]; then
+  [ -n "$OTHER" ] || printf 'ctx-archive: checkout already gone: %s\n' "${WT:-$BRANCH_DIR}"
+  exit 0
+fi
+if [ ! -e "$WT/.git" ]; then
+  printf 'ctx-archive: already detached: %s\n' "$WT"
+  exit 0
+fi
+# Guard against touching the main checkout, where .git is a directory rather than a file.
+if [ -d "$WT/.git" ]; then
+  printf 'ctx-archive: not a linked worktree (main checkout), leaving untouched: %s\n' "$WT"
+  exit 0
+fi
+
+# Refuse to detach with dirty tracked files because git will no longer work there afterward.
+# Untracked files remain safely on disk.
+if [ -n "$(git -C "$WT" status --porcelain --untracked-files=no)" ]; then
+  die "checkout has uncommitted changes. Commit or revert them, then retry: $WT"
+fi
+
+WT_BRANCH="$(git -C "$WT" symbolic-ref --short -q HEAD || true)"
+
+# Removing the worktree .git file lets prune clear .git/worktrees/<id> while keeping working files intact.
+rm -f "$WT/.git"
+ctx_git_repo "$REPO" worktree prune
+printf 'ctx-archive: detached worktree %s\n' "$WT"
+
+# Skip branch deletion when HEAD does not match HANDOFF branch because merge checks targeted another branch.
+if [ -n "$BRANCH" ] && [ "$WT_BRANCH" != "$BRANCH" ]; then
+  if [ -n "$WT_BRANCH" ]; then
+    printf 'ctx-archive: checkout branch %s differs from HANDOFF branch %s, so no branch was deleted.\n' "$WT_BRANCH" "$BRANCH"
+  else
+    printf 'ctx-archive: checkout is at detached HEAD, so HANDOFF branch %s was not deleted.\n' "$BRANCH"
+  fi
+  printf 'ctx-archive: ask the user to inspect and decide whether to delete the branch.\n'
+elif [ -n "$BRANCH" ]; then
+  # Use -D because squash merges have different commit hashes and git reflog retains deleted tips for 90 days.
+  ctx_git_repo "$REPO" branch -D "$BRANCH" 2>/dev/null \
+    && printf 'ctx-archive: deleted branch %s\n' "$BRANCH"
+  ctx_git_repo "$REPO" for-each-ref --format='%(refname:short)' "refs/remotes/*/$BRANCH" \
+    | while IFS= read -r ref; do
+        ctx_git_repo "$REPO" branch -dr "$ref" >/dev/null 2>&1 \
+          && printf 'ctx-archive: deleted tracking ref %s\n' "$ref"
+      done
+fi
+
+printf 'ctx-archive: directory left on disk. To remove: rm -rf %s\n' "$WT"
