@@ -291,7 +291,8 @@ Starting everything as `lite` avoids upfront friction.
 5. Explicit user request
 
 `ctx-status` computes triggers 1, 2, and 4 automatically; the LLM judges trigger 3.
-If changed file counts cannot be compared against the main branch (e.g., missing local ref), `ctx-status` displays `[?]` so you check manually.
+Changed file counts compare against the newer of local `<main>` and its upstream (`<main>@{upstream}`, or `origin/<main>` when no live upstream is configured), preferring the remote ref when they diverge or when local `<main>` is missing.
+If comparison fails (e.g., missing ref or no common ancestor), `ctx-status` displays `[?]` so you check manually.
 
 ---
 

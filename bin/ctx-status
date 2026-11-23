@@ -142,18 +142,61 @@ if os.path.isdir(histdir):
     for dirpath, _, fs in os.walk(histdir):
         hist_count += sum(1 for name in fs if name.endswith(".md") and not os.path.islink(os.path.join(dirpath, name)))
 
+def resolve_diff_base():
+    local_ref = "refs/heads/" + main_branch
+    origin_ref = "refs/remotes/origin/" + main_branch
+    fmt = "%(refname)%09%(objectname)%09%(upstream)%09%(upstream:short)%09%(upstream:trackshort)"
+    rc, out = run_git(["git", "-C", worktree, "for-each-ref", "--format=" + fmt, local_ref, origin_ref])
+    local = None
+    origin = None
+    if rc == 0:
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) != 5:
+                continue
+            ref, sha, up_ref, up_short, track = parts
+            if ref == local_ref:
+                local = (sha, up_ref, up_short, track)
+            elif ref == origin_ref:
+                origin = sha
+
+    # Keep local main when equal or ahead so unpushed local commits do not inflate the count.
+    if local:
+        sha, up_ref, up_short, track = local
+        if up_ref and track in ("<", "<>"):
+            return [(up_ref, up_short or up_ref), (local_ref, main_branch)]
+        if up_ref and track in ("=", ">"):
+            return [(local_ref, main_branch)]
+        if origin:
+            if origin == sha:
+                return [(local_ref, main_branch)]
+            rc_anc, _ = run_git(["git", "-C", worktree, "merge-base", "--is-ancestor", origin_ref, local_ref])
+            if rc_anc == 0:
+                return [(local_ref, main_branch)]
+            return [(origin_ref, "origin/" + main_branch), (local_ref, main_branch)]
+        return [(local_ref, main_branch)]
+
+    if origin:
+        return [(origin_ref, "origin/" + main_branch)]
+    return [(main_branch, main_branch)]
+
+
 if mode == "dir":
     changed = "-"
     changed_note = "skipped in dir mode"
 else:
-    rc, diff_out = run_git(["git", "-C", worktree, "diff", "--name-only", main_branch + "...HEAD"])
-    if rc == 0:
-        changed = str(sum(1 for l in diff_out.splitlines() if l))
-        changed_note = "vs " + main_branch
-    else:
-        # Report '?' on diff failure rather than 0 so a missing local ref cannot hide a met trigger.
+    candidates = resolve_diff_base()
+    changed = None
+    for ref, label in candidates:
+        rc, diff_out = run_git(["git", "-C", worktree, "diff", "--name-only", ref + "...HEAD"])
+        if rc == 0:
+            changed = str(sum(1 for l in diff_out.splitlines() if l))
+            changed_note = "vs " + label
+            break
+    if changed is None:
+        # Report '?' on diff failure so a missing ref cannot hide a met trigger.
         changed = "?"
-        changed_note = "vs %s failed, missing local ref or no common ancestor" % main_branch
+        changed_note = "vs %s failed, missing ref or no common ancestor" % candidates[0][1]
 
 strategy_path = os.path.join(strategy_dir, "STRATEGY.md")
 print("workspace : " + ws)

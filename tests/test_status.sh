@@ -55,6 +55,149 @@ if [ $rc -eq 0 ] && grep -qF '[?] changed files >= 10 : ?   (vs main failed' <<<
   ok "missing main ref reports changed files as ?"; else bad "missing main ref rc=$rc $out"; fi
 git -C "$S/repo" branch -m trunk main
 
+# Remote and upstream main comparison
+git init -q --bare -b main "$S/rem.git"
+git clone -q "$S/rem.git" "$S/rem-repo" 2>/dev/null
+git -C "$S/rem-repo" commit -q --allow-empty -m init
+git -C "$S/rem-repo" push -q -u origin main
+
+git clone -q "$S/rem.git" "$S/pusher"
+i=1
+while [ $i -le 12 ]; do
+  echo "r$i" > "$S/pusher/r$i.txt"
+  i=$((i + 1))
+done
+git -C "$S/pusher" add -A && git -C "$S/pusher" commit -q -m "remote 12 files"
+git -C "$S/pusher" push -q origin main
+git -C "$S/rem-repo" fetch -q origin
+
+WT_BEHIND="$S/wt/wt-behind"
+git -C "$S/rem-repo" worktree add -q -b wt-behind "$WT_BEHIND" origin/main
+echo a > "$WT_BEHIND/f1.txt" && echo b > "$WT_BEHIND/f2.txt"
+git -C "$WT_BEHIND" add -A && git -C "$WT_BEHIND" commit -q -m "feat 2 files"
+(cd "$WT_BEHIND" && "$BIN/ctx-init" >/dev/null 2>&1)
+out=$(cd "$WT_BEHIND" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 2   (vs origin/main)' <<<"$out"; then
+  ok "changed files compares against upstream when local main is behind"
+else
+  bad "changed files behind upstream rc=$rc $out"
+fi
+
+git -C "$S/rem-repo" merge -q --ff-only origin/main
+out=$(cd "$WT_BEHIND" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 2   (vs main)' <<<"$out"; then
+  ok "changed files compares against main when local main matches upstream"
+else
+  bad "changed files equal upstream rc=$rc $out"
+fi
+
+i=1
+while [ $i -le 12 ]; do
+  echo "l$i" > "$S/rem-repo/l$i.txt"
+  i=$((i + 1))
+done
+git -C "$S/rem-repo" add -A && git -C "$S/rem-repo" commit -q -m "local 12 files"
+WT_AHEAD="$S/wt/wt-ahead"
+git -C "$S/rem-repo" worktree add -q -b wt-ahead "$WT_AHEAD" main
+echo x > "$WT_AHEAD/local-only.txt"
+git -C "$WT_AHEAD" add -A && git -C "$WT_AHEAD" commit -q -m "local feat 1 file"
+(cd "$WT_AHEAD" && "$BIN/ctx-init" >/dev/null 2>&1)
+out=$(cd "$WT_AHEAD" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 1   (vs main)' <<<"$out"; then
+  ok "changed files compares against main when local main is ahead of upstream"
+else
+  bad "changed files ahead of upstream rc=$rc $out"
+fi
+
+echo div > "$S/pusher/div.txt"
+git -C "$S/pusher" add -A && git -C "$S/pusher" commit -q -m "remote diverged"
+git -C "$S/pusher" push -q origin main
+git -C "$S/rem-repo" fetch -q origin
+WT_DIV="$S/wt/wt-div"
+git -C "$S/rem-repo" worktree add -q -b wt-div "$WT_DIV" origin/main
+echo d1 > "$WT_DIV/d1.txt" && echo d2 > "$WT_DIV/d2.txt" && echo d3 > "$WT_DIV/d3.txt"
+git -C "$WT_DIV" add -A && git -C "$WT_DIV" commit -q -m "div feat 3 files"
+(cd "$WT_DIV" && "$BIN/ctx-init" >/dev/null 2>&1)
+out=$(cd "$WT_DIV" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 3   (vs origin/main)' <<<"$out"; then
+  ok "changed files prefers upstream when local main and upstream diverge"
+else
+  bad "changed files diverged rc=$rc $out"
+fi
+
+git init -q --bare -b main "$S/up.git"
+git -C "$S/pusher" push -q "$S/up.git" main
+echo u1 > "$S/pusher/u1.txt" && echo u2 > "$S/pusher/u2.txt"
+git -C "$S/pusher" add -A && git -C "$S/pusher" commit -q -m "upstream ahead"
+git -C "$S/pusher" push -q "$S/up.git" main
+git -C "$S/rem-repo" remote add upstream "$S/up.git"
+git -C "$S/rem-repo" fetch -q upstream
+git -C "$S/rem-repo" branch --set-upstream-to=upstream/main main >/dev/null
+WT_UP="$S/wt/wt-up"
+git -C "$S/rem-repo" worktree add -q -b wt-up "$WT_UP" upstream/main
+echo uf > "$WT_UP/uf.txt"
+git -C "$WT_UP" add -A && git -C "$WT_UP" commit -q -m "upstream feat 1 file"
+(cd "$WT_UP" && "$BIN/ctx-init" >/dev/null 2>&1)
+out=$(cd "$WT_UP" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 1   (vs upstream/main)' <<<"$out"; then
+  ok "changed files uses configured non-origin upstream over origin/main"
+else
+  bad "changed files non-origin upstream rc=$rc $out"
+fi
+
+git -C "$S/rem-repo" branch --unset-upstream main
+git -C "$S/rem-repo" reset -q --hard origin/main~1
+out=$(cd "$WT_DIV" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 3   (vs origin/main)' <<<"$out"; then
+  ok "changed files falls back to origin/main when no upstream is configured and origin is ahead"
+else
+  bad "changed files no-upstream origin ahead rc=$rc $out"
+fi
+git -C "$S/rem-repo" reset -q --hard origin/main
+echo loc2 > "$S/rem-repo/loc2.txt"
+git -C "$S/rem-repo" add -A && git -C "$S/rem-repo" commit -q -m "local ahead no upstream"
+WT_LOC_NOUP="$S/wt/wt-loc-noup"
+git -C "$S/rem-repo" worktree add -q -b wt-loc-noup "$WT_LOC_NOUP" main
+echo ln > "$WT_LOC_NOUP/ln.txt"
+git -C "$WT_LOC_NOUP" add -A && git -C "$WT_LOC_NOUP" commit -q -m "local noup 1 file"
+(cd "$WT_LOC_NOUP" && "$BIN/ctx-init" >/dev/null 2>&1)
+out=$(cd "$WT_LOC_NOUP" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 1   (vs main)' <<<"$out"; then
+  ok "changed files keeps local main when no upstream is configured and local main is ahead"
+else
+  bad "changed files no-upstream local ahead rc=$rc $out"
+fi
+
+git -C "$S/rem-repo" branch -m main moved-main
+out=$(cd "$WT_DIV" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 3   (vs origin/main)' <<<"$out"; then
+  ok "changed files uses origin/main when local main ref is missing"
+else
+  bad "changed files missing local main with origin rc=$rc $out"
+fi
+git -C "$S/rem-repo" branch -m moved-main main
+
+git -C "$S/rem-repo" branch --set-upstream-to=upstream/main main >/dev/null
+git -C "$S/rem-repo" update-ref -d refs/remotes/upstream/main
+git -C "$S/rem-repo" update-ref -d refs/remotes/origin/main
+out=$(cd "$WT_LOC_NOUP" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 1   (vs main)' <<<"$out"; then
+  ok "changed files falls back to local main when upstream ref is gone"
+else
+  bad "changed files gone upstream rc=$rc $out"
+fi
+
+EMPTY_TREE=$(git -C "$S/rem-repo" hash-object -t tree /dev/null)
+ORPHAN_SHA=$(git -C "$S/rem-repo" commit-tree "$EMPTY_TREE" -m "orphan root")
+git -C "$S/rem-repo" update-ref refs/remotes/origin/main "$ORPHAN_SHA"
+git -C "$S/rem-repo" branch --set-upstream-to=origin/main main >/dev/null
+out=$(cd "$WT_LOC_NOUP" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 1   (vs main)' <<<"$out"; then
+  ok "changed files falls back to local main when upstream has no common ancestor with HEAD"
+else
+  bad "changed files unrelated upstream fallback rc=$rc $out"
+fi
+
 WT_MERGED="$S/wt/wt-merged"
 WT_ZERO="$S/wt/wt-zero"
 git -C "$S/repo" worktree add -q -b wt-merged "$WT_MERGED" main
