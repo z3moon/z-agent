@@ -170,7 +170,7 @@ run run $WT/sub
 run run $G
 run run $G/sub
 run run $N1
-run skip $N1/sub
+run run $N1/sub
 skip skip $S/plain
 skip skip $HOME/repo
 EOF
@@ -179,6 +179,60 @@ std sid-p "$S/plain" | GIT_DIR="$HOME/repo/.git/worktrees/wt-a" "$C3/bin/ctx-hoo
 [ -e "$S/called" ] || { good=0; echo "  skipped even with GIT_DIR set"; }
 if [ $good -eq 1 ]; then
   ok "pre-check only skips locations where ctx-start also skips"; else bad "pre-check $(tail -n 3 "$LOG")"; fi
+
+# Ancestor warning injection (D41) is the one exception to silent skips
+AOSP=$HOME/aosp
+mkdir -p "$AOSP/.repo/projects/pkgs" "$AOSP/pkgs/core"
+(cd "$AOSP" && "$C/bin/ctx-init" --on --topic wsi >/dev/null 2>&1)
+git init -q -b main "$AOSP/pkgs/core" && git -C "$AOSP/pkgs/core" commit -q --allow-empty -m init
+mv "$AOSP/pkgs/core/.git" "$AOSP/.repo/projects/pkgs/core.git"
+ln -s ../../.repo/projects/pkgs/core.git "$AOSP/pkgs/core/.git"
+H_AOSP=$S/data/workspaces/aosp/wsi/HANDOFF.md
+before_aosp=$(cat "$H_AOSP")
+hk claude "$(std sid-aw1 "$AOSP/pkgs/core")"
+l2=$(sed -n 2p <<<"$out")
+if [ $rc -eq 0 ] && marked "$out" && [ "$l2" = "ctx-start: warning (ancestor context exists, not attached)" ] \
+   && grep -qF '~/aosp (dir mode, offset ./pkgs/core)' <<<"$out" \
+   && [ "$(cat "$H_AOSP")" = "$before_aosp" ] && lastlog | grep -q ' claude warn '; then
+  ok "hook injects ancestor warning for repo-tool sub-git-repo (Claude)"; else bad "hook aosp claude rc=$rc [$out] $(lastlog)"; fi
+
+hk antigravity "$(agy sid-aw2 "$AOSP/pkgs/core")"
+msg=$(amsg "$out"); jrc=$?
+if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && marked "$msg" && grep -q '^ctx-start: warning ' <<<"$msg" \
+   && grep -qF '~/aosp (dir mode, offset ./pkgs/core)' <<<"$msg" \
+   && [ "$(cat "$H_AOSP")" = "$before_aosp" ] && lastlog | grep -q ' antigravity warn '; then
+  ok "hook injects ancestor warning in Antigravity systemMessage"; else bad "hook aosp antigravity rc=$rc/$jrc [$out] $(lastlog)"; fi
+
+# Submodule inside linked worktree triggers hook warning without attaching
+SUBSRC=$S/subsrc; SUPER=$HOME/super
+git init -q -b main "$SUBSRC" && git -C "$SUBSRC" commit -q --allow-empty -m init
+git init -q -b main "$SUPER" && git -C "$SUPER" commit -q --allow-empty -m init
+git -C "$SUPER" -c protocol.file.allow=always submodule -q add "$SUBSRC" sub && git -C "$SUPER" commit -qm sub
+git -C "$SUPER" worktree add -q -b sw "$HOME/wsuper/sw" main
+git -C "$HOME/wsuper/sw" -c protocol.file.allow=always submodule -q update --init
+hk claude "$(std sid-sw0 "$HOME/wsuper/sw")"
+before_sw=$(cat "$S/data/workspaces/super/sw/HANDOFF.md")
+hk codex "$(std sid-sw1 "$HOME/wsuper/sw/sub")"
+if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: warning ' <<<"$out" \
+   && grep -qF '~/wsuper/sw (worktree, offset ./sub)' <<<"$out" \
+   && [ "$(cat "$S/data/workspaces/super/sw/HANDOFF.md")" = "$before_sw" ] && lastlog | grep -q ' codex warn '; then
+  ok "hook injects ancestor warning for submodule inside linked worktree (Codex)"; else bad "hook submod rc=$rc [$out] $(lastlog)"; fi
+
+# Multiple ancestors both appear in injected hook warning, while a regular subdir of an enabled sub-git-repo attaches normally
+(cd "$AOSP/pkgs/core" && "$C/bin/ctx-init" --on --nested >/dev/null 2>&1)
+mkdir -p "$AOSP/pkgs/core/src" "$AOSP/pkgs/core/nested-repo"
+git init -q -b main "$AOSP/pkgs/core/nested-repo" && git -C "$AOSP/pkgs/core/nested-repo" commit -q --allow-empty -m init
+hk claude "$(std sid-aw3 "$AOSP/pkgs/core/nested-repo")"
+if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: warning ' <<<"$out" \
+   && grep -qF '~/aosp/pkgs/core (dir mode, offset ./nested-repo)' <<<"$out" \
+   && grep -qF '~/aosp (dir mode, offset ./pkgs/core/nested-repo)' <<<"$out" \
+   && lastlog | grep -q ' claude warn '; then
+  ok "hook injects all enabled ancestors when multiple exist"; else bad "hook multi warn rc=$rc [$out] $(lastlog)"; fi
+
+hk claude "$(std sid-aw4 "$AOSP/pkgs/core/src")"
+if [ $rc -eq 0 ] && marked "$out" && ! grep -q '^ctx-start: warning ' <<<"$out" \
+   && grep -q '^Topic for this session: main' <<<"$out" && lastlog | grep -q ' claude start '; then
+  ok "hook attaches normally inside a regular subdir of an enabled sub-git-repo"; else bad "hook sub-repo subdir rc=$rc [$out] $(lastlog)"; fi
 
 # Log rotation and error tolerance
 n0=$(wc -l <"$LOG"); hk claude "$(std sid-n "$S/plain")"; n1=$(wc -l <"$LOG")
@@ -327,6 +381,15 @@ done
 ! grep -qi 'subagent.*runs from step 1' "$REPO/AGENTS.md" || good=0
 if [ $good -eq 1 ]; then
   ok "rule and AGENTS.md tell subagents not to run ctx-start"; else bad "subagent exception missing from Session Start"; fi
+
+good=1
+grep -qF 'ctx-start: warning' "$SRC/rules/agent_context.md" || good=0
+grep -qF 'ctx-start: warning' "$REPO/AGENTS.md" || good=0
+grep -qF 'ctx-init: confirm nested workspace' "$SRC/skills/z-ctx-on/SKILL.md" || good=0
+grep -qF -- '--nested' "$SRC/skills/z-ctx-on/SKILL.md" || good=0
+grep -qF 'ctx-init: confirm nested workspace' "$REPO/AGENTS.md" || good=0
+if [ $good -eq 1 ]; then
+  ok "rule, z-ctx-on skill, and AGENTS.md document ancestor warning and nested workspace prompt"; else bad "ancestor/nested docs missing"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

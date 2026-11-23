@@ -5,7 +5,8 @@ Usage  ctx-hook antigravity|claude|codex   (stdin receives the tool's hook JSON)
 
   When injecting  Prepends the MARK line so rules skip re-running ctx-start.
                   Antigravity receives {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]};
-                  Claude and Codex receive plain text.
+                  Claude and Codex receive plain text. Also injects ctx-start: warning when a
+                  skipped directory sits under an enabled ancestor context (logged as warn).
   When skipping   Claude and Codex emit nothing and Antigravity emits {}, letting rules run ctx-start.
                   Applies on ctx-start skip/failure/timeout, invalid stdin, missing path/session ID,
                   or Antigravity subagents (parentConversationId set), which the rule also keeps
@@ -114,9 +115,10 @@ def run_start(d, sid, env_name):
         raise Skip("fail rc=%d" % p.returncode)
     if out.startswith("ctx-start: skip"):
         raise Skip("skip")
+    action = "warn" if out.startswith("ctx-start: warning") else "start"
     head = ("%s SessionStart hook already ran ctx-start for this session (--session %s). "
             "Output follows. Do not run ctx-start again.\n" % (MARK, sid))
-    return head + out.rstrip("\n") + "\n" + (err.rstrip("\n") + "\n" if err.strip() else "")
+    return head + out.rstrip("\n") + "\n" + (err.rstrip("\n") + "\n" if err.strip() else ""), action
 
 
 def decide(tool, f):
@@ -189,8 +191,7 @@ def main():
     f = {"parent": "-", "sid": "-", "src": "-", "dir": "-"}
     text = None
     try:
-        text = decide(tool, f)
-        action = "start"
+        text, action = decide(tool, f)
     except Skip as e:
         action = e.args[0]
     except Exception:

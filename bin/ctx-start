@@ -14,6 +14,8 @@
 #     "ctx-start: choose how to handle existing context ..."
 #     "ctx-start: confirm switching topic ..."
 #     "ctx-start: confirm starting fresh ..."
+#   When skipping inside a directory that has an enabled ancestor context, nothing is attached
+#   and exit code is 0 with first line "ctx-start: warning (ancestor context exists, not attached)".
 set -uo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -93,6 +95,9 @@ else
   # Skip directories without dir mode enabled (including bare repos and inside .git).
   ROOT="$(ctx_dir_root 2>/dev/null)" || ROOT=""
   if [ -z "$ROOT" ] || { [ ! -L "$ROOT/.agent-context" ] && [ ! -e "$ROOT/.agent-context" ]; }; then
+    if [ -n "$ROOT" ] && ctx_has_ancestor_link "$ROOT" && ctx_ancestors warn "$ROOT" "$PWD"; then
+      exit 0
+    fi
     printf 'ctx-start: skip (not a linked worktree) %s\n' "$PWD"
     exit 0
   fi

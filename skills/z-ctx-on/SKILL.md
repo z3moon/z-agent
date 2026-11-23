@@ -30,8 +30,12 @@ The user chose to enable agent-context in this directory. Enabling happens once 
    ~/.config/z-agent/.code/bin/ctx-init --on --topic <topic>
    ```
 
-3. If `ctx-init` stops, relay its reason to the user without trying to work around it.
-   - If it stopped because this is a linked worktree, let the user know worktrees are always enabled and stop.
+3. Handle the `ctx-init` output before moving on.
+   - If `ctx-init` prints `ctx-init: confirm nested workspace` (exit 0, nothing written), one or more ancestor directories already have dir mode enabled. Show the current directory and **all** listed ancestor directories with one topic per line as printed, then ask the user to choose among the three options in the exact order shown using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`), with option 1 marked `(Recommended)`:
+     1. `(Recommended)` Create a new workspace and topic in the current directory: re-run the `--nested` command shown in option 1 (then continue to step 4).
+     2. Use an ancestor directory's workspace: write nothing, tell the user to restart the agent in that ancestor directory (naming the path), and stop.
+     3. Cancel: write nothing and stop.
+   - If `ctx-init` stopped because this is a linked worktree, let the user know worktrees are always enabled and stop.
    - If the topic name was rejected, state the allowed characters, ask for another name, and restart from step 2.
    - If it could not detect the main branch, ask the user for the main branch name and run the `--main-branch` command shown in the output.
    - For any other error, report the output and stop.

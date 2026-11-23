@@ -361,5 +361,78 @@ if [ $rc1 -ne 0 ] && grep -q 'worktrees do not use topics' <<<"$e1" \
    && [ ! -e "$S/wt/wt-x/.agent-context" ]; then
   ok "worktree ctx-start rejects --topic and --rebind"; else bad "worktree --topic/--rebind rc=$rc1/$rc2/$rc $e1 $e2 $err"; fi
 
+# Ancestor context warnings (D41) warn naming all enabled ancestors without attaching
+mkdir -p "$N/plain-sub"
+cp "$HM" "$S/hm.before"; cp "$HB" "$S/hb.before"
+st sid-w1 "$N/plain-sub" --session sid-w1
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: warning (ancestor context exists, not attached)" ] \
+   && grep -qF 'Current directory: ./plain-sub (~/notes/plain-sub)' <<<"$out" \
+   && grep -qF '~/notes (dir mode, offset ./plain-sub)' <<<"$out" \
+   && [ ! -e "$N/plain-sub/.agent-context" ] && cmp -s "$HM" "$S/hm.before" && cmp -s "$HB" "$S/hb.before"; then
+  ok "non-git subdir under dir-mode ancestor warns without attaching"; else bad "non-git ancestor warn rc=$rc $out $err"; fi
+
+# Sub-git-repo with symlinked .git (repo-tool layout) under dir-mode ancestor
+AOSP=$HOME/aosp
+mkdir -p "$AOSP/.repo/projects/pkgs" "$AOSP/pkgs/core/src"
+on "$AOSP" --topic wsi
+git init -q -b main "$AOSP/pkgs/core" && git -C "$AOSP/pkgs/core" commit -q --allow-empty -m init
+mv "$AOSP/pkgs/core/.git" "$AOSP/.repo/projects/pkgs/core.git"
+ln -s ../../.repo/projects/pkgs/core.git "$AOSP/pkgs/core/.git"
+HA=$W/aosp/wsi/HANDOFF.md
+cp "$HA" "$S/ha.before"
+st sid-w2 "$AOSP/pkgs/core" --session sid-w2
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: warning (ancestor context exists, not attached)" ] \
+   && grep -qF 'Current directory: ./pkgs/core (~/aosp/pkgs/core)' <<<"$out" \
+   && grep -qF '~/aosp (dir mode, offset ./pkgs/core)' <<<"$out" \
+   && [ ! -e "$AOSP/pkgs/core/.agent-context" ] && cmp -s "$HA" "$S/ha.before"; then
+  ok "repo-tool sub-git-repo (.git symlink) warns naming ancestor without attaching"; else bad "aosp warn rc=$rc $out $err"; fi
+
+st sid-w2b "$AOSP/pkgs/core/src" --session sid-w2b
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: warning (ancestor context exists, not attached)" ] \
+   && grep -qF 'Current directory: ./pkgs/core/src (~/aosp/pkgs/core/src)' <<<"$out" \
+   && grep -qF '~/aosp (dir mode, offset ./pkgs/core/src)' <<<"$out"; then
+  ok "subdir inside sub-git-repo warns with full relative offset"; else bad "aosp subdir warn rc=$rc $out $err"; fi
+
+# Once the sub-git-repo is enabled with --nested, its root and subdirs attach normally without warning
+on "$AOSP/pkgs/core" --nested
+st sid-w3 "$AOSP/pkgs/core/src" --session sid-w3
+if [ $rc -eq 0 ] && [ "$(first "$out")" != "ctx-start: warning (ancestor context exists, not attached)" ] \
+   && grep -q '^Topic for this session: main' <<<"$out"; then
+  ok "enabled sub-git-repo subdir attaches to its own workspace without warning"; else bad "enabled nested subdir rc=$rc $out $err"; fi
+
+# Multiple ancestors (outer dir-mode + inner dir-mode) both appear in warning
+mkdir -p "$AOSP/pkgs/core/nested-sub"
+git init -q -b main "$AOSP/pkgs/core/nested-sub" && git -C "$AOSP/pkgs/core/nested-sub" commit -q --allow-empty -m init
+st sid-w4 "$AOSP/pkgs/core/nested-sub" --session sid-w4
+l_inner=$(grep -nF '~/aosp/pkgs/core (dir mode, offset ./nested-sub)' <<<"$out" | cut -d: -f1)
+l_outer=$(grep -nF '~/aosp (dir mode, offset ./pkgs/core/nested-sub)' <<<"$out" | cut -d: -f1)
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: warning (ancestor context exists, not attached)" ] \
+   && [ -n "$l_inner" ] && [ -n "$l_outer" ] && [ "$l_inner" -lt "$l_outer" ]; then
+  ok "multiple enabled ancestors are all listed in ctx-start warning"; else bad "multi warn rc=$rc $out $err"; fi
+
+# Submodule inside a linked worktree warns naming the worktree ancestor without attaching
+SUBSRC=$S/subsrc; SUPER=$HOME/dev/super
+git init -q -b main "$SUBSRC" && git -C "$SUBSRC" commit -q --allow-empty -m init
+git init -q -b main "$SUPER" && git -C "$SUPER" commit -q --allow-empty -m init
+git -C "$SUPER" -c protocol.file.allow=always submodule -q add "$SUBSRC" sub && git -C "$SUPER" commit -qm sub
+git -C "$SUPER" worktree add -q -b sw "$HOME/wsuper/sw" main
+git -C "$HOME/wsuper/sw" -c protocol.file.allow=always submodule -q update --init
+st sid-sw "$HOME/wsuper/sw" --session sid-sw
+HSW=$W/dev-super/sw/HANDOFF.md
+cp "$HSW" "$S/hsw.before"
+st sid-sub "$HOME/wsuper/sw/sub" --session sid-sub
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: warning (ancestor context exists, not attached)" ] \
+   && grep -qF 'Current directory: ./sub (~/wsuper/sw/sub)' <<<"$out" \
+   && grep -qF '~/wsuper/sw (worktree, offset ./sub)' <<<"$out" \
+   && [ ! -e "$HOME/wsuper/sw/sub/.agent-context" ] && cmp -s "$HSW" "$S/hsw.before"; then
+  ok "submodule inside linked worktree warns naming worktree without attaching"; else bad "submodule warn rc=$rc $out $err"; fi
+
+# Disabling an ancestor turns child back into silent skip
+(cd "$AOSP" && "$BIN/ctx-init" --off >/dev/null 2>&1)
+mkdir -p "$AOSP/other"
+st sid-off "$AOSP/other" --session sid-off
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: skip (not a linked worktree) $AOSP/other" ]; then
+  ok "disabled ancestor no longer triggers warning"; else bad "disabled ancestor rc=$rc $out $err"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

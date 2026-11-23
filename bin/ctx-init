@@ -3,13 +3,16 @@
 #
 # Usage
 #   ctx-init [--main-branch <branch>] [--existing continue|keep|fresh]
-#   ctx-init --on [--topic <topic>] [--main-branch <branch>]
+#   ctx-init --on [--topic <topic>] [--main-branch <branch>] [--nested]
 #   ctx-init --off
 #
 #   In a linked worktree, creates a context named after the worktree directory; outside one, skips.
 #   --existing  User choice when an unlinked worktree meets a same-name context (continue or keep)
 #               or an archived context of this checkout (fresh).
 #   --on        Enable dir mode outside a worktree and create or join a topic (default main).
+#               If no .agent-context exists here yet and an ancestor has dir mode enabled, prints
+#               "ctx-init: confirm nested workspace ..." and exits 0 without writing unless --nested is set.
+#   --nested    Confirm creating an independent dir-mode workspace under an enabled ancestor.
 #   --off       Remove the dir-mode .agent-context symlink while keeping all topics intact.
 #   A new worktree context keeps 00_playground/.bootstrap-incomplete until its bootstrap commit lands.
 #   A later run from that checkout finishes the link, info/exclude, hook wiring, and commit.
@@ -21,16 +24,19 @@ MAIN=""
 MODE=""
 TOPIC=""
 EXISTING=""
+NESTED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --main-branch) [ $# -ge 2 ] || die "--main-branch requires a branch name."; MAIN="$2"; shift 2 ;;
     --on|--off) [ -z "$MODE" ] || die "pass only one of --on or --off."; MODE="${1#--}"; shift ;;
     --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
     --existing) [ $# -ge 2 ] || die "--existing requires continue, keep, or fresh."; EXISTING="$2"; shift 2 ;;
+    --nested) NESTED=1; shift ;;
     *) die "unknown argument: $1 (see usage in $0 header)" ;;
   esac
 done
 [ -z "$TOPIC" ] || [ "$MODE" = on ] || die "--topic requires --on."
+[ "$NESTED" -eq 0 ] || [ "$MODE" = on ] || die "--nested requires --on."
 [ -z "$MAIN" ] || [ "$MODE" != off ] || die "--off does not accept other arguments."
 case "$EXISTING" in ""|continue|keep|fresh) ;; *) die "--existing must be continue, keep, or fresh: $EXISTING" ;; esac
 [ -z "$EXISTING" ] || [ -z "$MODE" ] || die "--existing cannot be combined with --on or --off."
@@ -132,6 +138,7 @@ else
   NAME="$TOPIC"
   IS_GIT="$CTX_GIT"
   RERUN="$CTX_BIN/ctx-init --on --topic $TOPIC"
+  [ "$NESTED" -eq 0 ] || RERUN="$RERUN --nested"
   CTX_DIR="$CTX_WS_DIR/$TOPIC"
   LINK="$ROOT/.agent-context"
   # Stop if .agent-context points elsewhere so an active session's context is not silently redirected.
@@ -144,6 +151,11 @@ else
   if [ -e "$CTX_DIR" ] || [ -L "$CTX_DIR" ]; then
     [ -f "$CTX_DIR/HANDOFF.md" ] || die "$CTX_DIR is not a context (missing HANDOFF.md). Choose another topic name."
     [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic)" ] || die "$TOPIC is a worktree context name. Choose another topic name."
+  fi
+  if [ "$NESTED" -eq 0 ] && [ ! -e "$LINK" ] && ctx_has_ancestor_link "$ROOT"; then
+    if ctx_ancestors on "$ROOT" "$ROOT" "$CTX_WS" "$CTX_BIN" "$TOPIC" "$MAIN"; then
+      exit 0
+    fi
   fi
 fi
 

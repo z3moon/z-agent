@@ -81,10 +81,93 @@ if [ $rc -eq 0 ] && [ -z "$(data_status)" ] && [ "$(last_msg)" = "redo/main: boo
   ok "rerun commits an uncommitted topic with its workspace files"; else bad "uncommitted topic rc=$rc $out [$(data_status)]"; fi
 
 mkdir -p "$N/sub"
-out=$(on "$N/sub"); rc=$?
+before=$(data_head)
+out=$(cd "$N/sub" && "$BIN/ctx-init" --on 2>"$S/err"); rc=$?
+if [ $rc -eq 0 ] && [ "$(head -1 <<<"$out")" = "ctx-init: confirm nested workspace (notes-sub, ancestor dir-mode context exists)" ] \
+   && grep -qF 'Current directory: ./sub (~/notes/sub)' <<<"$out" \
+   && grep -qF '~/notes (current dir is ./sub):' <<<"$out" \
+   && grep -qE '^    - main[[:space:]]+\(updated ' <<<"$out" \
+   && grep -qE '^    - b[[:space:]]+\(updated ' <<<"$out" \
+   && grep -qE '^    - c[[:space:]]+\(updated ' <<<"$out" \
+   && grep -qE '^  1\. \(Recommended\) Create a new workspace and topic here \(~/notes/sub\): run .*/ctx-init --on --topic main --nested$' <<<"$out" \
+   && grep -qE '^  2\. Use an ancestor directory'\''s workspace: .*restart.*~/notes' <<<"$out" \
+   && grep -qE '^  3\. Cancel:' <<<"$out" \
+   && [ ! -e "$N/sub/.agent-context" ] && [ ! -e "$W/notes-sub" ] \
+   && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ]; then
+  ok "non-git subdirectory under dir-mode ancestor prompts without writing"; else bad "subdir prompt rc=$rc $out [$(data_status)]"; fi
+
+out=$(on "$N/sub" --nested); rc=$?
 if [ $rc -eq 0 ] && [ "$(readlink "$N/sub/.agent-context")" = "$W/notes-sub" ] && [ -f "$W/notes-sub/main/HANDOFF.md" ] \
-   && [ ! -e "$W/notes/notes-sub" ]; then
-  ok "non-git subdirectory creates its own workspace"; else bad "subdir rc=$rc $out"; fi
+   && [ ! -e "$W/notes/notes-sub" ] && [ -z "$(data_status)" ]; then
+  ok "non-git subdirectory with --nested creates its own workspace"; else bad "subdir --nested rc=$rc $out"; fi
+
+out=$(on "$N/sub" --topic t2); rc=$?
+if [ $rc -eq 0 ] && grep -qx 'topic: t2' "$W/notes-sub/t2/HANDOFF.md" && ! grep -q 'confirm nested workspace' <<<"$out"; then
+  ok "adding a topic in an already-enabled nested directory does not re-prompt"; else bad "nested second topic rc=$rc $out"; fi
+
+# Multiple ancestors list every ancestor and one topic per line
+mkdir -p "$N/sub/deep"
+before=$(data_head)
+out=$(cd "$N/sub/deep" && "$BIN/ctx-init" --on --topic deep-t 2>"$S/err"); rc=$?
+ln_sub=$(grep -nF '  ~/notes/sub (current dir is ./deep):' <<<"$out" | cut -d: -f1)
+ln_top=$(grep -nF '  ~/notes (current dir is ./sub/deep):' <<<"$out" | cut -d: -f1)
+if [ $rc -eq 0 ] && [ "$(head -1 <<<"$out")" = "ctx-init: confirm nested workspace (notes-sub-deep, ancestor dir-mode context exists)" ] \
+   && grep -qF 'Current directory: ./deep (~/notes/sub/deep)' <<<"$out" \
+   && [ -n "$ln_sub" ] && [ -n "$ln_top" ] && [ "$ln_sub" -lt "$ln_top" ] \
+   && grep -qE '^    - t2[[:space:]]+\(updated ' <<<"$out" \
+   && grep -qE '^    - c[[:space:]]+\(updated ' <<<"$out" \
+   && grep -qF -- '--on --topic deep-t --nested' <<<"$out" \
+   && grep -qF '~/notes/sub' <<<"$out" && grep -qF '~/notes' <<<"$out" \
+   && [ ! -e "$N/sub/deep/.agent-context" ] && [ ! -e "$W/notes-sub-deep" ] \
+   && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ]; then
+  ok "multiple dir-mode ancestors are all listed with one topic per line"; else bad "multi ancestor rc=$rc $out"; fi
+
+# Ancestor with no active topics shows (no active topics)
+mkdir -p "$HOME/emptyanc/child"
+on "$HOME/emptyanc" >/dev/null
+mv "$W/emptyanc/main" "$W/emptyanc/_archive/main"
+git -C "$Z_AGENT_CONTEXT" add -A && git -C "$Z_AGENT_CONTEXT" commit -q -m archive-emptyanc
+before=$(data_head)
+out=$(on "$HOME/emptyanc/child"); rc=$?
+if [ $rc -eq 0 ] && grep -qF '  ~/emptyanc (current dir is ./child):' <<<"$out" \
+   && grep -qxF '    - (no active topics)' <<<"$out" \
+   && [ ! -e "$HOME/emptyanc/child/.agent-context" ] && [ "$(data_head)" = "$before" ]; then
+  ok "ancestor with no active topics shows (no active topics)"; else bad "empty ancestor rc=$rc $out"; fi
+
+# Repo-tool style sub-git-repo (.git symlink to .repo/projects/...) under dir-mode ancestor
+AOSP=$HOME/aosp
+mkdir -p "$AOSP/.repo/projects/pkgs" "$AOSP/pkgs/core"
+on "$AOSP" --topic wsi >/dev/null
+mkrepo "$AOSP/pkgs/core" main
+mv "$AOSP/pkgs/core/.git" "$AOSP/.repo/projects/pkgs/core.git"
+ln -s ../../.repo/projects/pkgs/core.git "$AOSP/pkgs/core/.git"
+before=$(data_head)
+out=$(on "$AOSP/pkgs/core"); rc=$?
+if [ $rc -eq 0 ] && grep -q '^ctx-init: confirm nested workspace (' <<<"$out" \
+   && grep -qF 'Current directory: ./pkgs/core (~/aosp/pkgs/core)' <<<"$out" \
+   && grep -qF '  ~/aosp (current dir is ./pkgs/core):' <<<"$out" \
+   && grep -qE '^    - wsi[[:space:]]+\(updated ' <<<"$out" \
+   && [ ! -e "$AOSP/pkgs/core/.agent-context" ] && [ "$(data_head)" = "$before" ]; then
+  ok "sub-git-repo with symlinked .git under dir-mode ancestor prompts without writing"; else bad "aosp prompt rc=$rc $out"; fi
+out=$(on "$AOSP/pkgs/core" --nested); rc=$?
+if [ $rc -eq 0 ] && [ -L "$AOSP/pkgs/core/.agent-context" ] && [ -z "$(git -C "$AOSP/pkgs/core" status --porcelain)" ] \
+   && [ -z "$(data_status)" ]; then
+  ok "sub-git-repo with symlinked .git creates independent workspace with --nested"; else bad "aosp --nested rc=$rc $out"; fi
+
+# Undetectable main branch under dir-mode ancestor prompts nested first and keeps --nested in --main-branch hint
+mkrepo "$AOSP/pkgs/trunkrepo" trunk
+before=$(data_head)
+out=$(on "$AOSP/pkgs/trunkrepo"); rc=$?
+if [ $rc -eq 0 ] && grep -q '^ctx-init: confirm nested workspace (' <<<"$out" \
+   && [ ! -e "$AOSP/pkgs/trunkrepo/.agent-context" ] && [ "$(data_head)" = "$before" ]; then
+  ok "undetectable main branch under ancestor still prompts nested workspace first"; else bad "trunk nested prompt rc=$rc $out"; fi
+out=$(on "$AOSP/pkgs/trunkrepo" --nested); rc=$?
+if [ $rc -ne 0 ] && grep -q -- '--on --topic main --nested --main-branch' <<<"$out" \
+   && [ ! -e "$AOSP/pkgs/trunkrepo/.agent-context" ]; then
+  ok "--nested preserves --nested in undetectable main-branch rerun hint"; else bad "trunk --nested hint rc=$rc $out"; fi
+out=$(on "$AOSP/pkgs/trunkrepo" --nested --main-branch trunk); rc=$?
+if [ $rc -eq 0 ] && [ -L "$AOSP/pkgs/trunkrepo/.agent-context" ] && ws_json_is "$W/aosp-pkgs-trunkrepo/workspace.json" '~/aosp/pkgs/trunkrepo' trunk; then
+  ok "--on --nested --main-branch succeeds"; else bad "trunk --nested --main-branch rc=$rc $out"; fi
 
 mkdir -p "$HOME/empty"
 out=$(on "$HOME/empty" --topic t1); rc=$?
@@ -140,7 +223,7 @@ for t in '../x' 'a/b' '.hidden' '-x' '_archive' 'lessons' '한글' 'a b' ''; do
   out=$(on "$N" --topic "$t"); rc=$?
   if [ $rc -ne 0 ]; then ok "rejects topic name '$t'"; else bad "accepted topic name '$t' $out"; fi
 done
-for args in "--topic x" "--off --topic x" "--on --off" "--off --main-branch main"; do
+for args in "--topic x" "--off --topic x" "--on --off" "--off --main-branch main" "--nested" "--off --nested"; do
   out=$(cd "$N" && "$BIN/ctx-init" $args 2>&1); rc=$?
   if [ $rc -ne 0 ]; then ok "rejects flag combination '$args'"; else bad "accepted flags '$args' $out"; fi
 done
@@ -151,10 +234,13 @@ if [ "$(data_head)" = "$before" ] && [ "$(ls -A "$W" "$W/notes")" = "$ls_before"
   ok "rejected calls leave no changes behind"; else bad "dirty after rejections [$(data_status)]"; fi
 
 # Existing .agent-context
-mkdir -p "$HOME/d1/.agent-context"
+mkdir -p "$HOME/d1/.agent-context" "$HOME/d1/sub"
 out=$(on "$HOME/d1"); rc=$?
 if [ $rc -ne 0 ] && [ -d "$HOME/d1/.agent-context" ] && [ ! -L "$HOME/d1/.agent-context" ] && [ ! -e "$W/d1" ]; then
   ok "stops when .agent-context is not a symlink"; else bad "non-symlink rc=$rc $out"; fi
+out=$(on "$HOME/d1/sub"); rc=$?
+if [ $rc -eq 0 ] && [ "$(readlink "$HOME/d1/sub/.agent-context")" = "$W/d1-sub" ] && ! grep -q 'confirm nested workspace' <<<"$out"; then
+  ok "non-symlink .agent-context in ancestor does not trigger nested prompt"; else bad "non-symlink anc rc=$rc $out"; fi
 mkdir -p "$HOME/d2" "$S/elsewhere"; ln -s "$S/elsewhere" "$HOME/d2/.agent-context"
 out=$(on "$HOME/d2"); rc=$?
 if [ $rc -ne 0 ] && [ "$(readlink "$HOME/d2/.agent-context")" = "$S/elsewhere" ] && [ ! -e "$W/d2" ]; then

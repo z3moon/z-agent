@@ -560,6 +560,129 @@ ctx_dir_root() {
   pwd -P
 }
 
+# Fast check for any symlinked .agent-context directory above $1 so plain skips avoid Python startup.
+ctx_has_ancestor_link() {
+  local p
+  p="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+  while [ -n "$p" ] && [ "$p" != "/" ]; do
+    p="${p%/*}"
+    [ -n "$p" ] || p="/"
+    if [ -L "$p/.agent-context" ] && [ -d "$p/.agent-context" ]; then
+      return 0
+    fi
+    [ "$p" != "/" ] || break
+  done
+  return 1
+}
+
+# Walk ancestors above $2 for active .agent-context links (mode "warn" for ctx-start, "on" for ctx-init --on).
+ctx_ancestors() {
+  python3 - "$CTX_WS_ROOT" "$@" <<'PY'
+import os, sys
+
+ws_root, mode, start_dir, cur_dir = sys.argv[1:5]
+ws_root_real = os.path.realpath(ws_root)
+home = os.path.realpath(os.path.expanduser("~"))
+cur_real = os.path.realpath(cur_dir)
+
+
+def short(p):
+    if p == home:
+        return "~"
+    if p.startswith(home + os.sep):
+        return "~/" + p[len(home) + 1:]
+    return p
+
+
+def offset(anc):
+    return "./" + os.path.relpath(cur_real, anc)
+
+
+def read_topics(ws_dir):
+    out = []
+    for name in sorted(os.listdir(ws_dir)):
+        h = os.path.join(ws_dir, name, "HANDOFF.md")
+        if not os.path.isfile(h):
+            continue
+        with open(h, encoding="utf-8-sig", errors="replace") as f:
+            lines = f.read().splitlines()
+        if not lines or lines[0].strip() != "---":
+            continue
+        topic, updated = "", ""
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            if line.startswith("topic:"):
+                topic = line[len("topic:"):].strip()
+            elif line.startswith("updated:"):
+                updated = line[len("updated:"):].strip()
+        if topic:
+            out.append((name, updated))
+    # Stable sort keeps alphabetical order when updated dates match.
+    return sorted(out, key=lambda t: t[1], reverse=True)
+
+
+found = []
+p = os.path.realpath(start_dir)
+while True:
+    parent = os.path.dirname(p)
+    if parent == p:
+        break
+    p = parent
+    link = os.path.join(p, ".agent-context")
+    if not (os.path.islink(link) and os.path.isdir(link)):
+        continue
+    target = os.path.realpath(link)
+    if os.path.isfile(os.path.join(target, "HANDOFF.md")):
+        kind = "worktree"
+    elif os.path.isfile(os.path.join(target, "workspace.json")) or os.path.dirname(target) == ws_root_real:
+        kind = "dir mode"
+    else:
+        continue
+    if mode == "on" and kind != "dir mode":
+        continue
+    found.append((p, kind, target))
+
+if not found:
+    sys.exit(1)
+
+nearest = found[0][0]
+cur_label = "%s (%s)" % (offset(nearest), short(cur_real))
+if mode == "warn":
+    print("ctx-start: warning (ancestor context exists, not attached)")
+    print("Current directory: " + cur_label)
+    print("Ancestor context(s) found (this session is NOT attached):")
+    for anc, kind, _ in found:
+        print("  - %s (%s, offset %s)" % (short(anc), kind, offset(anc)))
+    print("Not attaching automatically. Restart in an ancestor directory to use its context, or run /z-ctx-on here to create a separate workspace.")
+elif mode == "on":
+    ws, bin_dir, topic, main_branch = sys.argv[5:9]
+    cmd = "%s/ctx-init --on --topic %s --nested" % (bin_dir, topic)
+    if main_branch:
+        cmd += " --main-branch " + main_branch
+    anc_paths = ", ".join(short(anc) for anc, _, _ in found)
+    noun = "the ancestor directory" if len(found) == 1 else "that ancestor directory"
+    print("ctx-init: confirm nested workspace (%s, ancestor dir-mode context exists)" % ws)
+    print("Current directory: " + cur_label)
+    print("Ancestor dir-mode context(s) found (nothing was written):")
+    for anc, _, target in found:
+        print("  %s (current dir is %s):" % (short(anc), offset(anc)))
+        topics = read_topics(target)
+        if topics:
+            width = max(len(t[0]) for t in topics)
+            for tname, updated in topics:
+                print("    - %s  (updated %s)" % (tname.ljust(width), updated or "?"))
+        else:
+            print("    - (no active topics)")
+    print("Next: ask the user to choose one of the three options below.")
+    print("  1. (Recommended) Create a new workspace and topic here (%s): run %s" % (short(cur_real), cmd))
+    print("  2. Use an ancestor directory's workspace: run nothing, tell the user to restart the agent in %s (%s), and cancel." % (noun, anc_paths))
+    print("  3. Cancel: run nothing.")
+else:
+    sys.exit(2)
+PY
+}
+
 # Populate CTX_ROOT, CTX_GIT, CTX_WS, and CTX_WS_DIR for a non-worktree directory.
 ctx_resolve_dir() {
   CTX_ROOT="$(ctx_dir_root)" || exit 1
