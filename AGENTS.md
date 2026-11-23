@@ -315,6 +315,7 @@ After moving and committing the context, `ctx-archive` runs:
 4. Runs `git worktree prune`, clearing `.git/worktrees/<id>` (including the checkout's HEAD reflog) so the checkout disappears from `git worktree list` while files remain intact.
 5. Deletes the local branch with `-D` (safe after prune, and handles squash merges where `-d` fails). This also deletes the branch's reflog, so the backup ref from step 2 is what keeps unmerged commits.
    If the checkout is not on `HANDOFF.md`'s `branch` (different branch or detached HEAD), no branch is deleted and both names are reported for the user to decide.
+   A main branch (`main_branch`, the main repo's `HEAD` branch, or the branch `origin/HEAD` points to) is never deleted, and neither are its tracking refs. Git itself would allow this after the detach, which matters most in a bare repo where every checkout is a linked worktree.
 6. Cleans up stale tracking refs whose remote branch is already gone (offline, no network calls).
 
 The script skips detaching automatically when:

@@ -173,15 +173,26 @@ if [ -n "$(git -C "$WT" status --porcelain --untracked-files=no)" ]; then
 fi
 
 WT_BRANCH="$(git -C "$WT" symbolic-ref --short -q HEAD || true)"
+MAIN="$(ctx_workspace_get "$WS" main_branch)"
+
+# Git would let -D delete a main branch after the detach, even a bare repo's HEAD branch, so check here.
+DEL=""
+if [ -n "$BRANCH" ] && [ "$WT_BRANCH" = "$BRANCH" ]; then
+  HEAD_REF="$(ctx_git_repo "$REPO" symbolic-ref -q HEAD || true)"
+  ORIGIN_REF="$(ctx_git_repo "$REPO" symbolic-ref -q refs/remotes/origin/HEAD || true)"
+  case "$BRANCH" in
+    "$MAIN"|"${HEAD_REF#refs/heads/}"|"${ORIGIN_REF#refs/remotes/origin/}") ;;
+    *) DEL=1 ;;
+  esac
+fi
 
 # Detaching drops a detached HEAD and the -D below drops BRANCH's tip, neither leaving a reflog.
 # Back up such a commit unless main or a remote-tracking ref contains it.
 TIP=""
-if [ -z "$WT_BRANCH" ] || [ "$WT_BRANCH" = "$BRANCH" ]; then
+if [ -z "$WT_BRANCH" ] || [ -n "$DEL" ]; then
   TIP="$(git -C "$WT" rev-parse -q --verify HEAD || true)"
 fi
 if [ -n "$TIP" ]; then
-  MAIN="$(ctx_workspace_get "$WS" main_branch)"
   MAIN_TIP=""
   [ -z "$MAIN" ] || MAIN_TIP="$(ctx_git_repo "$REPO" rev-parse -q --verify "refs/heads/$MAIN" || true)"
   # Skip BRANCH's tracking refs because they go with it below. --exclude patterns omit refs/remotes/.
@@ -213,7 +224,7 @@ if [ -n "$BRANCH" ] && [ "$WT_BRANCH" != "$BRANCH" ]; then
     printf 'ctx-archive: checkout is at detached HEAD, so HANDOFF branch %s was not deleted.\n' "$BRANCH"
   fi
   printf 'ctx-archive: ask the user to inspect and decide whether to delete the branch.\n'
-elif [ -n "$BRANCH" ]; then
+elif [ -n "$DEL" ]; then
   # Use -D because squash merges have different commit hashes. The backup ref above keeps an unmerged tip.
   ctx_git_repo "$REPO" branch -D "$BRANCH" 2>/dev/null \
     && printf 'ctx-archive: deleted branch %s\n' "$BRANCH"
@@ -222,6 +233,8 @@ elif [ -n "$BRANCH" ]; then
         ctx_git_repo "$REPO" branch -dr "$ref" >/dev/null 2>&1 \
           && printf 'ctx-archive: deleted tracking ref %s\n' "$ref"
       done
+elif [ -n "$BRANCH" ]; then
+  printf 'ctx-archive: HANDOFF branch %s is a main branch (main_branch, repo HEAD or origin/HEAD), so it was not deleted.\n' "$BRANCH"
 fi
 
 printf 'ctx-archive: directory left on disk. To remove: rm -rf %s\n' "$WT"

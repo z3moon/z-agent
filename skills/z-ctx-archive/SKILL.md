@@ -46,8 +46,8 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
    ~/.config/z-agent/.code/bin/ctx-archive --topic <topic> --merged|--abandoned  # dir-mode topic
    ```
 
-4. The script handles branch and tracking-ref cleanup, uncommitted-change guards, and main-checkout protection. If it stops, relay the reason to the user and never bypass it.
-5. Report the output to the user. If a line reports that a branch was not deleted, let the user decide whether to delete it.
+4. The script handles branch and tracking-ref cleanup, uncommitted-change guards, and protection of the main checkout and main branches. If it stops, relay the reason to the user and never bypass it.
+5. Report the output to the user. If a line reports that a branch was not deleted, let the user decide whether to delete it, unless it is a main branch, which always stays.
    If it reports a backup ref (`refs/z-agent/archived/...`), pass on the ref and the restore command it printed.
 
 ## After Archiving

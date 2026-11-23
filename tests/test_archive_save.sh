@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test ctx-archive impact gate, detached HEAD branch protection, backup refs, and ctx-save --archived.
+# Test ctx-archive impact gate, branch protection (detached HEAD, main branches), backup refs, and ctx-save --archived.
 #
 # Usage  tests/test_archive_save.sh
 set -u
@@ -112,6 +112,40 @@ old=$(ref refs/heads/main) && git -C "$S/repo" update-ref $AR/b10 "$old" && tip=
 out=$("$BIN/ctx-archive" -w demo b10 --abandoned 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ "$(ref $AR/b10)" = "$old" ] && [ "$(ref refs/z-agent/archived/$tip)" = "$tip" ]; then
   ok "archive keeps an existing backup ref and falls back to the SHA"; else bad "archive backup collision rc=$rc $out"; fi
+
+# Link a context to the existing checkout $S/wt/<name>.
+linkctx() {
+  local d=$DATA/workspaces/$1/$2
+  mkdir -p "$d" && printf -- '---\nbranch: %s\nstatus: active\nupdated: 2000-01-01\n---\n' "$3" > "$d/HANDOFF.md"
+  ln -s "$d" "$S/wt/$2/.agent-context"
+}
+kept() { grep -qxF "ctx-archive: HANDOFF branch $1 is a main branch (main_branch, repo HEAD or origin/HEAD), so it was not deleted." <<<"$out"; }
+
+# main_branch names another branch, so only the HEAD check can keep the bare repo's main.
+BARE=$S/bare.git
+git init -q --bare -b main "$BARE" && git -C "$S/repo" push -q "$BARE" main
+mkdir -p "$DATA/workspaces/bare"
+printf '{"path": "%s", "main_branch": "develop"}\n' "$BARE" > "$DATA/workspaces/bare/workspace.json"
+git --git-dir="$BARE" worktree add -q "$S/wt/bmain" main && linkctx bare bmain main && tip=$(work bmain)
+out=$("$BIN/ctx-archive" -w bare bmain --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ ! -e "$S/wt/bmain/.git" ] && [ "$(git --git-dir="$BARE" rev-parse -q --verify main)" = "$tip" ] \
+   && [ -z "$(git --git-dir="$BARE" for-each-ref refs/z-agent)" ] && kept main; then
+  ok "archive keeps a bare repo's HEAD branch without a backup ref"; else bad "archive bare HEAD rc=$rc $out"; fi
+
+mkctx trunk && git -C "$S/repo" update-ref refs/remotes/origin/trunk "$(ref refs/heads/trunk)" \
+  && git -C "$S/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+out=$("$BIN/ctx-archive" -w demo trunk --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ ! -e "$S/wt/trunk/.git" ] && ref refs/heads/trunk > /dev/null \
+   && ref refs/remotes/origin/trunk > /dev/null && kept trunk; then
+  ok "archive keeps the branch origin/HEAD points to"; else bad "archive origin/HEAD rc=$rc $out"; fi
+
+git -C "$S/repo" switch -q -c dev && git -C "$S/repo" worktree add -q "$S/wt/onmain" main && linkctx demo onmain main
+tip=$(ref refs/heads/main) && git -C "$S/repo" update-ref refs/remotes/origin/main "$tip"
+out=$("$BIN/ctx-archive" -w demo onmain --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ ! -e "$S/wt/onmain/.git" ] && [ "$(ref refs/heads/main)" = "$tip" ] \
+   && [ "$(ref refs/remotes/origin/main)" = "$tip" ] && kept main; then
+  ok "archive keeps main_branch and its tracking ref when a linked worktree has it checked out"
+else bad "archive main_branch rc=$rc $out"; fi
 
 # --archived commits only the targeted archive and leaves other dirty archives alone.
 echo extra >> "$DATA/workspaces/demo/_archive/b1/history/2026-01-01-x.md"
