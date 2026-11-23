@@ -360,7 +360,7 @@ This lets `git log -- workspaces/<workspace>/<branch_dir>/` extract a single bra
 > Code repositories follow their own commit guidelines (such as 50/72 formatting). Never mix the two.
 
 Under `00_playground/`, only `shared/` is committed; put only files that need to sync across machines there.
-A pre-commit hook blocks files larger than 5MB.
+A pre-commit hook blocks staged files larger than 5MB.
 Hooks live in `.githooks/` and are wired via `core.hooksPath`. Because git config is not committed, `ctx-init` and `ctx-setup` wire it per clone and `ctx-status` warns if it is missing.
 
 ---
@@ -431,6 +431,7 @@ Linked worktrees reject `--topic` and ignore session IDs for resolution.
 `tests/` holds the test suite. Every test runs in temporary directories and never touches live context. Run everything with `tests/run`, or target specific suites:
 
 - `ctx-archive` / `ctx-save`: `tests/test_archive_save.sh`
+- `.githooks/pre-commit` (5MB guard): `tests/test_precommit.sh`
 - `ctx-init` / `_ctx-lib.sh`: `tests/test_init_resolve.sh`
 - Concurrent bootstraps and HANDOFF edits (`ctx-init` lock and move, `ctx-session` and `ctx_fm_set` lock in `_ctx_handoff.py`, killed HANDOFF writers, `CTX_INIT_BARRIER` and `CTX_HANDOFF_BARRIER` test hooks): `tests/test_concurrency.sh`
 - Dir mode (`ctx-init --on` / `--off`): `tests/test_dir_mode.sh`

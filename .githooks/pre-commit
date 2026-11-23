@@ -2,17 +2,19 @@
 # Block large files because committed blobs stay in git history and are hard to strip before pushing.
 set -u
 
+# bin/ctx-archive checks the same limit before it moves a context.
 LIMIT=$((5 * 1024 * 1024))
 fail=0
 
-while IFS= read -r f; do
-  [ -f "$f" ] || continue
-  size=$(wc -c <"$f")
+# -z keeps git from quoting names with non-ASCII or control characters.
+while IFS= read -r -d '' f; do
+  # Stage 0 keeps a name like `1:x` from reading as stage 1. Gitlinks have no object here, so skip them.
+  size=$(git cat-file -s ":0:$f" 2>/dev/null) || continue
   if [ "$size" -gt "$LIMIT" ]; then
     printf 'pre-commit: %s (%s bytes) exceeds the 5MB limit.\n' "$f" "$size" >&2
     fail=1
   fi
-done < <(git diff --cached --name-only --diff-filter=ACM)
+done < <(git diff --cached --name-only -z --diff-filter=ACM)
 
 if [ "$fail" -ne 0 ]; then
   echo "pre-commit: do not commit large artifacts. Use --no-verify only if intentional." >&2
