@@ -7,13 +7,18 @@ tool uses the same colon-required heading grammar and field checks.
 Usage
   _ctx_impact.py check <ctx_dir> <today YYYY-MM-DD>
 """
+import datetime
 import os
 import re
 import sys
 
 HEAD = re.compile(r"## ★ (?:(?i:impact)|성과)\s*:\s*(.*)$")
 HEAD_NO_COLON = re.compile(r"## ★ (?:(?i:impact)|성과)(?:\s|$)")
-FIELD = re.compile(r"- ([^:]+):\s*(.*)")
+FIELD = re.compile(r"[-*]\s+(?:\*\*([^*:]+)\*\*\s*:|\*\*([^*:]+):\*\*|([^:]+):)\s*(.*)")
+SECTION_END = re.compile(r"#{1,2}(?:\s|$)")
+FENCE_TICK = re.compile(r" {0,3}(`{3,})[^`]*$")
+FENCE_TILDE = re.compile(r" {0,3}(~{3,})")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 DATE_FILE = re.compile(r"\d{4}-\d{2}-\d{2}-.*\.md$")
 KR_TOKEN = re.compile(r"^(?:(?:KR|O|G|KPI)\d+|hygiene)$")
 MEASURED_EN = re.compile(r"(?i)measured(?=$|[\s—–:-])")
@@ -27,10 +32,105 @@ FIELDS = {
     "beneficiary": "who", "수혜자·증언": "who",
     "date": "date", "날짜": "date",
 }
+_KIND_RANK = {"unknown": 0, "estimated": 1, "measured": 2}
+
+
+def parse_date(text):
+    if DATE_RE.match(text):
+        try:
+            return datetime.date.fromisoformat(text)
+        except ValueError:
+            pass
+    return None
+
+
+def _strip_comments(line, in_comment):
+    out = []
+    i, n = 0, len(line)
+    while i < n:
+        if in_comment:
+            end = line.find("-->", i)
+            if end < 0:
+                return "".join(out), True
+            in_comment = False
+            i = end + 3
+            continue
+        if line[i] == "`":
+            # Skip inline code spans so mentions like `<!--` do not open comments.
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            ticks = line[i:j]
+            close = line.find(ticks, j)
+            if close >= 0:
+                out.append(line[i:close + len(ticks)])
+                i = close + len(ticks)
+            else:
+                out.append(ticks)
+                i = j
+        elif line.startswith("<!--", i):
+            in_comment = True
+            i += 4
+        else:
+            out.append(line[i])
+            i += 1
+    return "".join(out), in_comment
+
+
+def iter_lines(lines, start=1):
+    """Yield (line_no, text) outside backtick/tilde fences and HTML comments."""
+    fence = None
+    in_comment = False
+    for no, raw in enumerate(lines, start):
+        line = raw.rstrip("\r\n")
+        if fence is not None:
+            ch, length = fence
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+            if indent <= 3 and stripped.startswith(ch * length) and not stripped.lstrip(ch).strip(" \t"):
+                fence = None
+            continue
+        if in_comment:
+            line, in_comment = _strip_comments(line, True)
+            if not line:
+                continue
+            if not in_comment:
+                m = FENCE_TICK.match(line) or FENCE_TILDE.match(line)
+                if m:
+                    tok = m.group(1)
+                    fence = (tok[0], len(tok))
+                    continue
+            yield no, line
+            continue
+        m = FENCE_TICK.match(line) or FENCE_TILDE.match(line)
+        if m:
+            tok = m.group(1)
+            fence = (tok[0], len(tok))
+            continue
+        line, in_comment = _strip_comments(line, False)
+        yield no, line
+
+
+def handoff_status(ctx_dir):
+    hp = os.path.join(ctx_dir, "HANDOFF.md")
+    if not os.path.isfile(hp):
+        return ""
+    with open(hp, encoding="utf-8-sig", errors="replace") as f:
+        lines = f.read().splitlines()
+    if not lines or lines[0].strip() != "---":
+        return ""
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if line.lower().startswith("status:"):
+            val = line.split(":", 1)[1].strip()
+            val = re.sub(r"(?:^|\s)#.*$", "", val).strip().strip("\"'")
+            return val.lower()
+    return ""
 
 
 def split_ids(text):
-    return [x for x in re.split(r"[\s,]+", text) if x]
+    return [x.strip() for x in text.split(",") if x.strip()]
 
 
 def classify_change(change):
@@ -47,35 +147,39 @@ def scan_file(path, branch=""):
     name = os.path.basename(path)
     default_date = name[:10]
     entries, no_colons = [], []
-    cur, fenced = None, False
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for no, raw in enumerate(f, 1):
-            line = raw.rstrip("\r\n")
-            if line.startswith("```"):
-                fenced = not fenced
-                continue
-            if fenced:
-                continue
+    cur = None
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        for no, line in iter_lines(f):
             hm = HEAD.match(line)
             if hm:
                 cur = {
-                    "file": name, "line": no, "date": default_date, "branch": branch,
-                    "title": hm.group(1).strip(),
+                    "file": name, "line": no, "date": default_date, "date_raw": "",
+                    "branch": branch, "title": hm.group(1).strip(),
                     "kr": [], "rp": [], "change": "", "evidence": "", "who": "",
                 }
                 entries.append(cur)
             elif HEAD_NO_COLON.match(line):
                 cur = None
                 no_colons.append({"file": name, "line": no, "date": default_date, "branch": branch})
-            elif line.startswith("#"):
+            elif SECTION_END.match(line):
                 cur = None
             elif cur is not None:
+                if line.startswith("#"):
+                    continue
                 m = FIELD.match(line.strip())
                 if m:
-                    key = FIELDS.get(m.group(1).strip().lower())
+                    label = (m.group(1) or m.group(2) or m.group(3)).strip().lower()
+                    key = FIELDS.get(label)
                     if key:
-                        val = m.group(2).strip()
-                        cur[key] = split_ids(val) if key in ("kr", "rp") else val
+                        val = m.group(4).strip()
+                        if key in ("kr", "rp"):
+                            cur[key] = split_ids(val)
+                        elif key == "date":
+                            cur["date_raw"] = val
+                            if parse_date(val) is not None:
+                                cur["date"] = val
+                        else:
+                            cur[key] = val
     return entries, no_colons
 
 
@@ -96,6 +200,31 @@ def scan_dir(histdir, dated_only=False):
         entries.extend(e)
         no_colons.extend(nc)
     return entries, no_colons
+
+
+def dedupe(entries):
+    """Deduplicate by (branch, lowercase title), keeping measured over estimated."""
+    kept = []
+    by_key = {}
+    dups = []
+    for e in entries:
+        norm = e["title"].strip().lower()
+        if not norm:
+            kept.append(e)
+            continue
+        key = (e["branch"], norm)
+        if key not in by_key:
+            by_key[key] = (len(kept), e)
+            kept.append(e)
+            continue
+        idx, first = by_key[key]
+        dups.append((e, first))
+        cur = kept[idx]
+        cur_score = (_KIND_RANK[classify_change(cur["change"])], cur["date"])
+        new_score = (_KIND_RANK[classify_change(e["change"])], e["date"])
+        if new_score >= cur_score:
+            kept[idx] = e
+    return kept, dups
 
 
 def _loc(item, prefix):
@@ -123,6 +252,8 @@ def lint_entry(entry, prefix="history/"):
         )
     if not entry["evidence"]:
         issues.append("%s impact missing Evidence field" % at)
+    if entry.get("date_raw") and parse_date(entry["date_raw"]) is None:
+        issues.append("%s impact invalid Date %s (expected YYYY-MM-DD)" % (at, entry["date_raw"]))
     return issues
 
 
@@ -130,8 +261,15 @@ def lint_no_colon(item, prefix="history/"):
     return "%s impact heading is missing a colon" % _loc(item, prefix)
 
 
+def lint_duplicate(dup, first, prefix="history/"):
+    return "%s duplicate impact title %r (already in %s)" % (
+        _loc(dup, prefix), dup["title"], _loc(first, prefix)
+    )
+
+
 def lint_dir(histdir, since="", dated_only=True):
     entries, no_colons = scan_dir(histdir, dated_only=dated_only)
+    _, dups = dedupe(entries)
     issues = []
     for nc in no_colons:
         if since and nc["file"][:10] < since:
@@ -142,6 +280,10 @@ def lint_dir(histdir, since="", dated_only=True):
             continue
         for msg in lint_entry(e):
             issues.append((e["file"], e["line"], msg))
+    for dup, first in dups:
+        if since and dup["file"][:10] < since:
+            continue
+        issues.append((dup["file"], dup["line"], lint_duplicate(dup, first)))
     issues.sort(key=lambda x: (x[0], x[1]))
     return [msg for _, _, msg in issues]
 
@@ -164,6 +306,7 @@ def check_archive(ctx_dir, today):
         return 1
     entry_issues = [(e, lint_entry(e)) for e in entries]
     valid_count = sum(1 for _, iss in entry_issues if not iss)
+    _, dups = dedupe(entries)
     blocking, warnings = [], []
     # Past history files are immutable (P3), so only warn on them when another valid entry exists.
     for nc in no_colons:
@@ -178,6 +321,12 @@ def check_archive(ctx_dir, today):
                 blocking.append((e["file"], e["line"], msg))
             else:
                 warnings.append((e["file"], e["line"], msg))
+    for dup, first in dups:
+        msg = lint_duplicate(dup, first)
+        if valid_count == 0 or not _is_past(dup["file"], today):
+            blocking.append((dup["file"], dup["line"], msg))
+        else:
+            warnings.append((dup["file"], dup["line"], msg))
     blocking.sort(key=lambda x: (x[0], x[1]))
     warnings.sort(key=lambda x: (x[0], x[1]))
     if blocking:

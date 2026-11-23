@@ -457,5 +457,135 @@ else
   bad "pre-commit rc=$rc_hook $out_hook"
 fi
 
+# 7. ctx-impact edge cases (date validation, bold labels, KR prose, abandoned skip, dedupe, non-UTF-8)
+IMP_CTX=$S/imp-ctx
+IMP_STRAT=$S/imp-strat
+mkdir -p "$IMP_CTX/workspaces/ws1/b1/history" "$IMP_CTX/workspaces/ws1/b2/history" \
+         "$IMP_CTX/workspaces/ws1/_archive/b3/history" "$IMP_CTX/workspaces/ws1/b4/history" \
+         "$IMP_STRAT/promo"
+cat > "$IMP_STRAT/STRATEGY.md" <<'EOF'
+---
+as_of: 2026-01-01
+review_by: 9999-12-31
+active_layers: [promo]
+promo_file: promo/checklist.md
+---
+
+## Focus This Quarter
+
+1. KR100 sample
+EOF
+python3 - "$IMP_STRAT/promo/checklist.md" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(b"| ID | Item | Status |\n|---|---|---|\n| rp:BOLD | Bold item \xe9 | \xce\x94 |\n| rp:ABAND | Abandoned item | \xce\x94 |\n")
+PY
+cat > "$IMP_CTX/workspaces/ws1/b1/history/2026-03-05-bold.md" <<'EOF'
+# 2026-03-05 — Bold labels, comments, tilde fences, subheading
+
+## ★ Impact: Bold impact entry
+
+- **KR**: KR100
+- **Change:** Measured — cut latency 10%
+
+### Details
+
+* **Evidence**: PR #10
+- **rp**: rp:BOLD
+
+<!--
+## ★ Impact: Commented impact is ignored
+- KR: KR999
+- Change: Measured — nope
+- Evidence: PR #0
+-->
+
+~~~markdown
+## ★ Impact: Tilde fenced impact is ignored
+- KR: KR999
+- Change: Measured — nope
+- Evidence: PR #0
+~~~
+EOF
+cat > "$IMP_CTX/workspaces/ws1/b2/history/2026-03-06-prose.md" <<'EOF'
+# 2026-03-06 — Prose in KR and bad explicit Date
+
+## ★ Impact: Prose KR entry
+
+- KR: hygiene (no matching KR)
+- Change: Measured — cleaned up
+- Evidence: PR #11
+- Date: 2026-3-6
+EOF
+printf -- '---\nstatus: abandoned\n---\n' > "$IMP_CTX/workspaces/ws1/_archive/b3/HANDOFF.md"
+cat > "$IMP_CTX/workspaces/ws1/_archive/b3/history/2026-03-07-aband.md" <<'EOF'
+# 2026-03-07 — Abandoned context impact
+
+## ★ Impact: Abandoned work
+
+- KR: KR200
+- Change: Estimated — never landed
+- Evidence: draft doc
+- rp: rp:ABAND
+EOF
+cat > "$IMP_CTX/workspaces/ws1/b4/history/2026-03-08-dup.md" <<'EOF'
+# 2026-03-08 — Duplicate Estimated and Measured
+
+## ★ Impact: Startup 20% faster
+
+- KR: KR300
+- Change: Estimated — 20%
+- Evidence: design doc
+
+## ★ Impact: Startup 20% faster
+
+- KR: KR300
+- Change: Measured — 19%
+- Evidence: PR #12
+EOF
+python3 - "$IMP_CTX/workspaces/ws1/b4/history/2026-03-09-latin1.md" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(b"# 2026-03-09 \x97 bad utf8 \xff\xfe\n")
+PY
+
+imp() { Z_AGENT_CONTEXT=$IMP_CTX Z_AGENT_STRATEGY=$IMP_STRAT "$BIN/ctx-impact" "$@" 2>&1; }
+out_bad1=$(imp --since 2026-1-1); rc_bad1=$?
+out_bad2=$(imp --since 2026-02-30); rc_bad2=$?
+out_bad3=$(imp --until not-a-date); rc_bad3=$?
+out_bad4=$(imp --since 2026-04-01 --until 2026-03-01); rc_bad4=$?
+if [ $rc_bad1 -ne 0 ] && has 'YYYY-MM-DD' "$out_bad1" \
+   && [ $rc_bad2 -ne 0 ] && has 'YYYY-MM-DD' "$out_bad2" \
+   && [ $rc_bad3 -ne 0 ] && has 'YYYY-MM-DD' "$out_bad3" \
+   && [ $rc_bad4 -ne 0 ] && has 'after --until' "$out_bad4"; then
+  ok "ctx-impact rejects unpadded, invalid, and inverted --since/--until dates"
+else
+  bad "ctx-impact date validation rc=$rc_bad1/$rc_bad2/$rc_bad3/$rc_bad4 [$out_bad1] [$out_bad2] [$out_bad3] [$out_bad4]"
+fi
+
+out_all=$(imp --since 2026-01-01); rc_all=$?
+if [ $rc_all -eq 0 ] && has '★ Impact 3 (measured 3 · estimated 0)' "$out_all" \
+   && has '[KR100] 1' "$out_all" && has 'evidence: PR #10' "$out_all" \
+   && has '[KR300] 1' "$out_all" && has 'evidence: PR #12' "$out_all" \
+   && has '[(untagged)] 1' "$out_all" \
+   && ! has '[(no]' "$out_all" && ! has '[matching]' "$out_all" \
+   && ! has 'KR999' "$out_all" && ! has 'Abandoned work' "$out_all" && ! has 'KR200' "$out_all" \
+   && has 'invalid KR token(s) hygiene (no matching KR)' "$out_all" \
+   && has 'invalid Date 2026-3-6' "$out_all" \
+   && has 'duplicate impact title' "$out_all"; then
+  ok "ctx-impact handles bold labels, comments/~~~, comma-only KR, bad Date, abandoned skip, dedupe, and non-UTF-8"
+else
+  bad "ctx-impact robustness rc=$rc_all $out_all"
+fi
+
+out_gaps=$(imp --gaps); rc_gaps=$?
+out_str=$(Z_AGENT_CONTEXT=$IMP_CTX Z_AGENT_STRATEGY=$IMP_STRAT "$BIN/str-status" 2>&1); rc_str=$?
+if [ $rc_gaps -eq 0 ] && ! has 'rp:BOLD' "$out_gaps" && has 'rp:ABAND' "$out_gaps" \
+   && [ $rc_str -eq 0 ] && has 'rubric    : 1 role-profile delta item(s)' "$out_str"; then
+  ok "ctx-impact --gaps and str-status skip abandoned rp, credit bold rp, and survive non-UTF-8 files"
+else
+  bad "ctx-impact --gaps/str-status rc=$rc_gaps/$rc_str gaps=[$out_gaps] str=[$out_str]"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

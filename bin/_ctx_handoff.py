@@ -47,8 +47,8 @@ def write(path, text):
             os.unlink(os.path.join(d, name))
     # The pid keeps the name unique among live writers without tempfile's import cost.
     tmp = "%s.%d.tmp" % (path, os.getpid())
-    # Keep caller line endings unchanged.
-    f = open(tmp, "w", newline="")
+    # Keep caller line endings and any non-UTF-8 bytes unchanged.
+    f = open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="")
     try:
         with f:
             f.write(text)

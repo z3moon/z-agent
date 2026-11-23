@@ -43,31 +43,29 @@ FIELD_MAP = {
 ID_REQUIRED_AFTER = "2026-11-20"
 # Match approval values before agent because both start with agent.
 DECIDERS = (
-    ("approve", "agent proposed, user approved", True),
-    ("approve", "에이전트 제안, 사용자 승인", False),
-    ("user", "user", True),
-    ("user", "사용자", False),
-    ("agent", "agent", True),
-    ("agent", "에이전트", False),
+    ("approve", re.compile(r"agent\s+proposed(?:\s*[,;/]\s*|\s+and\s+)user\s+approved(?=$|\s*[(—–\-:,;/])", re.I)),
+    ("approve", re.compile(r"에이전트\s*제안(?:\s*[,;/·]\s*|\s*후\s*|\s+)사용자\s*승인(?=$|\s*[(—–\-:,;/])")),
+    ("user", re.compile(r"user(?=$|\s*[(—–\-:,;/])", re.I)),
+    ("user", re.compile(r"사용자(?=$|\s*[(—–\-:,;/])")),
+    ("agent", re.compile(r"agent(?=$|\s*[(—–\-:,;/])", re.I)),
+    ("agent", re.compile(r"에이전트(?=$|\s*[(—–\-:,;/])")),
 )
-FIELD = re.compile(r"- ((?i:decider|context|rationale|alternatives|cost|supersedes)|결정자|맥락|근거|대안|비용|대체)\s*:\s*(.*)$")
+_FLABEL = r"(?:(?i:decider|context|rationale|alternatives|cost|supersedes)|결정자|맥락|근거|대안|비용|대체)"
+FIELD = re.compile(r"[-*]\s+(?:\*\*(%s)\*\*\s*:|\*\*(%s):\*\*|(%s)\s*:)\s*(.*)$" % (_FLABEL, _FLABEL, _FLABEL))
 # Legacy entries allow modifiers before the colon, like `## ✓ Decision (revised):`. Only direct colons carry IDs.
 TITLE = re.compile(r"## ✓ (?:(?i:decision)|결정)(?=[:\s]|$)(:?)\s*(.*)$")
-ID = re.compile(r"D(\d+)(?=\s|$)")
+ID = re.compile(r"(?:\*\*D(\d+):?\*\*|D(\d+))(?=[\s:]|$)")
 REF = re.compile(r"\bD\d+\b")
 # Check only a leading ID so inline mentions like `(D6)` do not count as the item's own ID.
-ITEM_ID = re.compile(r"- (D\d+)(?=\s|$)")
+ITEM_ID = re.compile(r"[-*]\s+(?:\*\*(D\d+):?\*\*|(D\d+))(?=[\s:]|$)")
 LINK = re.compile(r"\[[^\]]*\]\(([^)]*)\)")
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 def decider(value):
-    low = value.lower()
-    for bucket, pat, is_en in DECIDERS:
-        if is_en:
-            if low == pat or (low.startswith(pat) and not low[len(pat)].isalnum()):
-                return bucket
-        elif value.startswith(pat):
+    v = value.strip()
+    for bucket, pat in DECIDERS:
+        if pat.match(v):
             return bucket
     return None
 
@@ -93,29 +91,28 @@ def scan(histdir):
     for name in sorted(os.listdir(histdir)):
         if not re.match(r"\d{4}-\d{2}-\d{2}-.*\.md$", name):
             continue
-        with open(os.path.join(histdir, name), encoding="utf-8") as f:
-            lines = f.read().split("\n")
-        cur, field, fenced = None, None, False
-        for no, line in enumerate(lines, 1):
-            if line.startswith("```"):
-                fenced = not fenced
-                continue
-            if fenced:
-                continue
+        with open(os.path.join(histdir, name), encoding="utf-8-sig", errors="replace") as f:
+            lines = f.read().splitlines()
+        cur, field = None, None
+        for no, line in _ctx_impact.iter_lines(lines):
             m = TITLE.match(line)
             if m:
                 idm = ID.match(m.group(2)) if m.group(1) else None
-                cur = {"file": name, "line": no, "id": "D" + idm.group(1) if idm else "", "fields": {}, "links": []}
+                did = (idm.group(1) or idm.group(2)) if idm else ""
+                cur = {"file": name, "line": no, "id": "D" + did if did else "", "fields": {}, "links": []}
                 out.append(cur)
                 field = None
-            elif line.startswith("#"):
-                cur = None
+            elif _ctx_impact.SECTION_END.match(line):
+                cur, field = None, None
             elif cur is not None:
                 cur["links"] += links(line)
+                if line.startswith("#"):
+                    field = None
+                    continue
                 f = FIELD.match(line)
                 if f:
-                    field = FIELD_MAP[f.group(1).lower()]
-                    cur["fields"][field] = cur["fields"].get(field) or f.group(2).strip()
+                    field = FIELD_MAP[(f.group(1) or f.group(2) or f.group(3)).lower()]
+                    cur["fields"][field] = cur["fields"].get(field) or f.group(4).strip()
                 elif field and line[:1].isspace() and line.strip():
                     cur["fields"][field] = cur["fields"][field] or line.strip()
                 elif line.strip():
@@ -129,11 +126,8 @@ def handoff(ctx_dir, count, by):
     found, linked, ids = [], set(), set()
     if not os.path.isfile(path):
         return found, linked, ids
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    # Strip template comment examples while keeping newlines so reported line numbers stay accurate.
-    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
-    lines = text.split("\n")
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        lines = f.read().splitlines()
     start = 0
     if lines and lines[0].strip() == "---":
         for i in range(1, len(lines)):
@@ -141,22 +135,17 @@ def handoff(ctx_dir, count, by):
                 start = i + 1
                 break
     hist = os.path.normpath(os.path.join(ctx_dir, "history"))
-    sec, fenced, item, items = "", False, None, []
-    for no, line in enumerate(lines[start:], start + 1):
-        if line.startswith("```"):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
+    sec, item, items = "", None, []
+    for no, line in _ctx_impact.iter_lines(lines[start:], start=start + 1):
         if line.startswith("## "):
             sec, item = line[3:].strip(), None
             continue
         decisions = sec.lower().startswith("confirmed decisions") or sec.startswith("확정된 결정")
         targets = links(line)
         # Indented lines continue the previous list item.
-        if decisions and line.startswith("- "):
+        if decisions and (line.startswith("- ") or line.startswith("* ")):
             m = ITEM_ID.match(line)
-            item = [no, False, m.group(1) if m else ""]
+            item = [no, False, (m.group(1) or m.group(2)) if m else ""]
             items.append(item)
         elif line.strip() and not line[:1].isspace():
             item = None
@@ -168,7 +157,7 @@ def handoff(ctx_dir, count, by):
                 continue
             if not os.path.exists(p):
                 found.append((no, "HANDOFF.md:%d broken link %s" % (no, t.strip())))
-            elif decisions and not (item and item[2]) and os.path.isfile(p) and os.path.dirname(p) == hist:
+            elif decisions and item is not None and not item[2] and os.path.isfile(p) and os.path.dirname(p) == hist:
                 linked.add(os.path.basename(p))
     found += [(n, "HANDOFF.md:%d Confirmed Decisions item has no link" % n) for n, has, _ in items if not has]
     for n, _, i in items:

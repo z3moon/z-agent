@@ -421,5 +421,142 @@ out=$(cd "$N" && "$BIN/ctx-save" --topic t "topic save" 2>&1); rc=$?
 if [ $rc -eq 0 ] && has 'notes/t: topic save' "$out" && has 'Confirmed Decisions item has no link' "$out"; then
   ok "dir-mode ctx-save checks that topic's decision log"; else bad "dir mode ctx-save rc=$rc $out"; fi
 
+# Bold labels, colon IDs, approval wording, subheadings, comments, tilde fences, star bullets, and non-UTF-8
+git -C "$S/repo" worktree add -q -b wt-edge "$S/wt/wt-edge" main
+(cd "$S/wt/wt-edge" && "$BIN/ctx-init" >/dev/null 2>&1)
+CE="$Z_AGENT_CONTEXT/workspaces/repo/wt-edge"
+HE="$CE/HANDOFF.md"
+TE="$CE/history/$(date +%F)-edge.md"
+cat > "$TE" <<'EOF'
+# Today — Decision parser edge cases
+
+## ✓ Decision: D1 Bold labels
+
+- **Decider**: user
+- **Context:** ctx with `<!--` inline code
+- **Rationale**: r
+- **Alternatives**: a
+- **Cost**: k
+
+## ✓ Decision: D2: Colon right after ID
+
+* Decider: user
+* Context: c
+* Rationale: r
+* Alternatives: a
+* Cost: k
+
+## ✓ Decision: D3 Approval wording with and
+
+- Decider: Agent proposed and user approved
+- Context: c
+- Rationale: r
+- Alternatives: a
+- Cost: k
+
+## ✓ Decision: D4 Subheading inside entry
+
+- Decider: agent
+- Context: c
+- Rationale: r
+
+### Options considered
+
+- Alternatives: a
+- Cost: k
+
+<!--
+## ✓ Decision: D9 Example inside HTML comment
+-->
+
+~~~markdown
+## ✓ Decision: D20 Example inside tilde fence
+~~~
+EOF
+python3 - "$HE" "$(basename "$TE")" <<'PY'
+import sys
+p, tf = sys.argv[1:3]
+s = open(p).read()
+s = s.replace("## Confirmed Decisions\n",
+              "## Confirmed Decisions\n\n"
+              "* D1 Bold labels -> [today](history/%s)\n"
+              "- D2: Colon ID -> [today](history/%s)\n"
+              "- D3 Approval -> [today](history/%s)\n"
+              "Prose note pointing to [today](history/%s)\n" % (tf, tf, tf, tf), 1)
+open(p, "w").write(s)
+PY
+out=$(cd "$S/wt/wt-edge" && "$BIN/ctx-decide" 2>&1); rc=$?
+if [ $rc -eq 0 ] && has '4 decisions · new format 4 (complete 4) · legacy 0' "$out" \
+   && has 'deciders: user 2 · agent proposed, user approved 1 · agent 1 · unknown 0' "$out" \
+   && has 'superseded 0 · active outside HANDOFF 1' "$out" && has 'next ID: D5' "$out" \
+   && has ': ok' "$out"; then
+  ok "decision parser handles bold labels, D2:, approval wording, ###, comments, ~~~ fences, and * items"
+else
+  bad "decision parser edge cases rc=$rc $out"
+fi
+
+# Trailing prose after agent is rejected instead of bucketed as agent
+cp "$TE" "$S/edge.good"
+cat >> "$TE" <<'EOF'
+
+## ✓ Decision: D5 Ambiguous decider
+
+- Decider: agent proposed, waiting on review
+- Context: c
+- Rationale: r
+- Alternatives: a
+- Cost: k
+EOF
+out=$(cd "$S/wt/wt-edge" && "$BIN/ctx-decide" 2>&1); rc=$?
+if [ $rc -eq 1 ] && has ' D5 Decider must be one of' "$out" \
+   && has 'agent 1 · unknown 1' "$out"; then
+  ok "decider parser rejects trailing prose after agent instead of bucketing as agent"
+else
+  bad "ambiguous decider rc=$rc $out"
+fi
+cp "$S/edge.good" "$TE"
+
+# Non-UTF-8 bytes in history and HANDOFF do not crash ctx-decide, ctx-status, or ctx-save
+python3 - "$CE/history/2026-01-01-latin1.md" "$HE" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(b"# 2026-01-01 \x97 caf\xe9 \xff\xfe\n\n## \xe2\x9c\x93 Decision: Legacy latin1\n")
+with open(sys.argv[2], "ab") as f:
+    f.write(b"\n<!-- note \xe9\xff -->\n")
+PY
+out_dc=$(cd "$S/wt/wt-edge" && "$BIN/ctx-decide" 2>&1); rc_dc=$?
+out_st=$(cd "$S/wt/wt-edge" && "$BIN/ctx-status" 2>&1); rc_st=$?
+out_sv=$(cd "$S/wt/wt-edge" && "$BIN/ctx-save" "non-utf8 ok" 2>&1); rc_sv=$?
+if [ $rc_dc -eq 0 ] && has '5 decisions · new format 4 (complete 4) · legacy 1' "$out_dc" \
+   && [ $rc_st -eq 0 ] && has 'Decision log        : 5 total' "$out_st" \
+   && [ $rc_sv -eq 0 ] && ! has 'UnicodeDecodeError' "$out_dc$out_st$out_sv"; then
+  ok "non-UTF-8 history and HANDOFF do not crash ctx-decide, ctx-status, or ctx-save"
+else
+  bad "non-UTF-8 rc=$rc_dc/$rc_st/$rc_sv dc=[$out_dc] st=[$out_st] sv=[$out_sv]"
+fi
+
+# Duplicate impact title in today's history is flagged by ctx-decide
+cat >> "$TE" <<'EOF'
+
+## ★ Impact: Same title
+
+- KR: hygiene
+- Change: Estimated — initial estimate
+- Evidence: doc
+
+## ★ Impact: Same title
+
+- KR: hygiene
+- Change: Measured — final metric
+- Evidence: PR #20
+EOF
+out_dup=$(cd "$S/wt/wt-edge" && "$BIN/ctx-decide" 2>&1); rc_dup=$?
+if [ $rc_dup -eq 1 ] && has "duplicate impact title 'Same title'" "$out_dup"; then
+  ok "ctx-decide flags duplicate impact titles in the same context"
+else
+  bad "duplicate impact title rc=$rc_dup $out_dup"
+fi
+cp "$S/edge.good" "$TE"
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

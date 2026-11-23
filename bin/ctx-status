@@ -281,7 +281,7 @@ for line in re.sub(r"<!--.*?-->", "", "\n".join(body), flags=re.S).split("\n"):
         stats[sec] = [0, 0]
     elif sec and line.strip():
         stats[sec][0] += 1
-        stats[sec][1] += line.startswith("- ")
+        stats[sec][1] += line.startswith(("- ", "* "))
 for key, prefixes in (
     ("Confirmed Decisions", ("confirmed decisions", "확정된 결정")),
     ("Dead Ends", ("dead ends", "막다른 길")),
@@ -326,12 +326,9 @@ print()
 print("--- Recent history ---")
 for name in hist[-3:]:
     print("  " + name)
-    fenced = False
-    with open(os.path.join(histdir, name), encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if line.startswith("```"):
-                fenced = not fenced
-            elif not fenced and line.startswith("# "):
+    with open(os.path.join(histdir, name), encoding="utf-8-sig", errors="replace") as f:
+        for _, line in _ctx_impact.iter_lines(f):
+            if line.startswith("# "):
                 print("      " + line[2:].strip())
 if not hist:
     print("  (none)")

@@ -217,7 +217,7 @@ sys.path.insert(0, bin_dir)
 import _ctx_handoff  # noqa: E402
 # Share ctx-session's lock so a stamp and a new session ID never overwrite each other.
 _ctx_handoff.lock(data)
-with open(path, newline="") as f:
+with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
     lines = f.read().splitlines(True)
 if not lines or lines[0].strip() != "---":
     sys.exit("ctx: missing frontmatter: " + path)
