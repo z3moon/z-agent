@@ -2,7 +2,7 @@
 # Stage and commit only the current context directory so changes outside its scope stay untouched (P7).
 # Runs decision checks after commit as a non-blocking warning (skipped for --archived and --lesson).
 #
-# Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file>] [message]
+# Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file>] [--] [message]
 #   default      Commit only the current branch or topic directory.
 #   --workspace  Also commit the workspace's top-level files, for user-approved AGENTS.md or TODO.md edits.
 #   --topic      Topic name in dir mode (checked against session ID; disallowed in worktrees).
@@ -11,25 +11,60 @@
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
-ctx_take_topic "$@"
-set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"}
-SCOPE_WS=0
+CTX_TOPIC_ARG=""
+MODE=""
 ARCHIVED=""
 LESSON=""
-case "${1-}" in
-  --workspace) SCOPE_WS=1; shift ;;
-  --archived)
-    [ $# -ge 2 ] || die "--archived requires <workspace>/<name-in-_archive>."
-    ARCHIVED="$2"
-    shift 2 ;;
-  --lesson)
-    [ $# -ge 2 ] || die "--lesson requires a filename inside lessons/."
-    LESSON="$2"
-    shift 2 ;;
-esac
-MSG="${1:-update}"
+MSG=""
+HAS_MSG=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --topic)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."
+      [ -z "$CTX_TOPIC_ARG" ] || die "duplicate option: --topic"
+      CTX_TOPIC_ARG="$2"
+      shift 2 ;;
+    --workspace)
+      [ -z "$MODE" ] || { [ "$MODE" = workspace ] && die "duplicate option: --workspace" || die "cannot combine --workspace with --$MODE."; }
+      MODE=workspace
+      shift ;;
+    --archived)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--archived requires <workspace>/<name-in-_archive>."
+      [ -z "$MODE" ] || { [ "$MODE" = archived ] && die "duplicate option: --archived" || die "cannot combine --archived with --$MODE."; }
+      MODE=archived
+      ARCHIVED="$2"
+      shift 2 ;;
+    --lesson)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--lesson requires a filename inside lessons/."
+      [ -z "$MODE" ] || { [ "$MODE" = lesson ] && die "duplicate option: --lesson" || die "cannot combine --lesson with --$MODE."; }
+      MODE=lesson
+      LESSON="$2"
+      shift 2 ;;
+    --)
+      shift
+      break ;;
+    -*)
+      die "unknown option: $1" ;;
+    *)
+      [ -z "$HAS_MSG" ] || die "unexpected argument: $1"
+      MSG="$1"
+      HAS_MSG=1
+      shift ;;
+  esac
+done
+if [ $# -gt 0 ]; then
+  [ -z "$HAS_MSG" ] || die "unexpected argument: $1"
+  MSG="$1"
+  HAS_MSG=1
+  shift
+  [ $# -eq 0 ] || die "unexpected argument: $1"
+fi
+if [ "$MODE" = archived ] && [ -n "$CTX_TOPIC_ARG" ]; then
+  die "--topic cannot be combined with --archived."
+fi
+MSG="${MSG:-update}"
 
-if [ -n "$LESSON" ]; then
+if [ "$MODE" = lesson ]; then
   case "$LESSON" in
     ""|.*|*/*|*..*) die "--lesson must be a single filename inside lessons/: $LESSON" ;;
     *\**|*\?*|*\[*|*\\*) die "--lesson takes one file name, so glob characters (* ? [ \\) are not allowed: $LESSON" ;;
@@ -42,7 +77,7 @@ if [ -n "$LESSON" ]; then
   exit 0
 fi
 
-if [ -n "$ARCHIVED" ]; then
+if [ "$MODE" = archived ]; then
   case "$ARCHIVED" in */*) ;; *) die "--archived format is <workspace>/<name-in-_archive>: $ARCHIVED" ;; esac
   A_WS="${ARCHIVED%%/*}"
   A_BRANCH_DIR="${ARCHIVED#*/}"
@@ -71,7 +106,7 @@ fi
 SCOPE="workspaces/$CTX_WS/$CTX_BRANCH_DIR"
 # Top-level files only, so sibling contexts and lessons/ (approved one at a time) stay out.
 CTX_WS_FILES=()
-[ "$SCOPE_WS" -eq 0 ] || ctx_ws_files "$CTX_WS"
+[ "$MODE" != workspace ] || ctx_ws_files "$CTX_WS"
 ctx_git_commit_scoped "$SCOPE" "$CTX_WS/$CTX_BRANCH_DIR: $MSG" ${CTX_WS_FILES[@]+"${CTX_WS_FILES[@]}"}
 
 # Warn without failing so urgent saves still land.

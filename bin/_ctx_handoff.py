@@ -42,12 +42,13 @@ def write(path, text):
     """Replace path through a temp file so readers never see a partial file. Call lock() first."""
     d, base = os.path.split(path)
     # Temp files exist only while their writer holds the lock, so one found now is from a killed run.
-    for name in os.listdir(d):
+    for name in os.listdir(d or "."):
         if name.startswith(base + ".") and name.endswith(".tmp") and name[len(base) + 1:-4].isdigit():
             os.unlink(os.path.join(d, name))
     # The pid keeps the name unique among live writers without tempfile's import cost.
     tmp = "%s.%d.tmp" % (path, os.getpid())
-    f = open(tmp, "w")
+    # Keep caller line endings unchanged.
+    f = open(tmp, "w", newline="")
     try:
         with f:
             f.write(text)
@@ -60,5 +61,8 @@ def write(path, text):
                 time.sleep(0.05)
         os.replace(tmp, path)
     except BaseException:
-        os.unlink(tmp)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
         raise

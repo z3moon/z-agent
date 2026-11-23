@@ -183,8 +183,8 @@ if os.path.isfile(path):
 PY
 }
 
-ctx_fm_get() {
-  local line val trim first=1 prefix="$2:" ws=$' \t\r'
+_ctx_fm_read() {
+  local line val trim first=1 prefix="$1:" ws=$' \t\r'
   while IFS= read -r line || [ -n "$line" ]; do
     trim="${line#"${line%%[!$ws]*}"}"
     trim="${trim%"${trim##*[!$ws]}"}"
@@ -202,7 +202,11 @@ ctx_fm_get() {
         printf '%s\n' "$val"
         return 0 ;;
     esac
-  done < "$1"
+  done
+}
+
+ctx_fm_get() {
+  _ctx_fm_read "$2" < "$1"
 }
 
 ctx_fm_set() {
@@ -213,17 +217,20 @@ sys.path.insert(0, bin_dir)
 import _ctx_handoff  # noqa: E402
 # Share ctx-session's lock so a stamp and a new session ID never overwrite each other.
 _ctx_handoff.lock(data)
-with open(path) as f:
-    lines = f.read().split("\n")
+with open(path, newline="") as f:
+    lines = f.read().splitlines(True)
 if not lines or lines[0].strip() != "---":
     sys.exit("ctx: missing frontmatter: " + path)
 for i, line in enumerate(lines[1:], start=1):
     if line.strip() == "---":
         sys.exit("ctx: key not found: " + key)
     if line.startswith(key + ":"):
-        lines[i] = "%s: %s" % (key, value)
+        eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+        lines[i] = "%s: %s%s" % (key, value, eol)
         break
-_ctx_handoff.write(path, "\n".join(lines))
+else:
+    sys.exit("ctx: unclosed frontmatter: " + path)
+_ctx_handoff.write(path, "".join(lines))
 PY
 }
 
@@ -312,16 +319,26 @@ with open(root + "/.git/ctx.lock", "w") as lock:
         if not status.strip():
             print("ctx-save: no changes (%s)" % scope)
         else:
+            committed = False
             try:
                 subprocess.run(git + ["add", "-A", "--"] + scopes, check=True)
-                subprocess.run(git + ["commit", "-q", "-m", msg, "--"] + scopes, check=True)
+                # Staging can cancel out a prior staged add or edit, so skip commit when nothing differs.
+                diff = subprocess.run(git + ["diff", "--cached", "--quiet", "--"] + scopes)
+                if diff.returncode == 0:
+                    print("ctx-save: no changes (%s)" % scope)
+                elif diff.returncode == 1:
+                    subprocess.run(git + ["commit", "-q", "-m", msg, "--"] + scopes, check=True)
+                    committed = True
+                else:
+                    raise subprocess.CalledProcessError(diff.returncode, diff.args)
             except subprocess.CalledProcessError:
                 # Unstage under the lock so a rejected commit leaves the shared index as it was.
                 subprocess.run(git + ["reset", "-q", "--"] + scopes)
                 raise
-            head = subprocess.run(git + ["log", "-1", "--format=%h %s"], check=True,
-                                  stdout=subprocess.PIPE, universal_newlines=True).stdout
-            print("ctx-save: " + head.strip())
+            if committed:
+                head = subprocess.run(git + ["log", "-1", "--format=%h %s"], check=True,
+                                      stdout=subprocess.PIPE, universal_newlines=True).stdout
+                print("ctx-save: " + head.strip())
     except subprocess.CalledProcessError as e:
         # Git already printed the error to stderr.
         sys.exit(e.returncode)

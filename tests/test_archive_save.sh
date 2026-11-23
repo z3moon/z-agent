@@ -276,5 +276,128 @@ done
 out=$(cd /tmp && "$BIN/ctx-save" --archived 2>&1); rc=$?
 if [ $rc -ne 0 ]; then ok "save --archived rejects missing arg"; else bad "save --archived missing arg $out"; fi
 
+# Staging can cancel out a staged add or edit, leaving nothing to commit.
+git init -q -b main "$S/srepo" && git -C "$S/srepo" commit -q --allow-empty -m init
+git -C "$S/srepo" worktree add -q -b s1 "$S/wt/s1" main
+git -C "$S/srepo" worktree add -q -b s2 "$S/wt/s2" main
+(cd "$S/wt/s1" && "$BIN/ctx-init" >/dev/null 2>&1)
+(cd "$S/wt/s2" && "$BIN/ctx-init" >/dev/null 2>&1)
+S1_DIR="$(cd "$S/wt/s1/.agent-context" && pwd -P)"
+S2_DIR="$(cd "$S/wt/s2/.agent-context" && pwd -P)"
+S1_REL="${S1_DIR#"$DATA/"}"
+S2_REL="${S2_DIR#"$DATA/"}"
+SWS="${S1_REL#workspaces/}"; SWS="${SWS%%/*}"
+
+echo sibling-wip >> "$S2_DIR/HANDOFF.md"
+echo temp > "$S1_DIR/history/tmp.md"
+git -C "$DATA" add -- ":(literal)$S1_REL/history/tmp.md"
+rm -f "$S1_DIR/history/tmp.md"
+before=$(git -C "$DATA" rev-parse HEAD)
+out=$(cd "$S/wt/s1" && "$BIN/ctx-save" "retry after remove" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'no changes' <<<"$out" && ! grep -q "$S2_REL" <<<"$out" \
+   && [ "$(git -C "$DATA" rev-parse HEAD)" = "$before" ] \
+   && [ -z "$(git -C "$DATA" status --porcelain -- ":(literal)$S1_REL")" ]; then
+  ok "save exits 0 with no changes on staged-then-deleted file without leaking sibling status"
+else bad "save AD no-change rc=$rc st=[$(git -C "$DATA" status --porcelain -- ":(literal)$S1_REL")] $out"; fi
+
+printf '# day\n' > "$S1_DIR/history/2026-01-01-x.md"
+(cd "$S/wt/s1" && "$BIN/ctx-save" "seed history" >/dev/null 2>&1)
+cp "$S1_DIR/history/2026-01-01-x.md" "$S/s1.orig"
+echo edit >> "$S1_DIR/history/2026-01-01-x.md"
+git -C "$DATA" add -- ":(literal)$S1_REL/history/2026-01-01-x.md"
+cp "$S/s1.orig" "$S1_DIR/history/2026-01-01-x.md"
+before=$(git -C "$DATA" rev-parse HEAD)
+out=$(cd "$S/wt/s1" && "$BIN/ctx-save" "reverted staged edit" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'no changes' <<<"$out" && ! grep -q "$S2_REL" <<<"$out" \
+   && [ "$(git -C "$DATA" rev-parse HEAD)" = "$before" ] \
+   && [ -z "$(git -C "$DATA" status --porcelain -- ":(literal)$S1_REL")" ]; then
+  ok "save exits 0 with no changes on staged-then-reverted file"
+else bad "save MM no-change rc=$rc st=[$(git -C "$DATA" status --porcelain -- ":(literal)$S1_REL")] $out"; fi
+git -C "$DATA" checkout -q -- ":(literal)$S2_REL/HANDOFF.md"
+
+# Argument validation, trailing scope flags, and dash-prefixed messages after --.
+echo s1-wip >> "$S1_DIR/history/2026-01-01-x.md"
+before=$(git -C "$DATA" rev-parse HEAD)
+bad_args=0
+check_bad_save() {
+  local label="$1"; shift
+  local o r
+  o=$(cd "$S/wt/s1" && "$BIN/ctx-save" "$@" 2>&1); r=$?
+  if [ $r -eq 0 ] || [ "$(git -C "$DATA" rev-parse HEAD)" != "$before" ]; then
+    echo "  accepted ($label): rc=$r $o"
+    bad_args=1
+  fi
+}
+check_bad_save "unknown long flag" --dry-run
+check_bad_save "unknown short flag" -m "hi"
+check_bad_save "trailing unknown flag" "msg" --bogus
+check_bad_save "extra positional arg" "msg1" "msg2"
+check_bad_save "workspace + archived" --workspace --archived demo/b1
+check_bad_save "workspace + lesson" --workspace --lesson L1.md
+check_bad_save "archived + lesson" --archived demo/b1 --lesson L1.md
+check_bad_save "duplicate workspace" --workspace --workspace
+check_bad_save "archived + topic" --archived demo/b1 --topic main
+check_bad_save "duplicate topic" --topic a --topic b
+check_bad_save "empty archived in worktree" --archived ""
+check_bad_save "empty lesson in worktree" --lesson ""
+check_bad_save "extra arg after --" -- "a" "b"
+if [ $bad_args -eq 0 ] && [ "$(git -C "$DATA" rev-parse HEAD)" = "$before" ]; then
+  ok "save rejects unknown, conflicting, duplicate, empty-value, and extra arguments"
+else bad "save bad args check failed"; fi
+
+echo trailing-arch >> "$DATA/workspaces/demo/_archive/b1/history/2026-01-01-x.md"
+out=$(cd "$S/wt/s1" && "$BIN/ctx-save" "trailing arch" --archived demo/b1 2>&1); rc=$?
+msg=$(git -C "$DATA" log -1 --format=%s)
+files=$(git -C "$DATA" show --name-only --format= HEAD)
+if [ $rc -eq 0 ] && [ "$msg" = "demo/b1: trailing arch" ] \
+   && [ "$files" = "workspaces/demo/_archive/b1/history/2026-01-01-x.md" ] \
+   && [ -n "$(git -C "$DATA" status --porcelain -- ":(literal)$S1_REL")" ]; then
+  ok "save parses --archived placed after the commit message without touching current context"
+else bad "save trailing archived rc=$rc msg=$msg files=[$files] $out"; fi
+
+out=$(cd "$S/wt/s1" && "$BIN/ctx-save" -- "-v flag fix" 2>&1); rc=$?
+msg=$(git -C "$DATA" log -1 --format=%s)
+if [ $rc -eq 0 ] && [ "$msg" = "$SWS/s1: -v flag fix" ]; then
+  ok "save allows a dash-prefixed commit message after --"
+else bad "save -- dash msg rc=$rc msg=$msg $out"; fi
+
+# HANDOFF frontmatter writers keep CRLF and reject unclosed frontmatter.
+CRLF_H="$S1_DIR/HANDOFF.md"
+printf -- '---\r\nbranch: s1\r\nstatus: active\r\nupdated: 2000-01-01\r\n---\r\nbody line\r\n' > "$CRLF_H"
+out=$(bash -c 'source "$1/_ctx-lib.sh" && ctx_fm_set "$2" updated 2026-11-23' _ "$BIN" "$CRLF_H" 2>&1); rc=$?
+cr_lines=$(grep -c $'\r' "$CRLF_H" || true)
+tot_lines=$(wc -l < "$CRLF_H" | tr -d ' ')
+if [ $rc -eq 0 ] && [ "$cr_lines" = "$tot_lines" ] && [ "$tot_lines" = 6 ] \
+   && grep -qx $'updated: 2026-11-23\r' "$CRLF_H"; then
+  ok "ctx_fm_set preserves CRLF on every line"
+else bad "ctx_fm_set CRLF rc=$rc cr=$cr_lines/$tot_lines $out"; fi
+
+out=$(cd "$S/wt/s1" && "$BIN/ctx-session" crlf-sid 2>&1); rc=$?
+cr_lines=$(grep -c $'\r' "$CRLF_H" || true)
+tot_lines=$(wc -l < "$CRLF_H" | tr -d ' ')
+if [ $rc -eq 0 ] && [ "$cr_lines" = "$tot_lines" ] && [ "$tot_lines" = 8 ] \
+   && grep -qx $'  - crlf-sid\r' "$CRLF_H"; then
+  ok "ctx-session preserves CRLF on every line"
+else bad "ctx-session CRLF rc=$rc cr=$cr_lines/$tot_lines $out"; fi
+
+UNCLOSED="$S/unclosed.md"
+printf -- '---\nbranch: x\nstatus: active\n' > "$UNCLOSED"
+out=$(bash -c 'source "$1/_ctx-lib.sh" && ctx_fm_set "$2" updated 2026-11-23' _ "$BIN" "$UNCLOSED" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'unclosed frontmatter' <<<"$out"; then
+  ok "ctx_fm_set rejects unclosed frontmatter"
+else bad "ctx_fm_set unclosed rc=$rc $out"; fi
+
+# A second worktree holding the same branch makes branch -D fail.
+fresh e6 && git -C "$S/repo" worktree add -q -f "$S/wt/e6-other" e6
+git -C "$S/repo" update-ref refs/remotes/origin/e6 "$(ref refs/heads/e6)"
+out=$("$BIN/ctx-archive" -w demo e6 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ ! -e "$S/wt/e6/.git" ] && ref refs/heads/e6 >/dev/null \
+   && ref refs/remotes/origin/e6 >/dev/null \
+   && ! grep -q '^ctx-archive: deleted branch e6' <<<"$out" \
+   && grep -q 'could not delete branch e6' <<<"$out" \
+   && grep -q 'e6-other' <<<"$out"; then
+  ok "archive reports branch -D failure with git error and keeps tracking refs"
+else bad "archive branch -D failure rc=$rc $out"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

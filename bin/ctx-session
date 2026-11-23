@@ -43,8 +43,10 @@ def clean(x):
 
 
 def load(p):
-    with open(p) as f:
-        lines = f.read().split("\n")
+    with open(p, newline="") as f:
+        raw = f.read()
+    eol = "\r\n" if "\r\n" in raw else "\n"
+    lines = [line.rstrip("\r") for line in raw.split("\n")]
     if lines[0].strip() != "---":
         sys.exit("ctx-session: missing frontmatter: " + p)
     end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
@@ -64,16 +66,16 @@ def load(p):
                     rows.append(i)
                 elif lines[i] and not lines[i][0].isspace():
                     break
-    return lines, end, key, items, rows, inline
+    return lines, end, key, items, rows, inline, eol
 
 
-def save(p, lines):
-    _ctx_handoff.write(p, "\n".join(lines))
+def save(p, lines, eol):
+    _ctx_handoff.write(p, eol.join(lines))
 
 
 # Hold the lock from the first read to the last write, including sibling topics.
 _ctx_handoff.lock(data)
-lines, end, key, items, rows, inline = load(path)
+lines, end, key, items, rows, inline, eol = load(path)
 moving = bool(topic and sid)
 if not sid:
     nums = [int(m.group(1)) for m in (re.match(re.escape(today) + r"-(\d+)$", x) for x in items) if m]
@@ -89,7 +91,7 @@ if added:
         # Match existing indentation so YAML does not treat the new line as a continuation.
         indent = re.match(r"\s*", lines[last]).group(0) if items else "  "
         lines.insert(last + 1, indent + "- " + sid)
-    save(path, lines)
+    save(path, lines, eol)
 
 # Add before removing so an interruption leaves a duplicate that ctx-start resolves interactively.
 # Date-generated IDs are not unique across sessions, so never remove them from sibling topics.
@@ -98,7 +100,7 @@ for name in others.split("\n") if moving else []:
     if not name or name == topic:
         continue
     p = os.path.join(ws_dir, name, "HANDOFF.md")
-    o_lines, _, o_key, o_items, o_rows, o_inline = load(p)
+    o_lines, _, o_key, o_items, o_rows, o_inline, o_eol = load(p)
     if sid not in o_items:
         continue
     rest = [x for x in o_items if x != sid]
@@ -109,7 +111,7 @@ for name in others.split("\n") if moving else []:
             del o_lines[i]
         if not rest:
             o_lines[o_key] = "sessions: []"
-    save(p, o_lines)
+    save(p, o_lines, o_eol)
     moved.append(name)
 
 msg = "ctx-session: %s %s" % (sid, "added" if added else "already present")

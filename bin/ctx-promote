@@ -6,21 +6,62 @@ set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
 ctx_take_topic "$@"
+set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"}
+[ $# -eq 0 ] || die "unknown option or argument: $1"
 ctx_resolve_ctx "$CTX_TOPIC_ARG"
 HANDOFF="$CTX_DIR/HANDOFF.md"
 [ -f "$HANDOFF" ] || die "HANDOFF not found. Run ctx-init first."
 
-if [ "$(ctx_fm_get "$HANDOFF" tier)" = "full" ]; then
-  printf 'ctx-promote: already full.\n'
-  exit 0
+ORIG_TIER="$(ctx_fm_get "$HANDOFF" tier)"
+if [ "$ORIG_TIER" = "full" ]; then
+  HEAD_TIER=""
+  if HEAD_HANDOFF="$(git -C "$CTX_DATA" show "HEAD:workspaces/$CTX_WS/$CTX_BRANCH_DIR/HANDOFF.md" 2>/dev/null)"; then
+    HEAD_TIER="$(_ctx_fm_read tier <<<"$HEAD_HANDOFF")"
+  fi
+  # Finish committing if an earlier promotion was killed before ctx-save landed.
+  if [ "$HEAD_TIER" = "full" ]; then
+    printf 'ctx-promote: already full.\n'
+    exit 0
+  fi
 fi
 
 ctx_require_git_identity
+ORIG_UPDATED="$(ctx_fm_get "$HANDOFF" updated)"
+CREATED=()
+for src in "$CTX_CODE/_template_branch_full"/*; do
+  [ -e "$src" ] || continue
+  name="$(basename "$src")"
+  [ -e "$CTX_DIR/$name" ] || CREATED+=("$CTX_DIR/$name")
+done
+
+PENDING="" TIER_SET="" SAVE_TRIED=""
+undo() {
+  set +e
+  local d
+  if [ -n "$TIER_SET" ]; then
+    ctx_fm_set "$HANDOFF" tier "$ORIG_TIER" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$SAVE_TRIED" ] && [ -n "$ORIG_UPDATED" ]; then
+    ctx_fm_set "$HANDOFF" updated "$ORIG_UPDATED" >/dev/null 2>&1 || true
+  fi
+  for d in ${CREATED[@]+"${CREATED[@]}"}; do
+    rm -rf "$d"
+  done
+  printf 'ctx-promote: promotion failed, so changes were undone.\n' >&2
+}
+trap 'rc=$?; set +e; [ -z "$PENDING" ] || undo; exit $rc' EXIT
+
+PENDING=1
 cp -rn "$CTX_CODE/_template_branch_full/." "$CTX_DIR/"
-ctx_fm_set "$HANDOFF" tier full
+if [ "$ORIG_TIER" != "full" ]; then
+  ctx_fm_set "$HANDOFF" tier full
+  TIER_SET=1
+fi
 
 # Pass --topic explicitly so ctx-save does not fail when no session ID is bound.
-"$(dirname "$(readlink -f "$0")")/ctx-save" ${CTX_TOPIC:+--topic "$CTX_TOPIC"} "promote to full tier" >/dev/null
+SAVE_TRIED=1
+"$(dirname "$(readlink -f "$0")")/ctx-save" ${CTX_TOPIC:+--topic "$CTX_TOPIC"} "promote to full tier"
+PENDING=""
 
 printf 'ctx-promote: lite -> full\n'
 ls -d "$CTX_DIR"/0[1-5]_*

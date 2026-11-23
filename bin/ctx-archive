@@ -291,13 +291,22 @@ if [ -n "$BRANCH" ] && [ "$WT_BRANCH" != "$BRANCH" ]; then
   printf 'ctx-archive: ask the user to inspect and decide whether to delete the branch.\n'
 elif [ -n "$DEL" ]; then
   # Use -D because squash merges have different commit hashes. The backup ref above keeps an unmerged tip.
-  ctx_git_repo "$REPO" branch -D "$BRANCH" 2>/dev/null \
-    && printf 'ctx-archive: deleted branch %s\n' "$BRANCH"
-  ctx_git_repo "$REPO" for-each-ref --format='%(refname:short)' "refs/remotes/*/$BRANCH" \
-    | while IFS= read -r ref; do
-        ctx_git_repo "$REPO" branch -dr "$ref" >/dev/null 2>&1 \
-          && printf 'ctx-archive: deleted tracking ref %s\n' "$ref"
-      done
+  if OUT="$(ctx_git_repo "$REPO" branch -D "$BRANCH" 2>&1)"; then
+    [ -z "$OUT" ] || printf '%s\n' "$OUT"
+    printf 'ctx-archive: deleted branch %s\n' "$BRANCH"
+    ctx_git_repo "$REPO" for-each-ref --format='%(refname:short)' "refs/remotes/*/$BRANCH" \
+      | while IFS= read -r ref; do
+          if RERR="$(ctx_git_repo "$REPO" branch -dr "$ref" 2>&1)"; then
+            printf 'ctx-archive: deleted tracking ref %s\n' "$ref"
+          else
+            printf 'ctx-archive: could not delete tracking ref %s:\n' "$ref" >&2
+            [ -z "$RERR" ] || sed 's/^/  /' <<<"$RERR" >&2
+          fi
+        done
+  else
+    printf 'ctx-archive: could not delete branch %s (branch still exists; tracking refs left untouched):\n' "$BRANCH" >&2
+    [ -z "$OUT" ] || sed 's/^/  /' <<<"$OUT" >&2
+  fi
 elif [ -n "$BRANCH" ]; then
   printf 'ctx-archive: HANDOFF branch %s is a main branch (main_branch, repo HEAD or origin/HEAD), so it was not deleted.\n' "$BRANCH"
 fi

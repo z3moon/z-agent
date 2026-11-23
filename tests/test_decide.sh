@@ -338,8 +338,70 @@ git -C "$S/repo" worktree add -q -b wt-b "$S/wt/wt-b" main
 (cd "$S/wt/wt-b" && "$BIN/ctx-init" >/dev/null 2>&1)
 out=$(cd "$S/wt/wt-b" && "$BIN/ctx-promote" 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ -f "$Z_AGENT_CONTEXT/workspaces/repo/wt-b/05_decision/.gitkeep" ] \
+   && grep -q 'ctx-save:.*promote to full tier' <<<"$out" \
    && grep -q '/04_plan$' <<<"$out" && grep -q '/05_decision$' <<<"$out"; then
   ok "ctx-promote creates and lists 05_decision"; else bad "ctx-promote rc=$rc $out"; fi
+
+# Failed ctx-save rolls back the promotion so a retry succeeds cleanly.
+git -C "$S/repo" worktree add -q -b wt-c "$S/wt/wt-c" main
+(cd "$S/wt/wt-c" && "$BIN/ctx-init" >/dev/null 2>&1)
+HC="$Z_AGENT_CONTEXT/workspaces/repo/wt-c/HANDOFF.md"
+python3 - "$HC" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(re.sub(r"^updated: .*$", "updated: 2000-01-01", s, count=1, flags=re.M))
+PY
+git -C "$Z_AGENT_CONTEXT" commit -q -am "wt-c old updated"
+head -c 6000000 /dev/zero > "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/history/big.bin"
+out=$(cd "$S/wt/wt-c" && "$BIN/ctx-promote" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -qx 'tier: lite' "$HC" && grep -qx 'updated: 2000-01-01' "$HC" \
+   && [ ! -d "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/01_research" ] \
+   && [ ! -d "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/05_decision" ]; then
+  ok "ctx-promote undoes tier, updated, and new dirs when ctx-save fails"
+else bad "ctx-promote rollback rc=$rc tier=[$(grep '^tier:' "$HC")] upd=[$(grep '^updated:' "$HC")] $out"; fi
+rm -f "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/history/big.bin"
+out=$(cd "$S/wt/wt-c" && "$BIN/ctx-promote" 2>&1); rc=$?
+if [ $rc -eq 0 ] && git -C "$Z_AGENT_CONTEXT" show HEAD:workspaces/repo/wt-c/HANDOFF.md | grep -qx 'tier: full' \
+   && [ -f "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/05_decision/.gitkeep" ] \
+   && [ -z "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/wt-c)" ]; then
+  ok "ctx-promote succeeds on retry after fixing save failure"
+else bad "ctx-promote retry rc=$rc $out"; fi
+
+# Recover an uncommitted full tier left by an interrupted run, keeping ctx-save warnings visible.
+git -C "$S/repo" worktree add -q -b wt-d "$S/wt/wt-d" main
+(cd "$S/wt/wt-d" && "$BIN/ctx-init" >/dev/null 2>&1)
+HD="$Z_AGENT_CONTEXT/workspaces/repo/wt-d/HANDOFF.md"
+python3 - "$HD" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+s = s.replace("tier: lite", "tier: full", 1)
+s = s.replace("## Confirmed Decisions\n", "## Confirmed Decisions\n\n- Unlinked promote decision\n", 1)
+open(sys.argv[1], "w").write(s)
+PY
+out=$(cd "$S/wt/wt-d" && "$BIN/ctx-promote" 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! grep -q 'already full' <<<"$out" \
+   && git -C "$Z_AGENT_CONTEXT" show HEAD:workspaces/repo/wt-d/HANDOFF.md | grep -qx 'tier: full' \
+   && [ -f "$Z_AGENT_CONTEXT/workspaces/repo/wt-d/05_decision/.gitkeep" ] \
+   && has 'Confirmed Decisions item has no link' "$out" \
+   && [ -z "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/wt-d)" ]; then
+  ok "ctx-promote finishes an uncommitted tier: full promotion and prints ctx-save warnings"
+else bad "ctx-promote partial rc=$rc $out"; fi
+
+# Once committed as full, ctx-promote reports already full without committing unrelated dirty edits.
+echo wip >> "$Z_AGENT_CONTEXT/workspaces/repo/wt-d/TODO.md"
+before=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
+out=$(cd "$S/wt/wt-d" && "$BIN/ctx-promote" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF 'ctx-promote: already full.' <<<"$out" \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$before" ] \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/wt-d)" = " M workspaces/repo/wt-d/TODO.md" ]; then
+  ok "ctx-promote reports already full without committing unrelated edits"
+else bad "ctx-promote already full rc=$rc $out"; fi
+git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/repo/wt-d/TODO.md
+
+out=$(cd "$S/wt/wt-d" && "$BIN/ctx-promote" --bogus 2>&1); rc=$?
+if [ $rc -ne 0 ]; then
+  ok "ctx-promote rejects unknown options"
+else bad "ctx-promote unknown opt rc=$rc $out"; fi
 
 # Dir mode supports --topic
 N=$S/notes
