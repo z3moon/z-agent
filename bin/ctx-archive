@@ -8,6 +8,7 @@
 #   Appends -2, -3 on _archive/ name collisions while keeping HANDOFF frontmatter untouched.
 #   Detaching the worktree checkout is the default so stale worktrees do not accumulate.
 #   Pass --keep-worktree only when the checkout must stay attached.
+#   Commits that would lose their last ref are kept under refs/z-agent/archived/<ws>/<name>.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -173,6 +174,32 @@ fi
 
 WT_BRANCH="$(git -C "$WT" symbolic-ref --short -q HEAD || true)"
 
+# Detaching drops a detached HEAD and the -D below drops BRANCH's tip, neither leaving a reflog.
+# Back up such a commit unless main or a remote-tracking ref contains it.
+TIP=""
+if [ -z "$WT_BRANCH" ] || [ "$WT_BRANCH" = "$BRANCH" ]; then
+  TIP="$(git -C "$WT" rev-parse -q --verify HEAD || true)"
+fi
+if [ -n "$TIP" ]; then
+  MAIN="$(ctx_workspace_get "$WS" main_branch)"
+  MAIN_TIP=""
+  [ -z "$MAIN" ] || MAIN_TIP="$(ctx_git_repo "$REPO" rev-parse -q --verify "refs/heads/$MAIN" || true)"
+  # Skip BRANCH's tracking refs because they go with it below. --exclude patterns omit refs/remotes/.
+  ORPHAN="$(ctx_git_repo "$REPO" rev-list -n 1 "$TIP" --not $MAIN_TIP ${WT_BRANCH:+"--exclude=*/$WT_BRANCH"} --remotes)" \
+    || ORPHAN="$TIP"
+  if [ -n "$ORPHAN" ]; then
+    BACKUP="refs/z-agent/archived/$WS/$DST_NAME"
+    # Fall back to the SHA, always a valid name, instead of failing or overwriting an older backup.
+    if ! git check-ref-format "$BACKUP" || ctx_git_repo "$REPO" show-ref --verify --quiet "$BACKUP"; then
+      BACKUP="refs/z-agent/archived/$TIP"
+    fi
+    ctx_git_repo "$REPO" update-ref "$BACKUP" "$TIP" \
+      || die "could not write backup ref $BACKUP for $TIP. Checkout left attached: $WT"
+    printf 'ctx-archive: backed up unmerged commit %s as %s\n' "$TIP" "$BACKUP"
+    printf 'ctx-archive: restore with: git -C %s branch %s %s\n' "$REPO" "${WT_BRANCH:-<name>}" "$BACKUP"
+  fi
+fi
+
 # Removing the worktree .git file lets prune clear .git/worktrees/<id> while keeping working files intact.
 rm -f "$WT/.git"
 ctx_git_repo "$REPO" worktree prune
@@ -187,7 +214,7 @@ if [ -n "$BRANCH" ] && [ "$WT_BRANCH" != "$BRANCH" ]; then
   fi
   printf 'ctx-archive: ask the user to inspect and decide whether to delete the branch.\n'
 elif [ -n "$BRANCH" ]; then
-  # Use -D because squash merges have different commit hashes and git reflog retains deleted tips for 90 days.
+  # Use -D because squash merges have different commit hashes. The backup ref above keeps an unmerged tip.
   ctx_git_repo "$REPO" branch -D "$BRANCH" 2>/dev/null \
     && printf 'ctx-archive: deleted branch %s\n' "$BRANCH"
   ctx_git_repo "$REPO" for-each-ref --format='%(refname:short)' "refs/remotes/*/$BRANCH" \

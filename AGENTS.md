@@ -309,11 +309,13 @@ Making it opt-in causes callers to forget and lets stale worktrees pile up silen
 After moving and committing the context, `ctx-archive` runs:
 
 1. Aborts if tracked files have uncommitted changes (once detached, git can no longer commit them). Untracked files (`out/`, etc.) do not block detach because the directory remains on disk.
-2. Removes the checkout's `.git` file (a linked worktree's `.git` is a file pointing to the main repo).
-3. Runs `git worktree prune`, clearing `.git/worktrees/<id>` so the checkout disappears from `git worktree list` while files remain intact.
-4. Deletes the local branch with `-D` (safe after prune, and handles squash merges where `-d` fails; mistakes stay in reflog for 90 days).
+2. Writes a backup ref for a commit that the next steps would leave without any ref: a detached HEAD, or the branch tip that step 5 deletes.
+   If neither `main_branch` nor a remote-tracking ref contains the commit (tracking refs named after the deleted branch do not count, since step 6 removes them), it sets `refs/z-agent/archived/<workspace>/<archive-name>` to the commit and prints the SHA and a `git branch` restore command.
+3. Removes the checkout's `.git` file (a linked worktree's `.git` is a file pointing to the main repo).
+4. Runs `git worktree prune`, clearing `.git/worktrees/<id>` (including the checkout's HEAD reflog) so the checkout disappears from `git worktree list` while files remain intact.
+5. Deletes the local branch with `-D` (safe after prune, and handles squash merges where `-d` fails). This also deletes the branch's reflog, so the backup ref from step 2 is what keeps unmerged commits.
    If the checkout is not on `HANDOFF.md`'s `branch` (different branch or detached HEAD), no branch is deleted and both names are reported for the user to decide.
-5. Cleans up stale tracking refs whose remote branch is already gone (offline, no network calls).
+6. Cleans up stale tracking refs whose remote branch is already gone (offline, no network calls).
 
 The script skips detaching automatically when:
 
@@ -324,6 +326,10 @@ The script skips detaching automatically when:
 - The context is a dir-mode topic (no checkout to detach; only the topic directory moves)
 
 Remote branches are never touched; deleting a remote branch is a separate action requiring approval.
+
+Backup refs stay in the local repository because normal `git push` and `git fetch` do not transfer `refs/z-agent/`.
+List them with `git for-each-ref refs/z-agent/archived/` and delete one with `git update-ref -d <ref>` once its commits are no longer needed.
+If the name is already taken or is not a valid ref name, the backup goes to `refs/z-agent/archived/<sha>` instead, so an existing backup is never overwritten.
 
 The leftover directory is no longer a git checkout; remove it later with `rm -rf` (`git worktree remove` no longer recognizes it).
 
@@ -389,7 +395,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-decide` | Counts decisions in this context's history (new vs. legacy format, complete fields, decider breakdown, superseded, active outside HANDOFF) and prints the next ID. Validates today's history and `HANDOFF.md`; exits 1 on issues. Read-only |
 | `ctx-promote` | Promotes a context from `lite` to `full` |
 | `ctx-impact` | Aggregates `## ★ Impact:` entries across all workspaces (including `_archive/`) by goal ID, `rp:`, and branch. Supports `--since` and `--gaps` (resolves `promo_file` from `STRATEGY.md`, then `promo/checklist.md`, then `promo/*checklist*.md`). Read-only |
-| `ctx-archive` | Marks a context `merged` or `abandoned` and moves it to `_archive/` (suffixing `-2`, `-3` on collision). Detaches the linked checkout and cleans up branch/tracking refs by default (`--keep-worktree` to keep attached). Requires a `## ★ Impact:` entry for `--merged` (`--no-impact` to bypass) |
+| `ctx-archive` | Marks a context `merged` or `abandoned` and moves it to `_archive/` (suffixing `-2`, `-3` on collision). Detaches the linked checkout and cleans up branch/tracking refs by default (`--keep-worktree` to keep attached), first keeping a backup ref under `refs/z-agent/archived/` for any commit that would become unreachable. Requires a `## ★ Impact:` entry for `--merged` (`--no-impact` to bypass) |
 | `ctx-save` | Stages and commits only the current branch or topic scope (flock + pathspec isolation). Updates `updated:` when `HANDOFF.md` changed. Runs `ctx-decide` after committing and prints warnings without blocking. Supports `--archived <ws>/<name>` and `--lesson <file>` |
 
 In dir mode, `ctx-status`, `ctx-decide`, `ctx-save`, `ctx-workspace`, `ctx-lessons`, `ctx-promote`, and `ctx-archive` accept `--topic <topic>`.

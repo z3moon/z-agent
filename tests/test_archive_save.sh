@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test ctx-archive impact gate, detached HEAD branch protection, and ctx-save --archived.
+# Test ctx-archive impact gate, detached HEAD branch protection, backup refs, and ctx-save --archived.
 #
 # Usage  tests/test_archive_save.sh
 set -u
@@ -27,7 +27,7 @@ mkctx() {
   git -C "$S/repo" worktree add -q -b "$1" "$S/wt/$1" main
   ln -s "$d" "$S/wt/$1/.agent-context"
 }
-for b in b1 b2 b3 b4; do mkctx $b; done
+for b in b1 b2 b3 b4 b5 b6 b7 b8 b9 b10; do mkctx $b; done
 git -C "$DATA" add -A && git -C "$DATA" commit -q -m seed
 
 # --merged without impact entry stops without mutating anything.
@@ -64,6 +64,54 @@ if [ $rc -eq 0 ] && [ ! -e "$S/wt/b4/.git" ] && git -C "$S/repo" rev-parse -q --
    && grep -qxF 'ctx-archive: checkout is at detached HEAD, so HANDOFF branch b4 was not deleted.' <<<"$out" \
    && ! grep -q '^ctx-archive: deleted branch' <<<"$out"; then
   ok "archive detached HEAD detaches without deleting branch"; else bad "archive detached HEAD rc=$rc $out"; fi
+
+# Commit a file in a context's worktree and print the new HEAD.
+work() {
+  echo "$1" > "$S/wt/$1/$1.txt"
+  git -C "$S/wt/$1" add "$1.txt" && git -C "$S/wt/$1" commit -q -m "$1" && git -C "$S/wt/$1" rev-parse HEAD
+}
+ref() { git -C "$S/repo" rev-parse -q --verify "$1"; }
+AR=refs/z-agent/archived/demo
+
+# Tips that main contains (b7 and the archives above) leave no backup ref.
+work b7 > /dev/null && git -C "$S/repo" merge -q --ff-only b7
+out=$("$BIN/ctx-archive" -w demo b7 --merged --no-impact 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/b7 > /dev/null && [ -z "$(git -C "$S/repo" for-each-ref refs/z-agent)" ] \
+   && ! grep -q 'refs/z-agent' <<<"$out"; then
+  ok "archive deletes a merged branch without a backup ref"; else bad "archive merged backup rc=$rc $out"; fi
+
+# An unmerged tip stays reachable after branch -D.
+tip=$(work b5)
+out=$("$BIN/ctx-archive" -w demo b5 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/b5 > /dev/null && [ "$(ref $AR/b5)" = "$tip" ] \
+   && grep -qxF "ctx-archive: backed up unmerged commit $tip as $AR/b5" <<<"$out" \
+   && grep -qxF "ctx-archive: restore with: git -C $S/repo branch b5 $AR/b5" <<<"$out"; then
+  ok "archive backs up an unmerged branch tip"; else bad "archive unmerged tip=$tip rc=$rc $out"; fi
+
+# A detached HEAD commit stays reachable after the detach.
+git -C "$S/wt/b6" checkout -q --detach && tip=$(work b6)
+out=$("$BIN/ctx-archive" -w demo b6 --merged --no-impact 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ ! -e "$S/wt/b6/.git" ] && ref refs/heads/b6 > /dev/null && [ "$(ref $AR/b6)" = "$tip" ] \
+   && grep -qxF "ctx-archive: restore with: git -C $S/repo branch <name> $AR/b6" <<<"$out"; then
+  ok "archive backs up a detached HEAD commit"; else bad "archive detached commit tip=$tip rc=$rc $out"; fi
+
+# The branch's own tracking ref is deleted with it, so it does not count as a copy.
+tip=$(work b8) && git -C "$S/repo" update-ref refs/remotes/origin/b8 "$tip"
+out=$("$BIN/ctx-archive" -w demo b8 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/remotes/origin/b8 > /dev/null && [ "$(ref $AR/b8)" = "$tip" ]; then
+  ok "archive backs up a tip held only by its own tracking ref"; else bad "archive own tracking ref rc=$rc $out"; fi
+
+# Another remote-tracking ref holds the tip, so no backup is needed.
+tip=$(work b9) && git -C "$S/repo" update-ref refs/remotes/origin/review-b9 "$tip"
+out=$("$BIN/ctx-archive" -w demo b9 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/b9 > /dev/null && ! ref $AR/b9 > /dev/null; then
+  ok "archive skips the backup when another remote-tracking ref holds the tip"; else bad "archive remote copy rc=$rc $out"; fi
+
+# An existing backup ref is never overwritten. The new backup falls back to the commit SHA.
+old=$(ref refs/heads/main) && git -C "$S/repo" update-ref $AR/b10 "$old" && tip=$(work b10)
+out=$("$BIN/ctx-archive" -w demo b10 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(ref $AR/b10)" = "$old" ] && [ "$(ref refs/z-agent/archived/$tip)" = "$tip" ]; then
+  ok "archive keeps an existing backup ref and falls back to the SHA"; else bad "archive backup collision rc=$rc $out"; fi
 
 # --archived commits only the targeted archive and leaves other dirty archives alone.
 echo extra >> "$DATA/workspaces/demo/_archive/b1/history/2026-01-01-x.md"
