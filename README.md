@@ -80,7 +80,7 @@ Works standalone in **any session** (even where context is not active) and integ
 | `bin/ctx-setup` | Check environment, link `.context` / `.strategy` repos, `--install`, `--test` |
 | `bin/ctx-install` | Install rules, skills, and SessionStart hooks for detected tools; `--check`, `--uninstall` |
 | `bin/ctx-start` | Single-command session start (`ctx-init`, `ctx-session`, `ctx-workspace`, `ctx-status`) |
-| `bin/ctx-status` | Show context status, HANDOFF health checks, promotion triggers, and cleanup candidates |
+| `bin/ctx-status` | Show context status, HANDOFF health checks, promotion triggers, and cleanup or stale candidates |
 | `bin/str-status` | Print compact standalone strategy summary (focus, deadlines, non-goals, rubric gaps) |
 | `bin/ctx-decide` | Count and validate decision records (`## ✓ Decision: D<n>`) and show the next decision ID |
 | `bin/ctx-impact` | Aggregate `## ★ Impact:` entries by goal, rubric (`rp:`), or branch, and list `--gaps` |

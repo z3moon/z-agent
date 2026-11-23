@@ -27,7 +27,7 @@ In that case, do not run `ctx-start` again; use that output for the rest of step
    If the first line is `ctx-start: choose a topic`, `ctx-start: choose how to handle existing context`, `ctx-start: confirm switching topic`, or `ctx-start: confirm starting fresh`, follow the Choice Prompts section below first.
 2. Read every file listed under `Files to read` in order to the end. Read `HANDOFF.md` **first, always**.
 3. Apply the workspace `AGENTS.md` and lessons throughout the session, whether printed inline or moved to a file.
-   If `ctx-status` reports promotion or cleanup candidates, report them to the user and ask for approval.
+   If `ctx-status` reports promotion, cleanup, or stale candidates, report them to the user and ask for approval.
 
 ## Choice Prompts from ctx-start
 

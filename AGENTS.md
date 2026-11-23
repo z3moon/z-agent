@@ -94,7 +94,7 @@ A subagent uses the context path and topic its caller passes, adding `--topic` t
 2. Read every path under `Files to read` in order to the end. Read `.agent-context/HANDOFF.md` **first, always**.
    For strategy files (`STRATEGY.md`, `principles.md`), see [Strategy Layer](#strategy-layer).
 3. Apply workspace `AGENTS.md` and lessons for the rest of the session.
-   Report any promotion or cleanup candidates from `ctx-status` to the user and ask for approval.
+   Report any promotion, cleanup, or stale candidates from `ctx-status` to the user and ask for approval.
 
 ---
 
@@ -114,7 +114,7 @@ Directories without opt-in continue to return `ctx-start: skip`.
 - A session binds to a topic via its session ID in that topic's `HANDOFF.md` `sessions:` list. A session belongs to at most one topic; switching a bound session to another topic requires user confirmation (`ctx-start: confirm switching topic`), committing any uncommitted edits in the old topic first, and re-running with `--rebind`.
   If only one topic exists, `ctx-start` binds automatically; with multiple topics, it lists them (first sentence of Current Status and updated date) and lets the LLM ask the user.
 - Pass `--topic <topic>` to every `ctx-*` command. Resolution and cross-check rules are under [Scripts](#scripts).
-- Branch-dependent features are reduced: changed file counts and cleanup candidates are skipped, tree conditions on lessons report unknown in non-git directories, and archiving a topic moves its directory only.
+- Branch-dependent features are reduced: changed file counts and cleanup or stale candidates are skipped, tree conditions on lessons report unknown in non-git directories, and archiving a topic moves its directory only.
 
 ---
 
@@ -295,6 +295,7 @@ If changed file counts cannot be compared against the main branch (e.g., missing
   If `history/` has no `## ★ Impact:` entry, `ctx-archive` stops before moving anything (because detaching the worktree prevents a subsequent `ctx-save`). If there is genuinely no impact to record, confirm with the user and pass `--no-impact` (recorded in the commit message).
   Squash and rebase merges are not detected by `git branch --merged`; verify by diff and ask the user if unsure.
 - **abandoned**: User decides explicitly; run `ctx-archive --abandoned`.
+- **stale**: `ctx-status` also flags active worktree contexts whose local branch and worktree are both gone, skipping dir-mode topics and contexts recorded only on other hosts (contexts recorded on both this host and another note the other host). Confirm with the user whether each is merged or abandoned before running `ctx-archive`.
 - LLMs archive via the `/z-ctx-archive` skill (`$z-ctx-archive` in Codex) only when requested by the user (including natural-language requests), targeting the active session's context (worktree context or bound topic).
 - **Never delete context.** Archiving only moves it into `_archive/`.
   To edit an archived context later, commit that directory alone with `ctx-save --archived <workspace>/<archived-name>`, using the `_archive/<name>` printed by `ctx-archive` (suffixed `-2` on collision).
@@ -415,7 +416,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-workspace` | Prints workspace `AGENTS.md` and evaluated lessons for the current worktree. Invoked by `ctx-start`. Read-only |
 | `ctx-lessons` | Evaluates and prints workspace lessons for the current worktree (`--ref REV` to evaluate against another commit). Read-only |
 | `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. New directories are built in a temp dir and moved in under `.git/ctx-init.lock`, so parallel first starts are safe. A new worktree context holds `00_playground/.bootstrap-incomplete` until its bootstrap commit lands, and a later run from that checkout finishes an interrupted bootstrap. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>]` / `--off` for dir mode |
-| `ctx-status` | Reports focus goals, tier, promotion triggers, HANDOFF health (line count, one-line rule, freshness), decision counts, recent history H1s, active branches, cleanup candidates, and lesson expiration candidates. In dir mode, skips changed file counts and cleanup candidates |
+| `ctx-status` | Reports focus goals, tier, promotion triggers, HANDOFF health (line count, one-line rule, freshness), decision counts, recent history H1s, active branches, cleanup and stale candidates, and lesson expiration candidates. In dir mode, skips changed file counts and cleanup or stale candidates |
 | `str-status` | Prints compact standalone strategy summary (focus, deadlines with upcoming/overdue warnings, non-goals, missing layer files, principles paths, and rubric gap count). Warns about a passed or malformed `review_by`, active layers without a section, and more than 60 lines. Works in any directory, with or without context. Read-only |
 | `ctx-decide` | Counts decisions in this context's history (new vs. legacy format, complete fields, decider breakdown, superseded, active outside HANDOFF) and prints the next ID. Validates today's history and `HANDOFF.md`; exits 1 on issues. Read-only |
 | `ctx-promote` | Promotes a context from `lite` to `full` |

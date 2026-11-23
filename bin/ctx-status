@@ -48,9 +48,11 @@ def parse_handoff(path):
         lines = f.read().splitlines()
     fm = {}
     sessions = 0
+    worktrees = []
     start = 0
     if lines and lines[0].strip() == "---":
         inside_sessions = False
+        inside_worktrees = False
         for i, line in enumerate(lines[1:], start=1):
             if line.strip() == "---":
                 start = i + 1
@@ -59,17 +61,50 @@ def parse_handoff(path):
                 v = line.split(":", 1)[1].strip()
                 sessions += len([x for x in v.strip("[]").split(",") if x.strip()])
                 inside_sessions = not v
+                inside_worktrees = False
+                continue
+            if line.startswith("worktrees:"):
+                v = line.split(":", 1)[1].strip()
+                if v and not v.startswith("#"):
+                    for item in v.strip("[]").split(","):
+                        item = item.strip()
+                        if ": " in item:
+                            h, _, p = item.partition(": ")
+                            worktrees.append((h.strip(), p.strip()))
+                inside_worktrees = not v or v.startswith("#")
+                inside_sessions = False
                 continue
             if inside_sessions:
                 if re.match(r"\s*- ", line):
                     sessions += 1
+                    continue
                 elif line and not line[0].isspace():
                     inside_sessions = False
+            if inside_worktrees:
+                if re.match(r"\s*- ", line):
+                    item = re.sub(r"^\s*-\s+", "", line).strip()
+                    if ": " in item:
+                        h, _, p = item.partition(": ")
+                        worktrees.append((h.strip(), p.strip()))
+                    elif item:
+                        worktrees.append(("", item))
+                    continue
+                elif line and not line[0].isspace():
+                    inside_worktrees = False
             if ":" in line:
                 k, _, v = line.partition(":")
                 if k not in fm:
                     fm[k] = v.strip()
-    return fm, sessions, lines[start:]
+    return fm, sessions, worktrees, lines[start:]
+
+
+def expand_wt_path(p):
+    home = os.environ.get("HOME", "")
+    if p == "~" and home:
+        return home
+    if p.startswith("~/") and home:
+        return os.path.join(home, p[2:])
+    return p
 
 
 def run_git(args):
@@ -94,7 +129,7 @@ main_branch = read_main_branch()
 handoff_path = os.path.join(ctx_dir, "HANDOFF.md")
 histdir = os.path.join(ctx_dir, "history")
 
-fm, sessions, body = parse_handoff(handoff_path)
+fm, sessions, _, body = parse_handoff(handoff_path)
 tier = fm.get("tier", "")
 status = fm.get("status", "")
 branch = fm.get("branch", "")
@@ -264,8 +299,8 @@ if os.path.isdir(ws_dir):
         h = os.path.join(ws_dir, name, "HANDOFF.md")
         if not os.path.isfile(h):
             continue
-        bfm, _, _ = parse_handoff(h)
-        branches.append((name, bfm))
+        bfm, _, bwts, _ = parse_handoff(h)
+        branches.append((name, bfm, bwts))
         bmark = "*" if name == branch_dir else " "
         print("  %s %-52s %-9s %-4s %s  %s" % (
             bmark, name, bfm.get("status", ""), bfm.get("tier", ""),
@@ -275,25 +310,88 @@ print("  (* = current session)")
 print()
 print("--- Cleanup candidates (fully merged into %s) ---" % main_branch)
 found = False
-others = [(name, bfm.get("branch", "")) for name, bfm in branches
-          if name != branch_dir and bfm.get("status", "") == "active"
-          and bfm.get("branch", "") and bfm.get("branch", "") != main_branch]
-# Run merged and first-parent git queries lazily so workspaces without active candidates skip them.
-if mode != "dir" and repo and os.path.isdir(repo) and others:
-    rc, merged_out = git_repo("branch", "--merged", main_branch, "--format=%(refname:short)")
-    merged = set(merged_out.splitlines()) if rc == 0 else set()
-    merged_others = [(name, b) for name, b in others if b in merged]
-    if merged_others:
-        rc, fp_out = git_repo("rev-list", "--first-parent", main_branch)
-        first_parent = set(fp_out.splitlines()) if rc == 0 else set()
-        for name, b in merged_others:
-            # Filter out branches with zero commits whose tip lies directly on main's first-parent chain.
-            rc, tip_out = git_repo("rev-parse", b)
-            tip = tip_out.strip() if rc == 0 else ""
-            if tip and tip in first_parent:
+stale = []
+other_active = [
+    (name, bfm.get("branch", ""), bwts)
+    for name, bfm, bwts in branches
+    if name != branch_dir and bfm.get("status", "") == "active" and not bfm.get("topic", "")
+]
+# Batch ref and worktree lookups lazily so single-worktree workspaces skip them.
+if mode != "dir" and repo and os.path.isdir(repo) and other_active:
+    rc_refs, refs_out = git_repo("for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads/")
+    branch_tips = {}
+    if rc_refs == 0:
+        for line in refs_out.splitlines():
+            if "\t" in line:
+                rname, tip = line.split("\t", 1)
+                branch_tips[rname] = tip
+    others = [
+        (name, b) for name, b, _ in other_active
+        if b and b != main_branch and (rc_refs != 0 or b in branch_tips)
+    ]
+    if others:
+        rc, merged_out = git_repo("branch", "--merged", main_branch, "--format=%(refname:short)")
+        merged = set(merged_out.splitlines()) if rc == 0 else set()
+        merged_others = [(name, b) for name, b in others if b in merged]
+        if merged_others:
+            rc, fp_out = git_repo("rev-list", "--first-parent", main_branch)
+            first_parent = set(fp_out.splitlines()) if rc == 0 else set()
+            for name, b in merged_others:
+                # Filter out branches with zero commits whose tip lies directly on main's first-parent chain.
+                tip = branch_tips.get(b, "")
+                if not tip:
+                    rc, tip_out = git_repo("rev-parse", b)
+                    tip = tip_out.strip() if rc == 0 else ""
+                if tip and tip in first_parent:
+                    continue
+                print("  %s (branch: %s)" % (name, b))
+                found = True
+    if rc_refs == 0:
+        host = os.uname().nodename
+        maybe_stale = []
+        for name, b, bwts in other_active:
+            if b and b in branch_tips:
                 continue
-            print("  %s (branch: %s)" % (name, b))
-            found = True
+            this_paths = [expand_wt_path(p) for h, p in bwts if not h or h == host]
+            other_hosts = sorted(set(h for h, _ in bwts if h and h != host))
+            # Contexts recorded only on other hosts have their worktrees and branches there.
+            if not this_paths and other_hosts:
+                continue
+            maybe_stale.append((name, b, this_paths, other_hosts))
+        if maybe_stale:
+            rc_wt, wt_out = git_repo("worktree", "list", "--porcelain")
+            if rc_wt == 0:
+                live_worktrees = {}
+                linked_contexts = set()
+                cur_wt = None
+                cur_bare = False
+                cur_prunable = False
+                for line in wt_out.splitlines() + [""]:
+                    if not line:
+                        if cur_wt and not cur_bare and not cur_prunable and os.path.isdir(cur_wt):
+                            real_wt = os.path.realpath(cur_wt)
+                            link = os.path.join(cur_wt, ".agent-context")
+                            target = os.path.realpath(link) if os.path.islink(link) and os.path.exists(link) else None
+                            live_worktrees[real_wt] = target
+                            if target:
+                                linked_contexts.add(target)
+                        cur_wt = None
+                        cur_bare = False
+                        cur_prunable = False
+                    elif line.startswith("worktree "):
+                        cur_wt = line[9:]
+                    elif line == "bare":
+                        cur_bare = True
+                    elif line == "prunable" or line.startswith("prunable "):
+                        cur_prunable = True
+                for name, b, this_paths, other_hosts in maybe_stale:
+                    ctx_real = os.path.realpath(os.path.join(ws_dir, name))
+                    if ctx_real in linked_contexts:
+                        continue
+                    # Only an unlinked live worktree at this path can still belong to this context.
+                    if any(os.path.isdir(p) and live_worktrees.get(os.path.realpath(p), False) is None for p in this_paths):
+                        continue
+                    stale.append((name, b, other_hosts))
 if mode == "dir":
     print("  (skipped in dir mode)")
 elif not found:
@@ -305,6 +403,17 @@ if mode != "dir":
     print("      fast-forward merges cannot be distinguished from branches with zero commits and are filtered out (false negative).")
     print("      These are candidates only; confirm with the user first.")
     print("      Archive with ctx-archive only after approval.")
+
+if stale:
+    print()
+    print("--- Stale candidates (branch and worktree missing) ---")
+    for name, b, other_hosts in stale:
+        detail = "branch: " + b if b else "no branch"
+        if other_hosts:
+            label = "other host" if len(other_hosts) == 1 else "other hosts"
+            detail += "; %s: %s" % (label, ", ".join(other_hosts))
+        print("  %s (%s)" % (name, detail))
+    print("  → Confirm with the user whether each is merged or abandoned, then archive with ctx-archive.")
 
 expired = []
 try:

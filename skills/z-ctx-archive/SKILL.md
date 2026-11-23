@@ -16,7 +16,7 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
 
 - In a worktree session, the target is that worktree's context. Its name is `branch_dir` from `ctx-status` output, which can differ from the worktree directory name (for example `-2`).
 - In a dir-mode session, the target is the session's bound topic. If unsure, run `ctx-status` without `--topic` to find it; if it still cannot be determined, ask the user.
-- Archive a different context only when the user selects it, such as picking "Archive the existing context and start fresh" from a `ctx-start` same-name prompt or confirming a cleanup candidate from `ctx-status`.
+- Archive a different context only when the user selects it, such as picking "Archive the existing context and start fresh" from a `ctx-start` same-name prompt or confirming a cleanup or stale candidate from `ctx-status`.
   Judge merged status against that context's branch rather than the current HEAD, and ask the user if unsure. For a same-name prompt, run the exact command printed by `ctx-start`.
 - Use any arguments given after the command (`merged`/`abandoned`, name). In Claude Code, they arrive on the `ARGUMENTS:` line at the end of this document.
 
