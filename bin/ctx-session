@@ -5,6 +5,8 @@
 #   Without <ID>, generates YYYY-MM-DD-N using today's date and the next sequence number.
 #   Converts inline lists (`sessions: [a, b]`) to block format.
 #   In dir mode, --topic is required and explicit IDs are removed from other topics.
+#   Edits run under .git/ctx-handoff.lock (bin/_ctx_handoff.py), so parallel starts keep every ID.
+#   CTX_HANDOFF_BARRIER  Test hook that makes concurrent runs race (see bin/_ctx_handoff.py).
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -27,9 +29,11 @@ fi
 HANDOFF="$CTX_DIR/HANDOFF.md"
 [ -f "$HANDOFF" ] || die "HANDOFF not found. Run ctx-init first."
 
-python3 - "$HANDOFF" "${1-}" "$(date +%F)" "$CTX_TOPIC_ARG" "$WS_DIR" "$OTHERS" <<'PY'
+python3 - "$HANDOFF" "${1-}" "$(date +%F)" "$CTX_TOPIC_ARG" "$WS_DIR" "$OTHERS" "$CTX_DATA" "$CTX_BIN" <<'PY'
 import os, re, sys
-path, sid, today, topic, ws_dir, others = sys.argv[1:7]
+path, sid, today, topic, ws_dir, others, data, bin_dir = sys.argv[1:9]
+sys.path.insert(0, bin_dir)
+import _ctx_handoff  # noqa: E402
 if sid and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", sid):
     sys.exit("ctx-session: ID must use ASCII letters, digits, ._- and start with a letter or digit: %r" % sid)
 
@@ -64,12 +68,11 @@ def load(p):
 
 
 def save(p, lines):
-    tmp = p + ".tmp"
-    with open(tmp, "w") as f:
-        f.write("\n".join(lines))
-    os.replace(tmp, p)
+    _ctx_handoff.write(p, "\n".join(lines))
 
 
+# Hold the lock from the first read to the last write, including sibling topics.
+_ctx_handoff.lock(data)
 lines, end, key, items, rows, inline = load(path)
 moving = bool(topic and sid)
 if not sid:

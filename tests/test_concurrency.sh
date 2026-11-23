@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test concurrent bootstraps. CTX_INIT_BARRIER holds every run before the ctx-init lock so they all race.
+# Test concurrent bootstraps and HANDOFF edits. CTX_INIT_BARRIER and CTX_HANDOFF_BARRIER make every run race.
 #
 # Usage  tests/test_concurrency.sh
 set -u
@@ -7,7 +7,7 @@ BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
-unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID CTX_INIT_BARRIER
+unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID CTX_INIT_BARRIER CTX_HANDOFF_BARRIER
 export HOME=$S/home
 export Z_AGENT_CONTEXT=$S/ctx
 export Z_AGENT_STRATEGY=$S/no-strategy
@@ -34,6 +34,14 @@ start() {
   (cd "$d" && "$BIN/ctx-init" "$@" >"$S/out.$id" 2>&1; echo $? >"$S/rc.$id") &
 }
 barrier() { mkdir "$S/bar.$2"; export CTX_INIT_BARRIER="$1:$S/bar.$2"; }
+hbarrier() { mkdir "$S/bar.$2"; export CTX_HANDOFF_BARRIER="$1:$S/bar.$2"; }
+# Like start, for any script (bg <id> <dir> <script> [args...]).
+bg() {
+  local id=$1 d=$2 s=$3
+  shift 3
+  (cd "$d" && "$BIN/$s" "$@" >"$S/out.$id" 2>&1; echo $? >"$S/rc.$id") &
+}
+tmps() { find "$W" -name '*.tmp'; }
 arrived() { ls "$S/bar.$1" | wc -l | tr -d ' '; }
 rcs() { local id r=""; for id in "$@"; do r="$r$(cat "$S/rc.$id")"; done; printf '%s' "$r"; }
 
@@ -160,6 +168,77 @@ if [ "$(rcs t1 t2a t2b)" = 000 ] && [ "$(arrived notes)" = 3 ] && grep -q '(new 
   ok "concurrent dir-mode topics on a new workspace create or join cleanly"
 else
   bad "dir mode rc=$(rcs t1 t2a t2b) $(cat "$S/out.t1") $T2OUT $(junk "$W/notes") $(data_status)"
+fi
+
+# Session IDs registered at once in one context. CTX_HANDOFF_BARRIER holds each run before it writes
+# until every run has reached the lock, so without the lock all of them would write from one copy.
+git init -q -b main "$HOME/ses" && git -C "$HOME/ses" commit -q --allow-empty -m init
+git -C "$HOME/ses" worktree add -q -b s "$HOME/wt-ses/s"
+(cd "$HOME/wt-ses/s" && "$BIN/ctx-init" && "$BIN/ctx-session" seed) >/dev/null 2>&1
+H=$W/ses/s/HANDOFF.md
+stray() { data_status | grep -vx ' M workspaces/ses/s/HANDOFF.md'; tmps; }
+cp "$H" "$S/h.ses"
+hbarrier 16 ses
+for i in $(seq 1 16); do bg "p$i" "$HOME/wt-ses/s" ctx-session "p$i"; done
+wait
+unset CTX_HANDOFF_BARRIER
+errs=""
+[ "$(arrived ses)" = 16 ] || errs="$errs arrived=$(arrived ses)"
+for i in $(seq 1 16); do
+  [ "$(cat "$S/rc.p$i")" = 0 ] && grep -qx "ctx-session: p$i added" "$S/out.p$i" || errs="$errs p$i: $(tail -1 "$S/out.p$i")"
+  grep -qx "  - p$i" "$H" || errs="$errs lost-p$i"
+done
+[ "$(grep -vx '  - p[0-9]*' "$H")" = "$(cat "$S/h.ses")" ] || errs="$errs body-changed"
+[ -z "$(stray)" ] || errs="$errs stray: $(stray)"
+if [ -z "$errs" ]; then ok "16 concurrent ctx-session runs keep every ID and the rest of HANDOFF"; else bad "16 ctx-session runs:$errs"; fi
+
+# The same through ctx-start, as parallel SessionStart hooks run it.
+hbarrier 6 st
+for i in $(seq 1 6); do bg "st$i" "$HOME/wt-ses/s" ctx-start --session "st$i"; done
+wait
+unset CTX_HANDOFF_BARRIER
+errs=""
+[ "$(arrived st)" = 6 ] || errs="$errs arrived=$(arrived st)"
+for i in $(seq 1 6); do
+  [ "$(cat "$S/rc.st$i")" = 0 ] && grep -qx "ctx-session: st$i added" "$S/out.st$i" && grep -qx "  - st$i" "$H" \
+    || errs="$errs st$i: $(grep -m1 'Error\|ctx-session' "$S/out.st$i")"
+done
+grep -qx '  - p16' "$H" || errs="$errs lost-p16"
+[ -z "$(stray)" ] || errs="$errs stray: $(stray)"
+if [ -z "$errs" ]; then ok "6 concurrent ctx-start runs register every session"; else bad "6 ctx-start runs:$errs"; fi
+
+# ctx-save stamps `updated` while a session registers, and both edits survive.
+sed 's/^updated: .*/updated: 2000-01-01/' "$H" >"$S/h.edit" && cat "$S/h.edit" >"$H"
+hbarrier 2 fm
+bg fm1 "$HOME/wt-ses/s" ctx-session fm1
+bg save "$HOME/wt-ses/s" ctx-save stamp
+wait
+unset CTX_HANDOFF_BARRIER
+if [ "$(rcs fm1 save)" = 00 ] && [ "$(arrived fm)" = 2 ] && grep -qx '  - fm1' "$H" \
+   && [ "$(fm "$H" updated)" = "$(date +%F)" ] && [ -z "$(stray)" ]; then
+  ok "ctx-save stamping updated: and a concurrent ctx-session keep both edits"
+else
+  bad "stamp vs session rc=$(rcs fm1 save) arrived=$(arrived fm) updated=$(fm "$H" updated) $(cat "$S/out.fm1" "$S/out.save") $(stray)"
+fi
+
+# Two dir-mode sessions moving their IDs to each other's topic at once. Each ID ends up only in its new topic.
+mkdir -p "$HOME/dm"
+(cd "$HOME/dm" && "$BIN/ctx-init" --on --topic a && "$BIN/ctx-init" --on --topic b \
+  && "$BIN/ctx-session" --topic b x && "$BIN/ctx-session" --topic a y) >/dev/null 2>&1
+hbarrier 2 dm
+bg mx "$HOME/dm" ctx-session --topic a x
+bg my "$HOME/dm" ctx-session --topic b y
+wait
+unset CTX_HANDOFF_BARRIER
+HA=$W/dm/a/HANDOFF.md HB=$W/dm/b/HANDOFF.md
+if [ "$(rcs mx my)" = 00 ] && [ "$(arrived dm)" = 2 ] \
+   && grep -qx 'ctx-session: x added (topic a), removed from topic b' "$S/out.mx" \
+   && grep -qx 'ctx-session: y added (topic b), removed from topic a' "$S/out.my" \
+   && grep -qx '  - x' "$HA" && ! grep -q '^  - y' "$HA" && grep -qx '  - y' "$HB" && ! grep -q '^  - x' "$HB" \
+   && [ -z "$(tmps)" ]; then
+  ok "concurrent dir-mode ID moves leave each ID in its new topic only"
+else
+  bad "dir-mode moves rc=$(rcs mx my) arrived=$(arrived dm) $(cat "$S/out.mx" "$S/out.my") a: $(sed -n '/^sessions:/,/^---$/p' "$HA") b: $(sed -n '/^sessions:/,/^---$/p' "$HB") $(tmps)"
 fi
 
 echo "pass=$pass fail=$fail"

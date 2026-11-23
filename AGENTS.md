@@ -383,6 +383,9 @@ Workspace-level files (`AGENTS.md`, `TODO.md`) are shared across sessions and ex
 Parallel first starts in a new repository therefore never see or edit each other's files.
 When another session creates the same name first, a run from the same checkout links to it, a dir-mode run joins the topic, and any other run stops without writing so that a rerun shows the same-name choices.
 
+`ctx-session` and the frontmatter edits of `ctx-save` (`updated:`), `ctx-archive` (`status:`), and `ctx-promote` (`tier:`) hold `.git/ctx-handoff.lock` from reading `HANDOFF.md` until it is replaced, and they write through a temporary file that is renamed into place.
+Parallel session starts therefore keep every session ID, and no reader sees a half-written `HANDOFF.md`. Hand edits and agent tool edits do not take this lock.
+
 ---
 
 ## Scripts
@@ -397,7 +400,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-install` | Links `~/.config/z-agent/.code` to this clone and installs per-file rule symlinks from `rules/*.md` into detected tools (or `--tools`). Optional modules (`strategy`, `publishing_approval`) are linked only when enabled; installed symlinks are the state. First install on a tool (no `agent_context.md` link) enables `publishing_approval`; later runs preserve state unless `--with`/`--without` is passed. Warns if `.strategy` exists while `strategy` is disabled. Adds a managed block to `~/.codex/AGENTS.md` for Codex. Symlinks `skills/*` per directory into `~/.gemini/config/skills`, `~/.claude/skills`, and `~/.agents/skills`. Installs one SessionStart hook per tool (`~/.gemini/config/hooks.json` group `z-agent`, `~/.claude/settings.json` and `~/.codex/hooks.json` `hooks.SessionStart`, running `ctx-hook <tool>` with 6s timeout) while preserving unrelated entries byte-for-byte. `--check` verifies status; `--uninstall` removes only items created by this install. Idempotent |
 | `ctx-hook` | SessionStart hook for Antigravity, Claude, and Codex. Fast-skips in Python without spawning bash if no `.agent-context` or `.git` file exists walking upward (unless `GIT_DIR` etc. is set). Otherwise reads cwd (`workspacePaths` for Antigravity, `cwd` for Claude/Codex) and session ID (`conversationId` / `session_id`) from stdin, runs `ctx-start --session`, and outputs prefixed with `[z-agent hook]` (`injectSteps` `systemMessage` JSON for Antigravity, plain text for Claude/Codex). Always exits 0 and emits nothing (Antigravity `{}`) on skip, error, 4s timeout, invalid stdin, or Antigravity subagents (`parentConversationId`). Appends one line per run to `~/.local/state/z-agent/hook.log` (capped at 32KiB) |
 | `ctx-start` | Single-command session start: runs `ctx-init` if needed, then `ctx-session`, `ctx-workspace`, and `ctx-status`. Moves blocks exceeding the 9,000-byte / 240-line budget to `00_playground/` and lists them under `Files to read`. Handles dir-mode topic selection/rebinding, unlinked same-name worktree prompts (B5), and archived-context prompts without writing |
-| `ctx-session` | Appends a session ID to `HANDOFF.md` `sessions:` in block format (deduplicated; defaults to `YYYY-MM-DD-N`). In dir mode, requires `--topic` and removes the session ID from any other topic (never removes date IDs) |
+| `ctx-session` | Appends a session ID to `HANDOFF.md` `sessions:` in block format (deduplicated; defaults to `YYYY-MM-DD-N`). Edits under `.git/ctx-handoff.lock`, so parallel starts keep every ID. In dir mode, requires `--topic` and removes the session ID from any other topic (never removes date IDs) |
 | `ctx-workspace` | Prints workspace `AGENTS.md` and evaluated lessons for the current worktree. Invoked by `ctx-start`. Read-only |
 | `ctx-lessons` | Evaluates and prints workspace lessons for the current worktree (`--ref REV` to evaluate against another commit). Read-only |
 | `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. New directories are built in a temp dir and moved in under `.git/ctx-init.lock`, so parallel first starts are safe. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>]` / `--off` for dir mode |
@@ -420,7 +423,7 @@ Linked worktrees reject `--topic` and ignore session IDs for resolution.
 
 - `ctx-archive` / `ctx-save`: `tests/test_archive_save.sh`
 - `ctx-init` / `_ctx-lib.sh`: `tests/test_init_resolve.sh`
-- Concurrent bootstraps (`ctx-init` lock and move, `CTX_INIT_BARRIER` test hook): `tests/test_concurrency.sh`
+- Concurrent bootstraps and HANDOFF edits (`ctx-init` lock and move, `ctx-session` and `ctx_fm_set` lock in `_ctx_handoff.py`, `CTX_INIT_BARRIER` and `CTX_HANDOFF_BARRIER` test hooks): `tests/test_concurrency.sh`
 - Dir mode (`ctx-init --on` / `--off`): `tests/test_dir_mode.sh`
 - Dir-mode resolution (`--topic`, session ID, reduced features, sibling alerts): `tests/test_dir_resolve.sh`
 - Path resolution / `ctx-setup`: `tests/test_paths.sh`

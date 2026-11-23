@@ -202,9 +202,13 @@ ctx_fm_get() {
 }
 
 ctx_fm_set() {
-  python3 - "$1" "$2" "$3" <<'PY'
+  python3 - "$1" "$2" "$3" "$CTX_DATA" "$CTX_BIN" <<'PY'
 import sys
-path, key, value = sys.argv[1], sys.argv[2], sys.argv[3]
+path, key, value, data, bin_dir = sys.argv[1:6]
+sys.path.insert(0, bin_dir)
+import _ctx_handoff  # noqa: E402
+# Share ctx-session's lock so a stamp and a new session ID never overwrite each other.
+_ctx_handoff.lock(data)
 with open(path) as f:
     lines = f.read().split("\n")
 if not lines or lines[0].strip() != "---":
@@ -215,8 +219,7 @@ for i, line in enumerate(lines[1:], start=1):
     if line.startswith(key + ":"):
         lines[i] = "%s: %s" % (key, value)
         break
-with open(path, "w") as f:
-    f.write("\n".join(lines))
+_ctx_handoff.write(path, "\n".join(lines))
 PY
 }
 
