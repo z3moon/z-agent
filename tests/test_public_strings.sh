@@ -44,10 +44,11 @@ if os.path.isfile(target):
     files = [target]
     root = ""
 else:
-    res = subprocess.run(["git", "-C", target, "ls-files"], capture_output=True, text=True)
+    # Without -z git quotes non-ASCII names, and the scan would skip those files.
+    res = subprocess.run(["git", "-C", target, "ls-files", "-z"], capture_output=True)
     if res.returncode != 0:
-        sys.exit("git ls-files failed: " + res.stderr.strip())
-    files = [f for f in res.stdout.splitlines() if f]
+        sys.exit("git ls-files failed: " + res.stderr.decode("utf-8", "replace").strip())
+    files = [os.fsdecode(p) for p in res.stdout.split(b"\0") if p]
     if not files:
         sys.exit("tracked file list is empty: " + target)
     root = target
@@ -85,6 +86,19 @@ if [ $rc_dirty -ne 0 ] && grep -q 'internal-tool' <<<"$out_dirty" \
   ok "scanner self-check catches internal strings and passes neutral samples"
 else
   bad "scanner self-check rc=$rc_dirty/$rc_clean dirty=[$out_dirty] clean=[$out_clean]"
+fi
+
+R=$S/repo
+git init -q -b main "$R"
+# Pin git's default quoting so a global core.quotePath=false cannot hide a regression.
+git -C "$R" config core.quotePath true
+printf 'sample %s%s\n' jet ski > "$R/한글 노트.md"
+git -C "$R" add -f "한글 노트.md"
+out=$(scan "$R" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -qF '한글 노트.md:1: [internal-tool]' <<<"$out"; then
+  ok "scanner reads tracked files with non-ASCII names"
+else
+  bad "non-ASCII tracked name rc=$rc out=[$out]"
 fi
 
 out=$(scan "$REPO" 2>&1); rc=$?
