@@ -438,6 +438,19 @@ When `--topic` is omitted, scripts use the topic bound to the session ID, or the
 `ctx-workspace`, `ctx-lessons`, and `ctx-save --lesson` work without a topic; tree conditions on lessons report unknown in non-git directories.
 Linked worktrees reject `--topic` and ignore session IDs for resolution.
 
+### Extension Contract (`bin/_ctx-lib.sh`)
+
+External companion tools can share context resolution without duplicating worktree or dir-mode logic by sourcing `~/.config/z-agent/.code/bin/_ctx-lib.sh` in a subshell and calling `ctx_resolve_ctx`:
+
+```bash
+bash -c 'source "$1" && ctx_resolve_ctx "$2" && printf "%s\n%s\n" "$CTX_DIR" "$CTX_DATA"' _ "$Z_AGENT_CODE/bin/_ctx-lib.sh" "$topic"
+```
+
+- Pass `""` when no `--topic` was given. On failure, `ctx_resolve_ctx` writes to stderr and exits non-zero, so callers run it in a subshell.
+- Neither sourcing `_ctx-lib.sh` nor calling `ctx_resolve_ctx` writes to stdout. Override notices and errors go to stderr only.
+- On success, `CTX_DIR` holds the active worktree or topic directory and `CTX_DATA` holds the resolved context repository root. `CTX_DATA` keeps its name for compatibility with external callers.
+- Resolution matches the built-in `ctx-*` scripts, including ignoring decoy `.agent-context` symlinks in linked worktrees, rejecting non-empty topics in worktrees, and resolving dir-mode topics by `--topic`, session ID, or sole topic.
+
 `tests/` holds the test suite. Every test runs in temporary directories and never touches live context. Run everything with `tests/run`, or target specific suites:
 
 - `ctx-archive` / `ctx-save`: `tests/test_archive_save.sh`
@@ -446,7 +459,7 @@ Linked worktrees reject `--topic` and ignore session IDs for resolution.
 - Concurrent bootstraps and HANDOFF edits (`ctx-init` lock and move, `ctx-session` and `ctx_fm_set` lock in `_ctx_handoff.py`, killed HANDOFF writers, `CTX_INIT_BARRIER` and `CTX_HANDOFF_BARRIER` test hooks): `tests/test_concurrency.sh`
 - Dir mode (`ctx-init --on` / `--off`): `tests/test_dir_mode.sh`
 - Dir-mode resolution (`--topic`, session ID, reduced features, sibling alerts): `tests/test_dir_resolve.sh`
-- Path resolution / `ctx-setup`: `tests/test_paths.sh`
+- Path resolution / `_ctx-lib.sh` extension contract / `ctx-setup`: `tests/test_paths.sh`
 - `ctx-status`: `tests/test_status.sh`
 - Strategy layer (`str-status`, `_ctx_strategy.py` with the `ctx-status` and `ctx-impact` strategy reads, `ctx-setup --strategy`, `active_layers`, `z-str-*` skills): `tests/test_strategy.sh`
 - `ctx-decide` / `_ctx_decisions.py` / `ctx-save` warnings / `ctx-promote`: `tests/test_decide.sh`

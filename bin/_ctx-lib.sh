@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Shared helper library for ctx-* scripts. Sourced, not executed directly.
+#
+# External extensions source this file and call `ctx_resolve_ctx [topic]` in a subshell, then read
+# CTX_DIR (active worktree or topic directory) and CTX_DATA (context repo root). Keep CTX_DATA named
+# as-is, send warnings and errors only to stderr, and print nothing to stdout when sourced or called.
 
 # Code lives next to this file. Context and strategy data live behind gitignored .context and .strategy symlinks.
 CTX_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
