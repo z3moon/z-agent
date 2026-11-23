@@ -18,7 +18,7 @@ git clone <repo-url> ~/dev/z-agent
 ~/dev/z-agent/bin/ctx-setup --context ~/z-agent-data/context --strategy ~/z-agent-data/strategy --install --with strategy
 ```
 
-- If `--context` or `--strategy` does not exist or is empty, `ctx-setup` creates it and runs `git init`. If it is already a git repository, it links it as is.
+- If `--context` or `--strategy` does not exist or is empty, `ctx-setup` creates it and runs `git init`. Context, strategy, and code must be separate git repositories; if you are migrating an existing non-git strategy or context folder, run `git -C <path> init` first and retry.
 - Setting up git remotes (`git push`) is optional and up to the user.
 - Run the same command a second time. Setup is complete when every line reports `OK` (or `INFO` for optional items) with no `FIX`, `WARN`, or `FAIL`. Add `--test` to run `tests/run` at the end.
 - If you linked a new strategy repo, run `/z-str-init` (`$z-str-init` in Codex) in your next session to populate OKRs, deadlines, non-goals, and growth criteria (accepts plain text or `.md`/`.csv` files).

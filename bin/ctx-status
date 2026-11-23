@@ -12,7 +12,13 @@ HANDOFF="$CTX_DIR/HANDOFF.md"
 
 REPO=""
 [ "$CTX_MODE" = dir ] || REPO="${CTX_MAIN_REPO:-$(ctx_main_repo "$CTX_WORKTREE")}"
-WIRED="$(ctx_data_wired && echo ok || echo no)"
+if ctx_data_wired; then
+  WIRED=ok
+elif [ "$(ctx_hooks_state)" = custom ] && ctx_excludes_wired; then
+  WIRED=custom
+else
+  WIRED=no
+fi
 
 exec python3 - "$CTX_BIN" "$CTX_DATA" "$CTX_STRATEGY" "$CTX_MODE" "$CTX_WS" "$CTX_WS_DIR" \
     "$CTX_BRANCH_DIR" "$CTX_DIR" "${CTX_TOPIC-}" "${CTX_ROOT-}" "${CTX_WORKTREE-}" \
@@ -308,7 +314,9 @@ print("updated             : %s (latest history: %s)" % (updated or "?", latest 
 if updated and latest > updated:
     warn.append("HANDOFF (updated %s) is behind history (%s). Update it." % (updated, latest))
 
-if wired != "ok":
+if wired == "custom":
+    warn.append("core.hooksPath is set to a custom path, so the 5MB pre-commit guard may not run. Run ctx-setup for details.")
+elif wired != "ok":
     warn.append("Data repo wiring (core.hooksPath, playground exclude) is missing. The 5MB pre-commit guard may not run. Run ctx-init again.")
 
 for w in warn:

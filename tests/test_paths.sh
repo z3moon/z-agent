@@ -91,8 +91,108 @@ out=$("$C4/bin/ctx-setup" --strategy "$S/strat" 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ "$(readlink "$C4/.strategy")" = "$S/strat" ] && grep -q 'strategy layer active' <<<"$out"; then
   ok "--strategy links existing strategy git repo"; else bad "--strategy rc=$rc $out"; fi
 out=$("$C4/bin/ctx-setup" --strategy "$S/other-strat" 2>&1); rc=$?
-if [ $rc -ne 0 ] && [ "$(readlink "$C4/.strategy")" = "$S/strat" ]; then
-  ok "--strategy refuses to overwrite live symlink to another path"; else bad "--strategy protect rc=$rc $out"; fi
+if [ $rc -ne 0 ] && [ "$(readlink "$C4/.strategy")" = "$S/strat" ] && [ ! -e "$S/other-strat" ]; then
+  ok "--strategy refuses to overwrite live symlink without creating target dir"; else bad "--strategy protect rc=$rc $out"; fi
+
+# ctx-setup path validation (overlap, code repo, unrelated repo, ~user, non-git hint)
+C_VAL=$S/c_val; mkcode "$C_VAL"
+git init -q -b main "$C_VAL" && git -C "$C_VAL" add -A && git -C "$C_VAL" commit -q -m init
+out=$("$C_VAL/bin/ctx-setup" --context "$S/shared-cs" --strategy "$S/shared-cs" 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ ! -e "$S/shared-cs" ] && [ ! -L "$C_VAL/.context" ] && [ ! -L "$C_VAL/.strategy" ]; then
+  ok "rejects --context and --strategy pointing to the same path"; else bad "same path rc=$rc $out"; fi
+
+out=$("$C_VAL/bin/ctx-setup" --context "$S/nest-cs" --strategy "$S/nest-cs/sub" 2>&1); rc=$?
+out2=$("$C_VAL/bin/ctx-setup" --context "$S/nest-cs/sub" --strategy "$S/nest-cs" 2>&1); rc2=$?
+if [ $rc -ne 0 ] && [ $rc2 -ne 0 ] && [ ! -e "$S/nest-cs" ] && [ ! -L "$C_VAL/.context" ] && [ ! -L "$C_VAL/.strategy" ]; then
+  ok "rejects nested --context and --strategy paths"; else bad "nested rc=$rc/$rc2 $out ---- $out2"; fi
+
+out=$("$C_VAL/bin/ctx-setup" --context "$C_VAL" 2>&1); rc=$?
+out2=$("$C_VAL/bin/ctx-setup" --context "$C_VAL/sub-ctx" 2>&1); rc2=$?
+out3=$("$C_VAL/bin/ctx-setup" --strategy "$C_VAL" 2>&1); rc3=$?
+if [ $rc -ne 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && [ ! -e "$C_VAL/sub-ctx" ] \
+   && [ ! -L "$C_VAL/.context" ] && [ ! -L "$C_VAL/.strategy" ]; then
+  ok "rejects --context or --strategy overlapping the code repo"; else bad "code overlap rc=$rc/$rc2/$rc3 $out ---- $out2 ---- $out3"; fi
+
+git init -q -b main "$S/app-repo" && echo hi > "$S/app-repo/README.md" \
+  && git -C "$S/app-repo" add README.md && git -C "$S/app-repo" commit -q -m init
+out=$("$C_VAL/bin/ctx-setup" --context "$S/app-repo" 2>&1); rc=$?
+out2=$("$C_VAL/bin/ctx-setup" --strategy "$S/app-repo" 2>&1); rc2=$?
+out3=$("$C_VAL/bin/ctx-setup" --context "$S/app-repo/new-sub" 2>&1); rc3=$?
+if [ $rc -ne 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && [ ! -e "$S/app-repo/new-sub" ] \
+   && [ ! -L "$C_VAL/.context" ] && [ ! -L "$C_VAL/.strategy" ]; then
+  ok "rejects unrelated existing git repos and subdirectories inside them"; else bad "unrelated repo rc=$rc/$rc2/$rc3 $out ---- $out2 ---- $out3"; fi
+
+out=$(cd "$S" && "$C_VAL/bin/ctx-setup" --context '~nobody/ctx' 2>&1); rc=$?
+out2=$("$C_VAL/bin/ctx-setup" --context '' 2>&1); rc2=$?
+if [ $rc -ne 0 ] && [ $rc2 -ne 0 ] && [ ! -e "$S/~nobody" ] && [ ! -L "$C_VAL/.context" ]; then
+  ok "rejects ~user and empty --context paths without creating directories"; else bad "tilde/empty rc=$rc/$rc2 $out ---- $out2"; fi
+
+out=$("$C_VAL/bin/ctx-setup" --context "$S/seq-ctx" 2>&1); rc=$?
+out2=$("$C_VAL/bin/ctx-setup" --strategy "$S/seq-ctx" 2>&1); rc2=$?
+out3=$("$C_VAL/bin/ctx-setup" --strategy "$S/seq-ctx/strat" 2>&1); rc3=$?
+if [ $rc -eq 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && [ ! -e "$S/seq-ctx/strat" ] && [ ! -L "$C_VAL/.strategy" ]; then
+  ok "rejects --strategy overlapping an already-linked .context"; else bad "seq overlap rc=$rc/$rc2/$rc3 $out ---- $out2 ---- $out3"; fi
+
+C_WS=$S/c_ws; mkcode "$C_WS"
+git init -q -b main "$S/ws-ctx" && mkdir -p "$S/ws-ctx/workspaces" && echo x > "$S/ws-ctx/README.md" \
+  && git -C "$S/ws-ctx" add README.md && git -C "$S/ws-ctx" commit -q -m init
+out=$("$C_WS/bin/ctx-setup" --context "$S/ws-ctx" 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(readlink "$C_WS/.context")" = "$S/ws-ctx" ]; then
+  ok "--context accepts an existing non-empty git repo containing workspaces/"; else bad "ws-ctx rc=$rc $out"; fi
+
+C_OVL=$S/c_ovl; mkcode "$C_OVL"
+ln -s "$S/seq-ctx" "$C_OVL/.context"; ln -s "$S/seq-ctx" "$C_OVL/.strategy"
+out=$("$C_OVL/bin/ctx-setup" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q '^FAIL .*overlap' <<<"$out"; then
+  ok "ctx-setup reports manually overlapped .context and .strategy as FAIL"; else bad "manual overlap rc=$rc $out"; fi
+
+# Custom core.hooksPath is preserved by ctx-setup and ctx-init
+C_HK=$S/c_hk; mkcode "$C_HK"
+git init -q -b main "$S/hk-data" && git -C "$S/hk-data" commit -q --allow-empty -m seed
+mkdir -p "$S/myhooks" && printf '#!/bin/sh\nexit 0\n' > "$S/myhooks/pre-push" && chmod +x "$S/myhooks/pre-push"
+git -C "$S/hk-data" config core.hooksPath "$S/myhooks"
+ln -s "$S/hk-data" "$C_HK/.context"
+out=$("$C_HK/bin/ctx-setup" 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(git -C "$S/hk-data" config core.hooksPath)" = "$S/myhooks" ] \
+   && grep -q '^WARN core\.hooksPath is already set' <<<"$out" \
+   && grep -qxF '**/00_playground/*' "$S/hk-data/.git/info/exclude"; then
+  ok "ctx-setup preserves custom local core.hooksPath with WARN and still wires excludes"
+else
+  bad "custom local hooksPath rc=$rc hooks=$(git -C "$S/hk-data" config core.hooksPath) $out"
+fi
+
+git init -q -b main "$S/hk-app" && git -C "$S/hk-app" commit -q --allow-empty -m init
+git -C "$S/hk-app" worktree add -q -b hk "$S/hk-wt" main
+out_hi=$(cd "$S/hk-wt" && "$C_HK/bin/ctx-init" 2>&1); rc_hi=$?
+out_hs=$(cd "$S/hk-wt" && "$C_HK/bin/ctx-status" 2>&1); rc_hs=$?
+if [ $rc_hi -eq 0 ] && [ $rc_hs -eq 0 ] && [ "$(git -C "$S/hk-data" config core.hooksPath)" = "$S/myhooks" ] \
+   && grep -q 'custom path' <<<"$out_hs" && ! grep -q 'Run ctx-init again' <<<"$out_hs"; then
+  ok "ctx-init preserves custom core.hooksPath and ctx-status reports it accurately"
+else
+  bad "ctx-init custom hooksPath rc=$rc_hi/$rc_hs hooks=$(git -C "$S/hk-data" config core.hooksPath) $out_hi ---- $out_hs"
+fi
+
+H_GHK=$S/home_ghk; mkdir -p "$H_GHK"
+HOME=$H_GHK git config --global core.hooksPath "$S/myhooks"
+git init -q -b main "$S/ghk-data" && git -C "$S/ghk-data" commit -q --allow-empty -m seed
+C_GHK=$S/c_ghk; mkcode "$C_GHK"; ln -s "$S/ghk-data" "$C_GHK/.context"
+out=$(HOME=$H_GHK "$C_GHK/bin/ctx-setup" 2>&1); rc=$?
+local_hk=$(HOME=$H_GHK git -C "$S/ghk-data" config --local core.hooksPath 2>/dev/null || true)
+if [ $rc -eq 0 ] && [ -z "$local_hk" ] && grep -q '^WARN core\.hooksPath is already set' <<<"$out"; then
+  ok "ctx-setup preserves custom global core.hooksPath without writing a local override"
+else
+  bad "custom global hooksPath rc=$rc local=[$local_hk] $out"
+fi
+
+mkdir -p "$S/hk-data/.githooks"
+git -C "$S/hk-data" config core.hooksPath .githooks
+out=$("$C_HK/bin/ctx-setup" 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(git -C "$S/hk-data" config core.hooksPath)" = ".githooks" ] \
+   && grep -q '^WARN core\.hooksPath is already set to \.githooks' <<<"$out"; then
+  ok "ctx-setup preserves a repo's own .githooks dir when it is not a z-agent clone"
+else
+  bad "own .githooks rc=$rc hooks=$(git -C "$S/hk-data" config core.hooksPath) $out"
+fi
 
 # End-to-end from clean HOME via ~/.config/z-agent/.code
 H=$S/home2; mkdir -p "$H"
@@ -245,7 +345,9 @@ out=$(setup3 "$C7/bin/ctx-setup"); rc=$?
 out2=$(setup3 "$C7/bin/ctx-setup" --install); rc2=$?
 out3=$(setup3 "$C7/bin/ctx-setup"); rc3=$?
 if [ $rc -ne 0 ] && grep -q '^FAIL .*/\.code points to a missing path' <<<"$out" && [ $rc2 -eq 0 ] \
-   && [ "$(readlink "$H3/.config/z-agent/.code")" = "$C7" ] && [ $rc3 -eq 0 ] && [ -z "$(noisy "$out3")" ]; then
+   && [ "$(readlink "$H3/.config/z-agent/.code")" = "$C7" ] \
+   && [ "$(git -C "$S/data3" config core.hooksPath)" = "$C7/.githooks" ] \
+   && [ $rc3 -eq 0 ] && [ -z "$(noisy "$out3")" ]; then
   ok "ctx-setup detects moved clone and --install repairs it"; else bad "moved clone rc=$rc/$rc2/$rc3 $out ---- $out2 ---- $out3"; fi
 
 out=$(setup3 "$C7/bin/ctx-setup" --install --without strategy); rc=$?

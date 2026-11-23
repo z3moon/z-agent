@@ -6,8 +6,8 @@
 #   ctx-setup [--context <path>] [--strategy <path>]
 #             [--install [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]] [--test]
 #
-#   --context   Link .context to a context data repo (creates and git-inits if missing/empty; stops on non-empty non-git dir).
-#   --strategy  Link .strategy to a strategy data repo (creates and git-inits if missing/empty; stops on non-empty non-git dir).
+#   --context   Link .context to a separate context git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
+#   --strategy  Link .strategy to a separate strategy git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
 #   --install   Run ctx-install to install rules, skills, and hooks (forwards --tools/--with/--without).
 #   --test      Run tests/run at the end of the check.
 #
@@ -31,16 +31,49 @@ warn() { printf 'WARN %s\n' "$*"; }
 bad()  { printf 'FAIL %s\n' "$*"; failed=1; }
 info() { printf 'INFO %s\n' "$*"; }
 
-# Expand leading ~ when passed inside quotes.
+# Expand leading ~ inside quotes and reject ~user paths.
 abspath() {
   case "$1" in
+    "") die "path cannot be empty." ;;
     /*) printf '%s\n' "$1" ;;
     "~"|"~/"*) printf '%s\n' "$HOME${1#\~}" ;;
+    "~"*) die "unsupported ~user path: $1 (pass an absolute path or ~/...)." ;;
     *) printf '%s\n' "$PWD/$1" ;;
   esac
 }
 
+# Normalize existing and non-existing paths so overlap checks see canonical targets.
+realpath_any() {
+  python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
+paths_overlap() {
+  local a="${1%/}" b="${2%/}"
+  [ "$a" = "$b" ] && return 0
+  [ -z "$a" ] || [ -z "$b" ] && return 0
+  case "$a/" in "$b/"*) return 0 ;; esac
+  case "$b/" in "$a/"*) return 0 ;; esac
+  return 1
+}
+
+is_empty_git_repo() {
+  local p="$1"
+  [ -z "$(ls -A "$p" | grep -vxF '.git' || true)" ] \
+    && [ -z "$(git -C "$p" ls-files)" ] \
+    && [ -z "$(git -C "$p" ls-tree --name-only HEAD 2>/dev/null || true)" ]
+}
+
 # Only replace broken symlinks so live context or strategy targets are never redirected silently.
+check_link_slot() {
+  local link="$CTX_CODE/$1" cur
+  if [ -L "$link" ] && [ -e "$link" ]; then
+    cur="$(cd "$link" 2>/dev/null && pwd -P)"
+    [ "$cur" = "$2" ] || die "$link already points to $(readlink "$link"). To change it, confirm with the user, remove the symlink, and retry."
+  elif [ -e "$link" ] && [ ! -L "$link" ]; then
+    die "$link exists as a regular file or directory. Leaving untouched."
+  fi
+}
+
 link_dir() {
   local link="$CTX_CODE/$1"
   if [ "$(cd "$link" 2>/dev/null && pwd -P)" = "$2" ]; then
@@ -49,23 +82,59 @@ link_dir() {
   fi
   if [ -L "$link" ] && [ ! -e "$link" ]; then
     rm -f "$link"
-  elif [ -L "$link" ]; then
-    die "$link already points to $(readlink "$link"). To change it, confirm with the user, remove the symlink, and retry."
-  elif [ -e "$link" ]; then
-    die "$link exists as a regular file or directory. Leaving untouched."
+  else
+    check_link_slot "$1" "$2"
   fi
   ln -s "$2" "$link"
   fix "$1 -> $2"
 }
 
-setup_git_repo() {
-  local label="$1" link_name="$2" p
-  p="$(abspath "$3")"
+validate_git_repo() {
+  local label="$1" p="$2" top anc marker has_marker=0
   [ ! -e "$p" ] || [ -d "$p" ] || die "not a directory: $p"
-  if [ -d "$p" ] && [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$p" && pwd -P)" ]; then
+  [ ! -L "$p" ] || [ -d "$p" ] || die "not a directory: $p"
+  if [ -d "$p" ]; then
+    top="$(git -C "$p" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$top" ] && [ "$top" = "$p" ] && { [ "$label" != context ] || [ -d "$p/.git" ]; }; then
+      if ! is_empty_git_repo "$p"; then
+        case "$label" in
+          context)
+            [ -d "$p/workspaces" ] \
+              || die "$p is a non-empty git repo without a workspaces/ directory. Choose an empty repo or an existing context repo." ;;
+          strategy)
+            [ -f "$p/STRATEGY.md" ] \
+              || die "$p is a non-empty git repo without STRATEGY.md. Choose an empty repo or an existing strategy repo." ;;
+        esac
+      fi
+    elif [ -n "$top" ]; then
+      die "$p is inside another git repo ($top). Choose a separate directory outside it."
+    elif [ -n "$(ls -A "$p")" ]; then
+      case "$label" in
+        context)  marker="workspaces/"; [ ! -d "$p/workspaces" ] || has_marker=1 ;;
+        strategy) marker="STRATEGY.md"; [ ! -f "$p/STRATEGY.md" ] || has_marker=1 ;;
+      esac
+      if [ "$has_marker" -eq 1 ]; then
+        die "$p is not empty and is not a git repo.
+  To use this existing $label directory, initialize git in place and retry:
+    git -C \"$p\" init
+  Otherwise choose an empty directory or an existing $label git repo."
+      else
+        die "$p is not empty and is not a git repo.
+  Choose an empty directory or an existing $label git repo (if migrating a plain $label folder containing $marker, run: git -C \"$p\" init)."
+      fi
+    fi
+  else
+    anc="$p"
+    while [ ! -d "$anc" ] && [ "$anc" != "/" ]; do anc="$(dirname "$anc")"; done
+    top="$(git -C "$anc" rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -z "$top" ] || die "$p is inside another git repo ($top). Choose a separate directory outside it."
+  fi
+}
+
+setup_git_repo() {
+  local label="$1" link_name="$2" p="$3"
+  if [ -d "$p" ] && [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null || true)" = "$p" ]; then
     ok "$label repo $p (using existing git repo)"
-  elif [ -d "$p" ] && [ -n "$(ls -A "$p")" ]; then
-    die "$p is not empty and is not a git repo. Choose an empty directory or an existing git repo."
   else
     mkdir -p "$p" && git init -q "$p" || die "git init failed: $p"
     fix "$label repo $p (created and initialized git repo)"
@@ -81,8 +150,14 @@ HAS_INSTALL_OPT=0
 INSTALL_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --context)  [ $# -ge 2 ] || die "--context requires a path."; CONTEXT_ARG="$2"; shift 2 ;;
-    --strategy) [ $# -ge 2 ] || die "--strategy requires a path."; STRATEGY_ARG="$2"; shift 2 ;;
+    --context)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--context requires a path."
+      [ -z "$CONTEXT_ARG" ] || die "pass --context at most once."
+      CONTEXT_ARG="$2"; shift 2 ;;
+    --strategy)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--strategy requires a path."
+      [ -z "$STRATEGY_ARG" ] || die "pass --strategy at most once."
+      STRATEGY_ARG="$2"; shift 2 ;;
     --install)  DO_INSTALL=1; shift ;;
     --test)     DO_TEST=1; shift ;;
     --tools|--with|--without)
@@ -96,8 +171,38 @@ done
 [ "$DO_INSTALL" -eq 1 ] || [ "$HAS_INSTALL_OPT" -eq 0 ] \
   || die "--tools, --with, and --without require --install."
 if [ -n "$CONTEXT_ARG$STRATEGY_ARG" ]; then
-  [ -z "$CONTEXT_ARG" ] || setup_git_repo context .context "$CONTEXT_ARG"
-  [ -z "$STRATEGY_ARG" ] || setup_git_repo strategy .strategy "$STRATEGY_ARG"
+  CTX_TARGET=""
+  STRAT_TARGET=""
+  [ -z "$CONTEXT_ARG" ] || CTX_TARGET="$(realpath_any "$(abspath "$CONTEXT_ARG")")"
+  [ -z "$STRATEGY_ARG" ] || STRAT_TARGET="$(realpath_any "$(abspath "$STRATEGY_ARG")")"
+
+  # Validate links, overlaps, and repo state before creating directories or symlinks.
+  [ -z "$CTX_TARGET" ] || check_link_slot .context "$CTX_TARGET"
+  [ -z "$STRAT_TARGET" ] || check_link_slot .strategy "$STRAT_TARGET"
+  if [ -n "$CTX_TARGET" ] && paths_overlap "$CTX_TARGET" "$CTX_CODE"; then
+    die "context repo ($CTX_TARGET) cannot be the same as or nested with the code repo ($CTX_CODE)."
+  fi
+  if [ -n "$STRAT_TARGET" ] && paths_overlap "$STRAT_TARGET" "$CTX_CODE"; then
+    die "strategy repo ($STRAT_TARGET) cannot be the same as or nested with the code repo ($CTX_CODE)."
+  fi
+
+  EFF_CTX="$CTX_TARGET"
+  if [ -z "$EFF_CTX" ] && [ -e "$CTX_CODE/.context" ]; then
+    EFF_CTX="$(cd "$CTX_CODE/.context" 2>/dev/null && pwd -P || true)"
+  fi
+  EFF_STRAT="$STRAT_TARGET"
+  if [ -z "$EFF_STRAT" ] && [ -e "$CTX_CODE/.strategy" ]; then
+    EFF_STRAT="$(cd "$CTX_CODE/.strategy" 2>/dev/null && pwd -P || true)"
+  fi
+  if [ -n "$EFF_CTX" ] && [ -n "$EFF_STRAT" ] && paths_overlap "$EFF_CTX" "$EFF_STRAT"; then
+    die "context ($EFF_CTX) and strategy ($EFF_STRAT) must be separate, non-nested repositories."
+  fi
+
+  [ -z "$CTX_TARGET" ] || validate_git_repo context "$CTX_TARGET"
+  [ -z "$STRAT_TARGET" ] || validate_git_repo strategy "$STRAT_TARGET"
+
+  [ -z "$CTX_TARGET" ] || setup_git_repo context .context "$CTX_TARGET"
+  [ -z "$STRAT_TARGET" ] || setup_git_repo strategy .strategy "$STRAT_TARGET"
   echo
   # Re-exec so the check below resolves the newly created symlinks.
   NEXT=()
@@ -173,8 +278,14 @@ elif [ ! -d "$CTX_DATA/.git" ]; then
   bad "context path $CTX_DATA is not a git repo. ctx-save commits changes, so it must be a git repo"
 else
   if [ "$CTX_DATA" = "$CTX_CODE" ]; then
-    warn "$CTX_CODE/.context is missing, so context data is stored in the code repo. To separate it, ask the user for a path (default ~/z-agent-data/context) and run
+    if [ -L "$CTX_CODE/.context" ]; then
+      bad "$CTX_CODE/.context points to the code repo ($CTX_CODE). Use a separate context repository"
+    else
+      warn "$CTX_CODE/.context is missing, so context data is stored in the code repo. To separate it, ask the user for a path (default ~/z-agent-data/context) and run
        $CTX_BIN/ctx-setup --context <path>"
+    fi
+  elif [ -L "$CTX_CODE/.context" ] && paths_overlap "$CTX_DATA" "$CTX_CODE"; then
+    bad "$CTX_CODE/.context ($CTX_DATA) overlaps the code repo ($CTX_CODE). Use a separate context repository"
   fi
 
   if ctx_has_git_identity; then
@@ -186,11 +297,31 @@ else
        global   : git config --global user.name '<name>' && git config --global user.email '<email>'"
   fi
 
-  if ctx_data_wired; then
-    ok "core.hooksPath = $(ctx_hooks_path)"
+  hooks_state="$(ctx_hooks_state)"
+  ex_wired=0
+  ctx_excludes_wired && ex_wired=1
+  if [ "$hooks_state" = ok ] && [ "$ex_wired" -eq 1 ]; then
+    ok "core.hooksPath = $(git -C "$CTX_DATA" config core.hooksPath)"
+  elif [ "$hooks_state" = custom ]; then
+    cur_hooks="$(git -C "$CTX_DATA" config core.hooksPath)"
+    want_hooks="$(ctx_hooks_path)"
+    warn "core.hooksPath is already set to $cur_hooks; leaving untouched (5MB commit guard may not run).
+     Ask the user before replacing it, or invoke $want_hooks/pre-commit from your pre-commit hook.
+       git -C $CTX_DATA config core.hooksPath '$want_hooks'"
+    if [ "$ex_wired" -eq 0 ]; then
+      ctx_wire_excludes
+      fix "playground exclude"
+    fi
   else
     ctx_wire_data_repo
-    fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard), playground exclude"
+    if [ "$hooks_state" = ok ]; then
+      ok "core.hooksPath = $(git -C "$CTX_DATA" config core.hooksPath)"
+      fix "playground exclude"
+    elif [ "$ex_wired" -eq 1 ]; then
+      fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard)"
+    else
+      fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard), playground exclude"
+    fi
   fi
 
   url="$(git -C "$CTX_DATA" remote get-url origin 2>/dev/null || true)"
@@ -271,6 +402,14 @@ elif [ -L "$CTX_CODE/.strategy" ]; then
   warn "$CTX_CODE/.strategy is a broken symlink ($(readlink "$CTX_CODE/.strategy")). If it moved, run $CTX_BIN/ctx-setup --strategy <path>"
 else
   info "no strategy layer; running without goal checks. To enable, run $CTX_BIN/ctx-setup --strategy <path> (default ~/z-agent-data/strategy)"
+fi
+if [ "$strategy" != "none" ]; then
+  if [ -L "$CTX_CODE/.strategy" ] && paths_overlap "$strategy" "$CTX_CODE"; then
+    bad "$CTX_CODE/.strategy ($strategy) overlaps the code repo ($CTX_CODE). Use a separate strategy repository"
+  fi
+  if [ -n "$CTX_DATA" ] && [ -d "$CTX_DATA" ] && paths_overlap "$CTX_DATA" "$strategy"; then
+    bad "context ($CTX_DATA) and strategy ($strategy) overlap. Use separate, non-nested repositories"
+  fi
 fi
 
 if [ "$DO_TEST" -eq 1 ]; then

@@ -21,7 +21,7 @@ Scripts handle everything deterministic; ask the user only for choices that requ
 **Automatic**:
 
 - Code location: clone anywhere. Scripts locate themselves from their own path; rules, skills, and hooks resolve through `~/.config/z-agent/.code`.
-- `core.hooksPath` (5MB commit guard) and playground excludes: wired automatically on the context repo by `ctx-setup` and `ctx-init`.
+- `core.hooksPath` (5MB commit guard) and playground excludes: wired automatically on the context repo by `ctx-setup` and `ctx-init` when unset (or pointing to another or moved clone's `.githooks`). An existing custom `core.hooksPath` is left untouched and reported as `WARN`.
 - Worktree location: works with plain `git worktree add` as well as worktree managers (herdr, Orca, Claude Code, Codex), including bare repos.
 - Workspace name: derived automatically from the main repo path (`~/dev/my-app` -> `dev-my-app`).
 
@@ -54,7 +54,7 @@ Before running `ctx-setup`, ask the user explicitly using the tool's multiple-ch
 
 ## 2. One-Command Setup
 
-If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` creates it and runs `git init`. If it is already a git repo, it links it as is. Existing valid symlinks are never overwritten silently.
+If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` creates it and runs `git init`. If it is already a git repo, it must be empty or match the role (`workspaces/` for `--context`, `STRATEGY.md` for `--strategy`). Context, strategy, and the code clone must be separate, non-nested repositories, and existing valid symlinks are never overwritten silently. If you already have a plain non-git strategy or context folder, run `git -C <path> init` first and retry.
 
 ```bash
 # Link context & strategy repos + run checks + install rules, skills, and hooks
@@ -79,6 +79,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | `FAIL .../.code points to another clone` | Confirm with the user, remove `.code`, and re-run |
 | `FAIL git user.name / user.email` | Ask for name, email, and scope (repo / global) and configure |
 | `WARN env ...` | A test override (`Z_AGENT_CONTEXT`, `Z_AGENT_STRATEGY`) or retired variable is set. Unset for normal use |
+| `WARN core.hooksPath is already set` | The context repo has a custom `core.hooksPath` (local or global), so `ctx-setup` left it untouched. Ask the user before replacing it or chain `.githooks/pre-commit` from their hook |
 | `WARN ... strategy module is off` | `.strategy` is linked while the `strategy` rule module is disabled. Run `ctx-install --with strategy` |
 | `WARN Codex rules NOT loaded` | `~/.codex/AGENTS.md` is a symlink (e.g., managed by dotfiles) whose target has no z-agent block, so Codex sessions run without any z-agent rule. Tell the user; changing the link target needs their approval |
 | `WARN GitHub SSH` | Only needed for `git push`; safe to ignore for local-only use |

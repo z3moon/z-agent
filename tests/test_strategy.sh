@@ -129,6 +129,33 @@ else
   bad "ctx-setup --strategy rc=$rc $out"
 fi
 
+# 6b. ctx-setup --strategy rejects a plain non-git strategy folder with git init guidance, then accepts it after git init
+CLONE2=$S/clone2
+mkdir -p "$CLONE2"
+cp -r "$SRC/bin" "$SRC/rules" "$SRC/skills" "$SRC/_template_strategy" "$SRC/.githooks" "$CLONE2/"
+ln -s "$S/new-ctx" "$CLONE2/.context"
+PLAIN=$S/plain-strat
+mkdir -p "$PLAIN"
+printf -- '---\nas_of: 2026-01-01\nreview_by: 9999-12-31\n---\n\n## Focus This Quarter\n\n- KR9 plain folder\n' > "$PLAIN/STRATEGY.md"
+out=$("$CLONE2/bin/ctx-setup" --strategy "$PLAIN" 2>&1); rc=$?
+PLAIN_OTHER=$S/plain-other
+mkdir -p "$PLAIN_OTHER" && echo notes > "$PLAIN_OTHER/notes.txt"
+out_o=$("$CLONE2/bin/ctx-setup" --strategy "$PLAIN_OTHER" 2>&1); rc_o=$?
+if [ $rc -ne 0 ] && [ ! -L "$CLONE2/.strategy" ] && [ ! -e "$PLAIN/.git" ] \
+   && grep -qF "git -C \"$PLAIN\" init" <<<"$out" \
+   && [ $rc_o -ne 0 ] && grep -q 'STRATEGY.md' <<<"$out_o" && [ ! -e "$PLAIN_OTHER/.git" ]; then
+  git -C "$PLAIN" init -q
+  out2=$("$CLONE2/bin/ctx-setup" --strategy "$PLAIN" 2>&1); rc2=$?
+  if [ $rc2 -eq 0 ] && [ "$(readlink "$CLONE2/.strategy")" = "$PLAIN" ] \
+     && grep -q 'strategy layer active' <<<"$out2"; then
+    ok "ctx-setup --strategy suggests git init for plain strategy folder and links after init"
+  else
+    bad "ctx-setup --strategy after git init rc=$rc2 $out2"
+  fi
+else
+  bad "ctx-setup --strategy plain folder rc=$rc/$rc_o $out ---- $out_o"
+fi
+
 # 7. All 5 z-str-* skills exist, and only write skills disable model invocation
 for s in z-str-init z-str-update z-str-next z-str-review z-str-check; do
   [ -f "$SRC/skills/$s/SKILL.md" ] || bad "missing skill $s"

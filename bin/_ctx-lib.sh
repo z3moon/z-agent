@@ -269,21 +269,65 @@ CTX_DATA_EXCLUDES='**/00_playground/*
 # Playground files are never committed.
 CTX_PENDING=00_playground/.bootstrap-incomplete
 
-ctx_data_wired() {
+# Returns ok, unset, stale (another or moved z-agent clone's .githooks), or custom.
+ctx_hooks_state() {
+  local want cur local_cur cur_path want_path
+  want="$(ctx_hooks_path)"
+  cur="$(git -C "$CTX_DATA" config core.hooksPath 2>/dev/null || true)"
+  if [ "$cur" = "$want" ]; then
+    echo ok
+    return 0
+  fi
+  [ -n "$cur" ] || { echo unset; return 0; }
+  case "$cur" in
+    "~"|"~/"*) cur_path="$HOME${cur#\~}" ;;
+    /*) cur_path="$cur" ;;
+    *) cur_path="$CTX_DATA/$cur" ;;
+  esac
+  want_path="$CTX_CODE/.githooks"
+  if [ -d "$cur_path" ] && [ -d "$want_path" ] \
+      && [ "$(cd "$cur_path" 2>/dev/null && pwd -P)" = "$(cd "$want_path" 2>/dev/null && pwd -P)" ]; then
+    echo ok
+    return 0
+  fi
+  local_cur="$(git -C "$CTX_DATA" config --local core.hooksPath 2>/dev/null || true)"
+  if [ -n "$local_cur" ] && [ "$local_cur" = "$cur" ]; then
+    case "$local_cur" in
+      .githooks|*/.githooks)
+        if [ ! -e "$cur_path" ] || [ -f "$(dirname "$cur_path")/bin/ctx-init" ]; then
+          echo stale
+          return 0
+        fi ;;
+    esac
+  fi
+  echo custom
+}
+
+ctx_excludes_wired() {
   local line
-  [ "$(git -C "$CTX_DATA" config core.hooksPath || true)" = "$(ctx_hooks_path)" ] || return 1
   while IFS= read -r line; do
     grep -qxF -- "$line" "$CTX_DATA/.git/info/exclude" 2>/dev/null || return 1
   done <<<"$CTX_DATA_EXCLUDES"
 }
 
-ctx_wire_data_repo() {
+ctx_wire_excludes() {
   local line ex="$CTX_DATA/.git/info/exclude"
-  git -C "$CTX_DATA" config core.hooksPath "$(ctx_hooks_path)"
   mkdir -p "$(dirname "$ex")"
   while IFS= read -r line; do
     grep -qxF -- "$line" "$ex" 2>/dev/null || printf '%s\n' "$line" >>"$ex"
   done <<<"$CTX_DATA_EXCLUDES"
+}
+
+ctx_data_wired() {
+  [ "$(ctx_hooks_state)" = ok ] && ctx_excludes_wired
+}
+
+# Set core.hooksPath only when unset or pointing at another or moved clone's .githooks.
+ctx_wire_data_repo() {
+  case "$(ctx_hooks_state)" in
+    unset|stale) git -C "$CTX_DATA" config core.hooksPath "$(ctx_hooks_path)" ;;
+  esac
+  ctx_wire_excludes
 }
 
 # Scoped commit (ctx_git_commit_scoped <repo-rel-path> <message> [extra-paths...]).
