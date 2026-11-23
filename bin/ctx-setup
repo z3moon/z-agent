@@ -232,15 +232,22 @@ fi
 echo
 CODE_LINK="$HOME/.config/z-agent/.code"
 code_real="$(cd "$CODE_LINK" 2>/dev/null && pwd -P || true)"
+# ctx-install exits 3 when everything else is installed but Codex cannot load the rules.
+installed() {
+  case "$1" in
+    0) ok "rules, skills, and hooks installed (any WARN lines above were intentionally skipped; notify the user)" ;;
+    3) warn "Codex rules NOT loaded, so Codex sessions run without the HANDOFF rules (agent_context.md) and the publishing-approval rule (publishing_approval.md). Everything else is installed (any other WARN lines above were intentionally skipped; notify the user)" ;;
+    *) return 1 ;;
+  esac
+}
 if [ "$DO_INSTALL" -eq 1 ]; then
   if [ -L "$CODE_LINK" ] && [ -e "$CODE_LINK" ] && [ "$code_real" != "$CTX_CODE" ]; then
     bad "$CODE_LINK points to another clone ($(readlink "$CODE_LINK")); skipped install. To switch to this clone, confirm with the user, remove that symlink, and retry"
   elif [ -e "$CODE_LINK" ] && [ ! -L "$CODE_LINK" ]; then
     bad "$CODE_LINK exists as a regular file or directory; skipped install"
-  elif "$CTX_BIN/ctx-install" ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}; then
-    ok "rules, skills, and hooks installed (any WARN lines above were intentionally skipped; notify the user)"
   else
-    bad "failed to install rules, skills, and hooks"
+    "$CTX_BIN/ctx-install" ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}
+    installed $? || bad "failed to install rules, skills, and hooks"
   fi
 else
   if [ -L "$CODE_LINK" ] && [ ! -e "$CODE_LINK" ]; then
@@ -249,10 +256,9 @@ else
     warn "sessions use another clone ($(readlink "$CODE_LINK")). To switch to this clone, confirm with the user, remove $CODE_LINK, and run $CTX_BIN/ctx-setup --install"
   elif [ -e "$CODE_LINK" ] && [ ! -L "$CODE_LINK" ]; then
     bad "$CODE_LINK exists as a regular file or directory. Leaving untouched"
-  elif "$CTX_BIN/ctx-install" --check; then
-    ok "rules, skills, and hooks installed (any WARN lines above were intentionally skipped; notify the user)"
   else
-    warn "rules, skills, and hooks are not installed or incomplete. Ask the user and run $CTX_BIN/ctx-setup --install"
+    "$CTX_BIN/ctx-install" --check
+    installed $? || warn "rules, skills, and hooks are not installed or incomplete. Ask the user and run $CTX_BIN/ctx-setup --install"
   fi
 fi
 

@@ -30,6 +30,10 @@ Install targets
   Skills  ~/.gemini/config/skills, ~/.claude/skills, ~/.agents/skills
   Hooks   ~/.gemini/config/hooks.json, ~/.claude/settings.json, ~/.codex/hooks.json
           (unrelated entries are preserved byte-for-byte)
+
+Codex reads the rules only through the block in ~/.codex/AGENTS.md. If that file is a symlink whose target
+has no z-agent block, ctx-install leaves it untouched, reports the Codex rules NOT loaded, and exits 3
+(with or without --check, unless --check exits 1).
 """
 # Link individual rules and skills rather than parent directories so other sources coexist cleanly.
 # Codex only loads .rules policy files from ~/.codex/rules, so .md rules are referenced via ~/.codex/AGENTS.md.
@@ -170,10 +174,11 @@ def modules_for(tool, on, off):
     return (have | on) - off, first
 
 
-def report_modules(tool, want, first):
+def report_modules(tool, want, first, loaded=True):
     on = ", ".join(m for m in sorted(MODULES) if m in want) or "none"
     off = ", ".join(m for m in sorted(MODULES) if m not in want) or "none"
-    report("INFO", "%s modules: on %s · off %s%s" % (TOOLS[tool][0], on, off, " (first install)" if first else ""))
+    state = ("on %s · off %s" if loaded else "not loaded (enabled %s · off %s)") % (on, off)
+    report("INFO", "%s modules: %s%s" % (TOOLS[tool][0], state, " (first install)" if first else ""))
 
 
 def install_code_link():
@@ -277,6 +282,14 @@ def codex_block(names):
             "%s\n%s\n" % (BEGIN, files, END))
 
 
+def codex_rules_unloaded():
+    """Return True if ~/.codex/AGENTS.md is a symlink whose target has no z-agent block."""
+    path = os.path.expanduser(CODEX_MD)
+    if not os.path.islink(path):
+        return False
+    return not BLOCK.search(open(path).read() if os.path.exists(path) else "")
+
+
 def install_codex_md(names):
     path = os.path.expanduser(CODEX_MD)
     block = codex_block(names)
@@ -285,9 +298,13 @@ def install_codex_md(names):
         text = open(path).read() if os.path.exists(path) else ""
         if block in text:
             report("OK", "Codex: %s block" % CODEX_MD)
+        elif not BLOCK.search(text):
+            report("WARN", "Codex: rules NOT loaded. %s is a symlink to %s without a z-agent block, the only "
+                   "path Codex has to these rules. Leaving the link target untouched. To load them, confirm with "
+                   "the user and add the block below to the link target.\n%s" % (CODEX_MD, os.readlink(path), block))
         else:
-            report("WARN", "Codex: %s is a symlink to %s; leaving untouched. To enable rules in Codex, "
-                   "confirm with the user and add the block below to the link target.\n%s"
+            report("WARN", "Codex: %s is a symlink to %s whose z-agent block is out of date; leaving untouched. "
+                   "To update it, confirm with the user and replace that block in the link target with the block below.\n%s"
                    % (CODEX_MD, os.readlink(path), block))
         return
     text = open(path).read() if os.path.exists(path) else ""
@@ -585,11 +602,14 @@ def main():
     report_tools(tools, bool(chosen))
     drop = [MODULES[m] for m in sorted(off)]
     has_strategy = os.path.isdir(os.path.join(ROOT, ".strategy"))
+    # Install never edits a symlink target, so only the user can fix this.
+    # ctx-setup reads exit 3 to tell it apart from TODO.
+    unloaded = "codex" in tools and codex_rules_unloaded()
     rules = {}
     for t in tools:
         # Inspect existing links before writing so first-install defaults apply accurately.
         want, first = modules_for(t, on, off)
-        report_modules(t, want, first)
+        report_modules(t, want, first, not (t == "codex" and unloaded))
         if has_strategy and "strategy" not in want:
             report("WARN", "%s: strategy layer is configured, but the strategy module is off. Enable with %s --with strategy"
                    % (TOOLS[t][0], short(os.path.join(ROOT, "bin", "ctx-install"))))
@@ -601,7 +621,7 @@ def main():
         install_hook(t)
     for t in tools:
         install_dir(TOOLS[t][0], TOOLS[t][3], "skills", skill_names())
-    sys.exit(1 if check and dirty else 0)
+    sys.exit(1 if check and dirty else 3 if unloaded else 0)
 
 
 if __name__ == "__main__":

@@ -311,13 +311,27 @@ printf '# cfg\n' > "$H/elsewhere/AGENTS.md"
 ln -s ../elsewhere/AGENTS.md "$H/.codex/AGENTS.md"
 ln -s ../elsewhere/rules "$H/.claude/rules"
 out=$(HOME=$H "$BIN/ctx-install" 2>&1); rc=$?
-if [ $rc -eq 0 ] && [ "$(cat "$H/elsewhere/AGENTS.md")" = "# cfg" ] \
+if [ $rc -eq 3 ] && [ "$(cat "$H/elsewhere/AGENTS.md")" = "# cfg" ] \
    && [ -z "$(ls "$H/elsewhere/rules")" ] && grep -q 'symlink' <<<"$out"; then
   ok "protects symlinked AGENTS.md and rules directories"; else bad "symlink protect rc=$rc $out"; fi
 out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
-HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
-if [ $rc -eq 0 ] && grep -q '^WARN' <<<"$out" && [ "$(cat "$H/elsewhere/AGENTS.md")" = "# cfg" ]; then
-  ok "symlink warnings do not fail --check"; else bad "symlink warn rc=$rc $out"; fi
+if [ $rc -eq 3 ] && grep -qx 'INFO Codex modules: not loaded (enabled publishing_approval · off strategy)' <<<"$out" \
+   && grep -q '^WARN Codex: rules NOT loaded\. ~/\.codex/AGENTS\.md is a symlink to \.\./elsewhere/AGENTS\.md' <<<"$out" \
+   && [ "$(cat "$H/elsewhere/AGENTS.md")" = "# cfg" ]; then
+  ok "symlinked Codex AGENTS.md without a block reports rules NOT loaded and exits 3"; else bad "codex not loaded rc=$rc $out"; fi
+sed -n '/^<!-- z-agent:begin/,/^<!-- z-agent:end -->$/p' <<<"$out" >>"$H/elsewhere/AGENTS.md"
+cp "$H/elsewhere/AGENTS.md" "$S/cfg.1"
+out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1; rc2=$?
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && grep -qx 'INFO Codex modules: on publishing_approval · off strategy' <<<"$out" \
+   && grep -qx 'OK   Codex: ~/.codex/AGENTS.md block' <<<"$out" && grep -q '^WARN Claude: ~/.claude/rules is a directory symlink' <<<"$out" \
+   && cmp -s "$S/cfg.1" "$H/elsewhere/AGENTS.md"; then
+  ok "block in the link target loads Codex rules, and other symlink warnings do not fail --check"; else bad "symlink warn rc=$rc/$rc2 $out"; fi
+out=$(HOME=$H "$BIN/ctx-install" --with strategy 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qx 'INFO Codex modules: on publishing_approval, strategy · off none' <<<"$out" \
+   && grep -q '^WARN Codex: ~/\.codex/AGENTS\.md is a symlink to \.\./elsewhere/AGENTS\.md whose z-agent block is out of date' <<<"$out" \
+   && ! grep -q 'NOT loaded' <<<"$out" && cmp -s "$S/cfg.1" "$H/elsewhere/AGENTS.md"; then
+  ok "an older block in the link target is reported out of date, not NOT loaded"; else bad "codex stale block rc=$rc $out"; fi
 
 # Direct rule link migrates through .code
 H=$S/legacy; mkdir -p "$H/dev" "$H/.gemini/config/rules"

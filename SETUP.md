@@ -80,6 +80,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | `FAIL git user.name / user.email` | Ask for name, email, and scope (repo / global) and configure |
 | `WARN env ...` | A test override (`Z_AGENT_CONTEXT`, `Z_AGENT_STRATEGY`) or retired variable is set. Unset for normal use |
 | `WARN ... strategy module is off` | `.strategy` is linked while the `strategy` rule module is disabled. Run `ctx-install --with strategy` |
+| `WARN Codex rules NOT loaded` | `~/.codex/AGENTS.md` is a symlink (e.g., managed by dotfiles) whose target has no z-agent block, so Codex sessions run without any z-agent rule. Tell the user; changing the link target needs their approval |
 | `WARN GitHub SSH` | Only needed for `git push`; safe to ignore for local-only use |
 | `INFO strategy repo linked ..., not initialized yet` | Remind the user to run `/z-str-init` (`$z-str-init` in Codex) with plain text or `.md`/`.csv` files |
 
@@ -101,6 +102,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 
 - **Optional modules.** `strategy` (`agent_strategy.md`) and `publishing_approval` (`publishing_approval.md`, default on first install) are linked only when enabled; `agent_context.md` is always linked. Installed symlinks per tool are the state.
 - **SessionStart hook.** Runs `~/.config/z-agent/.code/bin/ctx-hook <tool>` with a 6-second timeout. Unrelated entries in the same JSON file are preserved byte-for-byte. Logs go to `~/.local/state/z-agent/hook.log`.
+- **Codex rules.** Codex reads the rules only through the block in `~/.codex/AGENTS.md`. If that file is a symlink, `ctx-install` leaves its target untouched and prints the block. When the target has no z-agent block, it reports `Codex: rules NOT loaded` (module line `not loaded`) and exits 3.
 - **Skills.** Write-gated skills (`/z-ctx-on`, `/z-str-init`, `/z-str-update`) are user-invoked only (`disable-model-invocation: true` / `allow_implicit_invocation: false`). Read-only and confirmation-gated skills (`/z-ctx-off`, `/z-ctx-archive`, `/z-str-next`, `/z-str-review`, `/z-str-check`) can also be triggered by natural-language requests.
 - **`--uninstall`** removes only symlinks, the Codex block, hook entries, and `~/.config/z-agent/.code`. `.context`, `.strategy`, and all data repos stay untouched.
 

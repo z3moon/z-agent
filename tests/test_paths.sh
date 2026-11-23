@@ -206,6 +206,19 @@ out=$(setup3 "$C8/bin/ctx-setup" --with strategy); rc=$?
 if [ $rc -ne 0 ] && grep -q -- '--install' <<<"$out"; then
   ok "--with requires --install"; else bad "--with alone rc=$rc $out"; fi
 
+H4=$S/home4; mkdir -p "$H4/.codex" "$H4/dot"
+printf '# dotfiles\n' > "$H4/dot/AGENTS.md"; ln -s ../dot/AGENTS.md "$H4/.codex/AGENTS.md"
+C9=$S/c9; mkcode "$C9"; ln -s "$S/data3" "$C9/.context"
+out=$(HOME=$H4 "$C9/bin/ctx-setup" --install 2>&1); rc=$?
+out2=$(HOME=$H4 "$C9/bin/ctx-setup" 2>&1); rc2=$?
+good=1
+for o in "$out" "$out2"; do
+  grep -q '^WARN Codex rules NOT loaded, so Codex sessions run without the HANDOFF rules (agent_context.md) and the publishing-approval rule (publishing_approval.md)' <<<"$o" || good=0
+  ! grep -qE '^OK   rules, skills, and hooks installed|not installed or incomplete|^FAIL' <<<"$o" || good=0
+done
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ $good -eq 1 ] && [ "$(cat "$H4/dot/AGENTS.md")" = "# dotfiles" ]; then
+  ok "ctx-setup reports Codex rules that cannot load as WARN with the consequence"; else bad "codex not loaded rc=$rc/$rc2 $out ---- $out2"; fi
+
 # rev-parse path options must pass --path-format=absolute
 relpath_calls() {
   grep -nE 'rev-parse.*[^A-Za-z0-9_-]--(git-dir|git-common-dir|git-path)([^A-Za-z0-9_-]|$)' "$@" \
