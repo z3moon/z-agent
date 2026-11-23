@@ -255,13 +255,14 @@ if [ $rc -eq 0 ] && [ -L "$H/.claude/rules/agent_strategy.md" ] && [ ! -e "$H/.g
    && [ ! -e "$H/.codex/rules/agent_strategy.md" ] && ! grep -q agent_strategy "$H/.codex/AGENTS.md"; then
   ok "--tools scopes --with to selected tool"; else bad "--tools --with rc=$rc $out"; fi
 
-# No detected tools installs only .code
+# No detected tools installs only .code, and --check exits 1
 H=$S/none; mkdir -p "$H"
 out=$(HOME=$H "$BIN/ctx-install" 2>&1); rc=$?
 out2=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc2=$?
-if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ "$(readlink "$H/.config/z-agent/.code")" = "$root" ] \
-   && [ -z "$(ls -A "$H" | grep -vx .config)" ] && grep -q '^WARN no tools detected' <<<"$out"; then
-  ok "installs only .code when no tools are detected"; else bad "no tools rc=$rc/$rc2 $out $out2"; fi
+if [ $rc -eq 0 ] && [ $rc2 -eq 1 ] && [ "$(readlink "$H/.config/z-agent/.code")" = "$root" ] \
+   && [ -z "$(ls -A "$H" | grep -vx .config)" ] && grep -q '^WARN no tools detected' <<<"$out" \
+   && grep -q '^WARN no tools detected' <<<"$out2"; then
+  ok "installs only .code when no tools are detected and fails --check"; else bad "no tools rc=$rc/$rc2 $out $out2"; fi
 
 H=$S/codexonly; mkdir -p "$H/.codex"
 out=$(HOME=$H "$BIN/ctx-install" 2>&1); rc=$?
@@ -388,6 +389,110 @@ out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
 out2=$(HOME=$H "$BIN/ctx-install" 2>&1); rc2=$?
 if [ $rc -ne 0 ] && [ $rc2 -eq 0 ] && grep -q 'z-old' <<<"$out" && [ ! -L "$H/.claude/skills/z-old" ]; then
   ok "cleans up deleted skill symlinks"; else bad "deleted skill rc=$rc/$rc2 $out $out2"; fi
+
+# Shadowed or other-clone links fail --check while staying untouched
+H=$S/oldlink; tools3 "$H"
+mkdir -p "$S/oldclone/rules" "$H/elsewhere/other"
+printf 'old\n' >"$S/oldclone/rules/$first"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+ln -sfn "$S/oldclone/rules/$first" "$H/.claude/rules/$first"
+out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
+out2=$(HOME=$H "$BIN/ctx-install" 2>&1); rc2=$?
+rm -f "$S/oldclone/rules/$first"
+out3=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc3=$?
+if [ $rc -eq 1 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 1 ] \
+   && [ "$(readlink "$H/.claude/rules/$first")" = "$S/oldclone/rules/$first" ] \
+   && grep -q "^WARN Claude: ~/.claude/rules/$first points elsewhere" <<<"$out" \
+   && grep -q "^WARN Claude: ~/.claude/rules/$first points elsewhere" <<<"$out3"; then
+  ok "--check fails on live or broken other-clone rule link while install leaves it untouched"
+else
+  bad "other-clone rule link rc=$rc/$rc2/$rc3 $out $out2 $out3"
+fi
+
+rm -f "$H/.claude/rules/$first"
+printf 'copied\n' >"$H/.claude/rules/$first"
+out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1; rc2=$?
+rm -f "$H/.claude/rules/$first"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+ln -sfn "$H/elsewhere/other" "$H/.gemini/config/skills/$sfirst"
+out3=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc3=$?
+if [ $rc -eq 1 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 1 ] \
+   && grep -q "^WARN Claude: ~/.claude/rules/$first already exists as a regular file or directory" <<<"$out" \
+   && grep -q "^WARN Antigravity: ~/.gemini/config/skills/$sfirst points elsewhere" <<<"$out3" \
+   && [ "$(readlink "$H/.gemini/config/skills/$sfirst")" = "$H/elsewhere/other" ]; then
+  ok "--check fails on shadowed regular rule file and other-target skill link"
+else
+  bad "shadowed rule/skill rc=$rc/$rc2/$rc3 $out $out3"
+fi
+
+# Stale links into legacy or other clones fail --check; dotfiles and companion extensions pass
+H=$S/stale; tools3 "$H"
+mkdir -p "$H/.agents/rules" "$H/dev/z-agent-ext/rules" "$H/.config/z-agent-ext" "$S/other-copy/rules"
+printf 'dot\n' >"$H/.agents/rules/cfg.md"
+printf 'ext\n' >"$H/dev/z-agent-ext/rules/agent_context_ext.md"
+ln -s "$H/dev/z-agent-ext" "$H/.config/z-agent-ext/.code"
+printf 'core\n' >"$S/other-copy/rules/$first"
+printf 'strat\n' >"$S/other-copy/rules/agent_strategy.md"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+ln -s ../../.agents/rules/cfg.md "$H/.claude/rules/cfg.md"
+ln -s "$H/dev/z-agent-ext/rules/agent_context_ext.md" "$H/.claude/rules/agent_context_ext.md"
+ln -s "$H/.config/z-agent-ext/.code/rules/agent_context_ext.md" "$H/.codex/rules/agent_context_ext.md"
+out0=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc0=$?
+
+ln -s "$H/.config/agent-context/.code/rules/agent_context_legacy.md" "$H/.claude/rules/agent_context_legacy.md"
+out1=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc1=$?
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1; rc1i=$?
+kept1=$( [ -L "$H/.claude/rules/agent_context_legacy.md" ] && echo 1 || echo 0 )
+rm -f "$H/.claude/rules/agent_context_legacy.md"
+
+ln -s "$S/other-copy/rules/agent_strategy.md" "$H/.claude/rules/agent_strategy.md"
+out2=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc2=$?
+rm -f "$H/.claude/rules/agent_strategy.md"
+
+ln -s "$H/dev/z-agent-context/skills/z-ctx-old" "$H/.claude/skills/z-ctx-old"
+out3=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc3=$?
+rm -f "$H/.claude/skills/z-ctx-old"
+
+ln -s "$H/worktrees/z-agent/w-old/rules/old_rule.md" "$H/.claude/rules/old_rule.md"
+out4=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc4=$?
+rm -f "$H/.claude/rules/old_rule.md"
+
+ln -s "$H/gone/agent_strategy.md" "$H/.claude/rules/agent_strategy.md"
+out5=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc5=$?
+rm -f "$H/.claude/rules/agent_strategy.md"
+
+out6=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc6=$?
+if [ $rc0 -eq 0 ] && [ $rc1 -eq 1 ] && [ $rc1i -eq 0 ] && [ "$kept1" = 1 ] \
+   && [ $rc2 -eq 1 ] && [ $rc3 -eq 1 ] && [ $rc4 -eq 1 ] && [ $rc5 -eq 1 ] && [ $rc6 -eq 0 ] \
+   && grep -q 'agent_context_legacy.md points to another or legacy clone' <<<"$out1" \
+   && grep -q 'agent_strategy.md points to another or legacy clone' <<<"$out2" \
+   && grep -q 'z-ctx-old points to another or legacy clone' <<<"$out3" \
+   && grep -q 'old_rule.md points to another or legacy clone' <<<"$out4" \
+   && grep -q 'agent_strategy.md points to a missing path' <<<"$out5"; then
+  ok "--check flags stale legacy/other-clone links without false positives on dotfiles or companion extensions"
+else
+  bad "stale links rc=$rc0/$rc1/$rc1i/$kept1/$rc2/$rc3/$rc4/$rc5/$rc6 [$out0] [$out1] [$out2] [$out3] [$out4] [$out5]"
+fi
+
+# Exit code 1 takes precedence over exit code 3 (Codex rules not loaded)
+H=$S/prec; mkdir -p "$H/.claude" "$H/.codex" "$H/elsewhere" "$S/oldprec/rules"
+printf '# cfg\n' >"$H/elsewhere/AGENTS.md"
+ln -s ../elsewhere/AGENTS.md "$H/.codex/AGENTS.md"
+printf 'old\n' >"$S/oldprec/rules/$first"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+HOME=$H "$BIN/ctx-install" --check >/dev/null 2>&1; rc_base=$?
+ln -sfn "$S/oldprec/rules/$first" "$H/.claude/rules/$first"
+HOME=$H "$BIN/ctx-install" --check >/dev/null 2>&1; rc_both=$?
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1; rc_inst=$?
+rm -f "$H/.claude/rules/$first"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+HOME=$H "$BIN/ctx-install" --check >/dev/null 2>&1; rc_after=$?
+if [ $rc_base -eq 3 ] && [ $rc_both -eq 1 ] && [ $rc_inst -eq 3 ] && [ $rc_after -eq 3 ]; then
+  ok "--check exit 1 takes precedence over exit 3 when old-clone link and unloaded Codex coexist"
+else
+  bad "precedence rc=$rc_base/$rc_both/$rc_inst/$rc_after"
+fi
 
 # Uninstall removes only our links, Codex block, hook entries, and .code
 C=$S/code; mkdir -p "$C" "$S/data" "$S/strat"

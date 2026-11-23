@@ -5,7 +5,8 @@ Usage
   ctx-install [--check | --uninstall] [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]
 
   No flags     Detect installed tools and install. Creates missing target directories.
-  --check      Report status without modifying files. Exits 1 if installation needs changes.
+  --check      Report status without modifying files. Exits 1 when no tools are detected or when
+               links or hooks are missing, drifted, shadowed, or point to another or legacy clone.
   --uninstall  Remove only links, Codex block, SessionStart hook entries, and ~/.config/z-agent/.code
                managed by this clone. Keeps .context/.strategy and data files untouched.
                Refuses to modify anything and exits 1 if .code points to another clone.
@@ -69,6 +70,8 @@ TOOLS = {
     "codex": ("Codex", ("~/.codex",), "~/.codex/rules", "~/.agents/skills"),
 }
 ORDER = ("antigravity", "claude", "codex")
+CLONE_DIRS = ("z-agent", "agent-context", "z-agent-context")
+LEGACY_CONFIG_DIRS = ("agent-context", "z-agent-context")
 CODEX_MD = "~/.codex/AGENTS.md"
 BEGIN = "<!-- z-agent:begin (managed by ctx-install; do not edit) -->"
 END = "<!-- z-agent:end -->"
@@ -86,7 +89,7 @@ changed = False
 
 
 def report(kind, msg):
-    # Only TODO (fixable by install) fails --check; WARN marks intentionally skipped user files.
+    # TODO fails --check with exit 1; WARN leaves --check passing.
     global dirty, changed
     if kind == "TODO":
         dirty = True
@@ -158,7 +161,7 @@ def report_tools(tools, chosen):
         skipped = ", ".join("%s (missing %s)" % (TOOLS[t][0], " / ".join(TOOLS[t][1])) for t in ORDER if t not in tools)
         report("INFO", "tools: %s (detected by config dir)%s" % (names, ". skipped: " + skipped if skipped else ""))
     else:
-        report("WARN", "no tools detected (missing %s). Run a tool once and retry, or pass --tools"
+        report("TODO", "no tools detected (missing %s). Run a tool once and retry, or pass --tools"
                % ", ".join(p for t in ORDER for p in TOOLS[t][1]))
 
 
@@ -213,6 +216,36 @@ def install_code_link():
     return True
 
 
+def is_other_clone_link(link, kind):
+    """Return True if a symlink points into another or legacy z-agent clone."""
+    raw = os.readlink(link)
+    target = os.path.normpath(os.path.join(os.path.dirname(link), raw))
+    if os.path.basename(os.path.dirname(target)) != kind:
+        return False
+    parent = os.path.dirname(os.path.dirname(target))
+    code_parent = os.path.join(os.path.realpath(os.path.dirname(CODE_LINK)), ".code")
+    if parent in (CODE_LINK, code_parent):
+        return False
+    real = os.path.realpath(link)
+    real_parent = os.path.dirname(os.path.dirname(real)) if os.path.basename(os.path.dirname(real)) == kind else ""
+    if real_parent == ROOT:
+        return False
+    for p in (parent, real_parent):
+        if not p:
+            continue
+        base = os.path.basename(p)
+        up = os.path.basename(os.path.dirname(p))
+        if base == ".code" and up in LEGACY_CONFIG_DIRS:
+            return True
+        if base in CLONE_DIRS:
+            return True
+        if up in CLONE_DIRS and os.path.basename(os.path.dirname(os.path.dirname(p))) == "worktrees":
+            return True
+        if os.path.isfile(os.path.join(p, "rules", CORE)) or os.path.isfile(os.path.join(p, "bin", "ctx-install")):
+            return True
+    return False
+
+
 def install_dir(tool, target, kind, names, drop=()):
     src_dir, what = (RULES, "rule") if kind == "rules" else (SKILLS, "skill")
     d = os.path.expanduser(target)
@@ -236,7 +269,7 @@ def install_dir(tool, target, kind, names, drop=()):
                 report("OK", shown)
                 continue
             if os.path.realpath(link) != os.path.realpath(src):
-                report("WARN", "%s points elsewhere (%s). Leaving untouched" % (shown, os.readlink(link)))
+                report("TODO", "%s points elsewhere (%s). Leaving untouched" % (shown, os.readlink(link)))
                 continue
             # Migrate legacy direct clone links through .code so moving the clone only updates one symlink.
             if check:
@@ -246,7 +279,7 @@ def install_dir(tool, target, kind, names, drop=()):
                 os.symlink(want, link)
                 report("FIX", "%s -> relinked through .code" % shown)
         elif os.path.exists(link):
-            report("WARN", "%s already exists as a regular file or directory. Leaving untouched" % shown)
+            report("TODO", "%s already exists as a regular file or directory. Leaving untouched" % shown)
         elif check:
             report("TODO", "%s not installed" % shown)
         else:
@@ -263,10 +296,10 @@ def install_dir(tool, target, kind, names, drop=()):
             os.remove(link)
             report("FIX", "%s: removed %s/%s (disabled module)" % (tool, target, name))
 
-    # Clean up stale links whose source rule or skill was deleted from this repo.
+    # Clean up links to deleted entries here and flag links into other or legacy clones.
     for name in sorted(os.listdir(d)):
         link = os.path.join(d, name)
-        if not os.path.islink(link) or name in names:
+        if not os.path.islink(link) or name in names or (name in drop and ours(link, kind)):
             continue
         real = os.path.realpath(link)
         if os.path.dirname(real) == os.path.realpath(src_dir) and not os.path.exists(real):
@@ -275,6 +308,12 @@ def install_dir(tool, target, kind, names, drop=()):
             else:
                 os.remove(link)
                 report("FIX", "%s: removed %s/%s (deleted %s)" % (tool, target, name, what))
+        elif is_other_clone_link(link, kind):
+            report("TODO", "%s: %s/%s points to another or legacy clone (%s). Leaving untouched"
+                   % (tool, target, name, os.readlink(link)))
+        elif kind == "rules" and name in MODULES.values() and not os.path.exists(link):
+            report("TODO", "%s: %s/%s points to a missing path (%s). Leaving untouched"
+                   % (tool, target, name, os.readlink(link)))
 
 
 def codex_block(names):

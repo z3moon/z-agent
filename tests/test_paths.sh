@@ -284,6 +284,17 @@ done
 if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ $good -eq 1 ] && [ "$(cat "$H4/dot/AGENTS.md")" = "# dotfiles" ]; then
   ok "ctx-setup reports Codex rules that cannot load as WARN with the consequence"; else bad "codex not loaded rc=$rc/$rc2 $out ---- $out2"; fi
 
+H5=$S/home5; mkdir -p "$H5"
+HOME=$H5 "$C9/bin/ctx-install" >/dev/null 2>&1
+out=$(HOME=$H5 "$C9/bin/ctx-setup" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q '^WARN no tools detected' <<<"$out" \
+   && grep -q '^WARN rules, skills, and hooks are not installed or incomplete' <<<"$out" \
+   && ! grep -q '^OK   rules, skills, and hooks installed' <<<"$out"; then
+  ok "ctx-setup warns instead of OK when no tools are detected"
+else
+  bad "no tools setup rc=$rc $out"
+fi
+
 # rev-parse path options must pass --path-format=absolute
 relpath_calls() {
   grep -nE 'rev-parse.*[^A-Za-z0-9_-]--(git-dir|git-common-dir|git-path)([^A-Za-z0-9_-]|$)' "$@" \
