@@ -2,12 +2,13 @@
 # Bootstrap a context directory and create the .agent-context symlink. Idempotent.
 #
 # Usage
-#   ctx-init [--main-branch <branch>] [--existing continue|keep]
+#   ctx-init [--main-branch <branch>] [--existing continue|keep|fresh]
 #   ctx-init --on [--topic <topic>] [--main-branch <branch>]
 #   ctx-init --off
 #
 #   In a linked worktree, creates a context named after the worktree directory; outside one, skips.
-#   --existing  User choice when an unlinked worktree meets a same-name context (continue or keep).
+#   --existing  User choice when an unlinked worktree meets a same-name context (continue or keep)
+#               or an archived context of this checkout (fresh).
 #   --on        Enable dir mode outside a worktree and create or join a topic (default main).
 #   --off       Remove the dir-mode .agent-context symlink while keeping all topics intact.
 set -euo pipefail
@@ -22,13 +23,13 @@ while [ $# -gt 0 ]; do
     --main-branch) [ $# -ge 2 ] || die "--main-branch requires a branch name."; MAIN="$2"; shift 2 ;;
     --on|--off) [ -z "$MODE" ] || die "pass only one of --on or --off."; MODE="${1#--}"; shift ;;
     --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
-    --existing) [ $# -ge 2 ] || die "--existing requires continue or keep."; EXISTING="$2"; shift 2 ;;
+    --existing) [ $# -ge 2 ] || die "--existing requires continue, keep, or fresh."; EXISTING="$2"; shift 2 ;;
     *) die "unknown argument: $1 (see usage in $0 header)" ;;
   esac
 done
 [ -z "$TOPIC" ] || [ "$MODE" = on ] || die "--topic requires --on."
 [ -z "$MAIN" ] || [ "$MODE" != off ] || die "--off does not accept other arguments."
-case "$EXISTING" in ""|continue|keep) ;; *) die "--existing must be continue or keep: $EXISTING" ;; esac
+case "$EXISTING" in ""|continue|keep|fresh) ;; *) die "--existing must be continue, keep, or fresh: $EXISTING" ;; esac
 [ -z "$EXISTING" ] || [ -z "$MODE" ] || die "--existing cannot be combined with --on or --off."
 
 if ctx_is_linked_worktree; then
@@ -78,12 +79,28 @@ if [ -z "$MODE" ]; then
           *) die "context $CTX_WS/$NAME already exists (branch $(ctx_fm_get "$CTX_DIR/HANDOFF.md" branch)). This worktree (branch $(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD)) has no link, so nothing was written.
   Ask the user how to proceed and run the chosen command.
     continue here              : $CTX_BIN/ctx-init --existing continue
-    archive and fresh          : $CTX_BIN/ctx-archive -w $CTX_WS $NAME --merged|--abandoned, then $CTX_BIN/ctx-init
+    archive and fresh          : $CTX_BIN/ctx-archive -w $CTX_WS $NAME --merged|--abandoned, then $CTX_BIN/ctx-init --existing fresh
     keep and fresh ($KEEP_NAME): $CTX_BIN/ctx-init --existing keep" ;;
         esac ;;
+      *)
+        # Ask before a fresh start would leave this checkout's archived history unnoticed.
+        ARCH="$(ctx_archived "$CTX_WS_DIR" "$NAME" "$CTX_WORKTREE")"
+        if [ -n "$ARCH" ]; then
+          [ "$EXISTING" = fresh ] || die "an archived context matches this worktree (same path or branch), so nothing was written.
+$(sed 's/^/  /' <<<"$ARCH")
+  Ask the user whether to start a fresh context here.
+    Yes: $CTX_BIN/ctx-init --existing fresh
+    No : run nothing. The archived context stays where it is."
+          KEPT=""
+          while IFS= read -r d; do KEPT="${KEPT:+$KEPT, }_archive/${d##*/}"; done <<<"$ARCH"
+          STATE="new context, keeping $KEPT"
+        fi ;;
     esac
   fi
-  [ -z "$EXISTING" ] || [ -n "$STATE" ] || die "--existing is only used when an unlinked worktree meets an existing context of the same name. Retry without --existing."
+  case "$EXISTING" in
+    ""|fresh) ;;
+    *) [ -n "$STATE" ] || die "--existing is only used when an unlinked worktree meets an existing context of the same name. Retry without --existing." ;;
+  esac
 else
   ctx_resolve_dir
   ROOT="$CTX_ROOT"

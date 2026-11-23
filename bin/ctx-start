@@ -3,16 +3,17 @@
 # Enforces an output budget (9000 bytes, 240 lines) so agent tools do not truncate the middle.
 # Blocks over budget spill into 00_playground/ctx-start-*.txt and are listed under Files to read.
 #
-# Usage  ctx-start [--session <conversation-ID>] [--topic <topic>] [--rebind] [--existing continue|keep]
+# Usage  ctx-start [--session <conversation-ID>] [--topic <topic>] [--rebind] [--existing continue|keep|fresh]
 #   --session   ID written to HANDOFF sessions (omitting generates YYYY-MM-DD-N).
 #   --topic     Topic to bind in dir mode (disallowed in worktrees).
 #   --rebind    Confirm moving an already-bound session ID to --topic (dir mode only).
-#   --existing  User choice when an unlinked worktree meets a same-name context (forwarded to ctx-init).
+#   --existing  User choice when an unlinked worktree meets a same-name or archived context (forwarded to ctx-init).
 #
 #   When user selection is needed, nothing is written and exit code is 0 with first line
 #     "ctx-start: choose a topic ..."
 #     "ctx-start: choose how to handle existing context ..."
 #     "ctx-start: confirm switching topic ..."
+#     "ctx-start: confirm starting fresh ..."
 set -uo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -28,11 +29,11 @@ while [ $# -gt 0 ]; do
     --session) [ $# -ge 2 ] || die "--session requires an ID."; SESSION="$2"; shift 2 ;;
     --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
     --rebind) REBIND=1; shift ;;
-    --existing) [ $# -ge 2 ] || die "--existing requires continue or keep."; EXISTING="$2"; shift 2 ;;
+    --existing) [ $# -ge 2 ] || die "--existing requires continue, keep, or fresh."; EXISTING="$2"; shift 2 ;;
     *) die "unknown argument: $1 (see usage in $0 header)" ;;
   esac
 done
-case "$EXISTING" in ""|continue|keep) ;; *) die "--existing must be continue or keep: $EXISTING" ;; esac
+case "$EXISTING" in ""|continue|keep|fresh) ;; *) die "--existing must be continue, keep, or fresh: $EXISTING" ;; esac
 [ "$REBIND" -eq 0 ] || [ -n "$TOPIC" ] || die "--rebind requires --topic."
 
 INIT_OUT=""
@@ -46,9 +47,17 @@ if ctx_is_linked_worktree; then
   [ -z "$TOPIC" ] || die "worktrees do not use topics (--topic $TOPIC): $PWD"
   WLINK="$(ctx_worktree_root)/.agent-context"
   if [ ! -e "$WLINK" ]; then
-    # Ask the user on a same-name worktree context (B5); let ctx-init fail on topic or non-context collisions.
-    if [ -z "$EXISTING" ] && [ ! -L "$WLINK" ] && [ "$( (ctx_resolve && ctx_same_name "$CTX_DIR") 2>/dev/null)" = worktree ]; then
+    # Ask the user on a same-name worktree context (B5) or an archived context of this checkout.
+    # Let ctx-init fail on topic or non-context collisions.
+    KIND="" ARCH=""
+    if [ -z "$EXISTING" ] && [ ! -L "$WLINK" ]; then
+      KIND="$( (ctx_resolve && ctx_same_name "$CTX_DIR") 2>/dev/null)"
+      [ -n "$KIND" ] || ARCH="$( (ctx_resolve && ctx_archived "$CTX_WS_DIR" "$CTX_BRANCH_DIR" "$CTX_WORKTREE") 2>/dev/null)"
+    fi
+    if [ "$KIND" = worktree ]; then
       MODE=existing
+    elif [ -n "$ARCH" ]; then
+      MODE=archived
     elif ! INIT_OUT="$("$CTX_BIN/ctx-init" ${EXISTING:+--existing "$EXISTING"} 2>&1)"; then
       printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
       exit 1
@@ -61,6 +70,14 @@ if ctx_is_linked_worktree; then
       "$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD 2>/dev/null)" "$CTX_WORKTREE" \
       "$(ctx_free_name "$CTX_WS_DIR" "$CTX_BRANCH_DIR")" "$CTX_WS" "$CTX_BRANCH_DIR")"
     # No context link exists yet, so spill oversized blocks into the workspace playground.
+    SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WS_DIR" CTX_DIR="$CTX_WS_DIR"
+  elif [ "$MODE" = archived ]; then
+    # First line is the checkout, then one line per matching archive.
+    SAME="$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD 2>/dev/null)"$'\t'"$CTX_WORKTREE"
+    while IFS= read -r d; do
+      SAME="$SAME"$'\n'"$(printf '%s\t' "$d" "$(ctx_fm_get "$d/HANDOFF.md" branch)" "$(ctx_fm_get "$d/HANDOFF.md" status)" \
+        "$(ctx_fm_get "$d/HANDOFF.md" updated)")"
+    done <<<"$ARCH"
     SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WS_DIR" CTX_DIR="$CTX_WS_DIR"
   else
     MODE=worktree SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WORKTREE/.agent-context"
@@ -119,7 +136,7 @@ def run(script, *args):
 
 topic_arg = ["--topic", topic] if topic else []
 session, ok_session, ws, ok_ws, status, ok_status = "", True, "", True, "", True
-asking = mode in ("choose", "existing", "rebind")
+asking = mode in ("choose", "existing", "rebind", "archived")
 # Run ctx-workspace concurrently because it only reads AGENTS.md and lessons.
 ws_proc = None
 if mode != "rebind":
@@ -187,12 +204,27 @@ elif mode == "existing":
     head.append("Next: ask the user to choose one of the three options below and run its command.\n")
     choices = {
         "continue": "Continue here: %s --existing continue" % start,
-        "archive": "Archive the existing context and start fresh: follow the archive flow with %s -w %s %s --merged|--abandoned, then run %s"
+        "archive": "Archive the existing context and start fresh: follow the archive flow with %s -w %s %s --merged|--abandoned, then run %s --existing fresh"
                    % (os.path.join(bin_dir, "ctx-archive"), ws_name, cname, start),
         "keep": "Keep the existing context and start fresh (%s): %s --existing keep" % (keep, start),
     }
     order = ["continue", "archive", "keep"] if ebranch == cbranch else ["archive", "continue", "keep"]
     head += ["  %d. %s\n" % (i + 1, choices[k]) for i, k in enumerate(order)]
+    blocks = [("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt"))]
+    handoff, strategy_files, hint = None, [], "ctx-workspace"
+elif mode == "archived":
+    rows = [r.split("\t") for r in same.split("\n")]
+    cbranch, wt = (rows[0] + [""] * 2)[:2]
+    start = os.path.join(bin_dir, "ctx-start") + (" --session " + sid if sid else "")
+    head = ["ctx-start: confirm starting fresh (%s, archived context matches this checkout)\n" % name]
+    for r in rows[1:]:
+        adir, abranch, astatus, aupdated = (r + [""] * 4)[:4]
+        head.append("Archived context: %s (branch %s, status %s, updated %s)\n"
+                    % (adir, abranch or "?", astatus or "?", aupdated or "?"))
+    head.append("Current worktree: %s (branch %s). No link exists, so nothing was written.\n" % (wt, cbranch or "?"))
+    head.append("Next: ask the user whether to start a fresh context here (Yes / No).\n")
+    head.append("  Yes: run %s --existing fresh\n" % start)
+    head.append("  No : run nothing. The archived context stays in _archive/ with its history.\n")
     blocks = [("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt"))]
     handoff, strategy_files, hint = None, [], "ctx-workspace"
 elif mode == "rebind":

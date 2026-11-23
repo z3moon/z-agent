@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test ctx-archive impact gate, branch protection (detached HEAD, main branches), backup refs, and ctx-save --archived.
+# Test ctx-archive impact gate, branch protection (detached HEAD, main branches), backup refs, failure rollback, and ctx-save --archived.
 #
 # Usage  tests/test_archive_save.sh
 set -u
@@ -146,6 +146,47 @@ if [ $rc -eq 0 ] && [ ! -e "$S/wt/onmain/.git" ] && [ "$(ref refs/heads/main)" =
    && [ "$(ref refs/remotes/origin/main)" = "$tip" ] && kept main; then
   ok "archive keeps main_branch and its tracking ref when a linked worktree has it checked out"
 else bad "archive main_branch rc=$rc $out"; fi
+
+# Everything a failed archive must leave as it was.
+snap() {
+  git -C "$DATA" status --porcelain; git -C "$DATA" rev-parse HEAD; cksum < "$DATA/workspaces/demo/$1/HANDOFF.md"
+  readlink "$S/wt/$1/.agent-context"; cat "$S/wt/$1/.git"; git -C "$S/repo" for-each-ref; ls "$DATA/workspaces/demo/_archive"
+}
+fresh() { mkctx "$1" && git -C "$DATA" add -A && git -C "$DATA" commit -q -m "$1"; }
+
+fresh d1 && work d1 > /dev/null && echo dirty >> "$S/wt/d1/d1.txt"
+before=$(snap d1)
+out=$("$BIN/ctx-archive" -w demo d1 --abandoned 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ "$(snap d1)" = "$before" ] && grep -q 'uncommitted changes' <<<"$out"; then
+  ok "archive stops on a dirty checkout without changing anything"; else bad "archive dirty rc=$rc $out"; fi
+git -C "$S/wt/d1" checkout -q -- d1.txt
+out=$("$BIN/ctx-archive" -w demo d1 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ -d "$DATA/workspaces/demo/_archive/d1" ] && [ ! -e "$S/wt/d1/.git" ]; then
+  ok "archive succeeds on retry once the checkout is clean"; else bad "archive retry rc=$rc $out"; fi
+
+fresh d2 && head -c 6000000 /dev/zero > "$DATA/workspaces/demo/d2/history/big.bin"
+before=$(snap d2)
+out=$("$BIN/ctx-archive" -w demo d2 --abandoned 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ "$(snap d2)" = "$before" ] && grep -qF 'workspaces/demo/d2/history/big.bin' <<<"$out"; then
+  ok "archive stops on a file over the commit size limit"; else bad "archive big file rc=$rc $out"; fi
+rm -f "$DATA/workspaces/demo/d2/history/big.bin"
+
+fresh d3 && printf -- '---\nbranch: d3\nstatus: active\n---\n' > "$DATA/workspaces/demo/d3/HANDOFF.md" \
+  && git -C "$DATA" commit -q -am "d3 without updated"
+before=$(snap d3)
+out=$("$BIN/ctx-archive" -w demo d3 --abandoned 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ "$(snap d3)" = "$before" ] && grep -q 'updated:' <<<"$out"; then
+  ok "archive stops on a HANDOFF without updated:"; else bad "archive missing key rc=$rc $out"; fi
+
+# The unsaved HANDOFF edit and the backup ref for the unmerged tip must also come back.
+fresh d4 && work d4 > /dev/null && echo note >> "$DATA/workspaces/demo/d4/HANDOFF.md"
+mkdir -p "$S/hooks" && printf '#!/bin/sh\necho "test hook rejects" >&2\nexit 1\n' > "$S/hooks/pre-commit" \
+  && chmod +x "$S/hooks/pre-commit" && git -C "$DATA" config core.hooksPath "$S/hooks"
+before=$(snap d4)
+out=$("$BIN/ctx-archive" -w demo d4 --abandoned 2>&1); rc=$?
+git -C "$DATA" config --unset core.hooksPath
+if [ $rc -ne 0 ] && [ "$(snap d4)" = "$before" ] && grep -q 'test hook rejects' <<<"$out" && grep -q 'undone' <<<"$out"; then
+  ok "archive undoes the move when the commit fails"; else bad "archive rollback rc=$rc $out"; fi
 
 # --archived commits only the targeted archive and leaves other dirty archives alone.
 echo extra >> "$DATA/workspaces/demo/_archive/b1/history/2026-01-01-x.md"

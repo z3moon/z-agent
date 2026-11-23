@@ -46,7 +46,7 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
    ~/.config/z-agent/.code/bin/ctx-archive --topic <topic> --merged|--abandoned  # dir-mode topic
    ```
 
-4. The script handles branch and tracking-ref cleanup, uncommitted-change guards, and protection of the main checkout and main branches. If it stops, relay the reason to the user and never bypass it.
+4. The script handles branch and tracking-ref cleanup, uncommitted-change guards, and protection of the main checkout and main branches. If it stops, it has changed nothing (a failed commit is undone too). Relay the reason to the user, rerun once it is fixed, and never bypass it.
 5. Report the output to the user. If a line reports that a branch was not deleted, let the user decide whether to delete it, unless it is a main branch, which always stays.
    If it reports a backup ref (`refs/z-agent/archived/...`), pass on the ref and the restore command it printed.
 
@@ -55,4 +55,5 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
 - **Never delete the worktree directory.** A session running inside it would break immediately. Archiving is done once it disappears from `git worktree list` and the branch is cleaned up.
   Reclaiming disk space is the user's decision outside the session; do not suggest it proactively.
 - If you later need to edit the archived context, commit it with `~/.config/z-agent/.code/bin/ctx-save --archived <workspace>/<name>`, where `<name>` is from `_archive/<name>` in `ctx-archive` output.
+- With `--keep-worktree`, the next session in that checkout asks before starting a fresh context (`ctx-start: confirm starting fresh`).
 - Once this session's context is archived, the session has no active context. Only `ctx-save --archived` applies until, in dir mode, the user binds a new topic with `/z-ctx-on <topic>` (other `ctx-*` commands would auto-pick a sole remaining topic if one exists).

@@ -300,8 +300,13 @@ with open(root + "/.git/ctx.lock", "w") as lock:
         if not status.strip():
             print("ctx-save: no changes (%s)" % scope)
         else:
-            subprocess.run(git + ["add", "-A", "--"] + scopes, check=True)
-            subprocess.run(git + ["commit", "-q", "-m", msg, "--"] + scopes, check=True)
+            try:
+                subprocess.run(git + ["add", "-A", "--"] + scopes, check=True)
+                subprocess.run(git + ["commit", "-q", "-m", msg, "--"] + scopes, check=True)
+            except subprocess.CalledProcessError:
+                # Unstage under the lock so a rejected commit leaves the shared index as it was.
+                subprocess.run(git + ["reset", "-q", "--"] + scopes)
+                raise
             head = subprocess.run(git + ["log", "-1", "--format=%h %s"], check=True,
                                   stdout=subprocess.PIPE, universal_newlines=True).stdout
             print("ctx-save: " + head.strip())
@@ -364,6 +369,50 @@ ctx_same_name() {
   else
     echo worktree
   fi
+}
+
+# Print archives (_archive/<name>, <name>-*) whose worktrees entry or branch matches checkout $3,
+# so a fresh bootstrap asks first instead of hiding their history.
+ctx_archived() {
+  local d h line item p n on host="" real="" cur=""
+  for d in "$1/_archive/$2" "$1/_archive/$2"-*; do
+    h="$d/HANDOFF.md"
+    [ -f "$h" ] || continue
+    if [ -z "$host" ]; then
+      host="$(hostname)"
+      real="$(cd "$3" && pwd -P)"
+      cur="$(git -C "$3" symbolic-ref --short -q HEAD)" || cur=""
+    fi
+    if [ -n "$cur" ] && [ "$(ctx_fm_get "$h" branch)" = "$cur" ]; then
+      printf '%s\n' "$d"
+      continue
+    fi
+    # ctx-init writes the worktrees key as a block list of `<host>: <path>` items with ~ for HOME.
+    n=0 on=""
+    while IFS= read -r line || [ -n "$line" ]; do
+      n=$((n + 1))
+      line="${line%$'\r'}"
+      if [ $n -eq 1 ]; then [ "$line" = "---" ] && continue; break; fi
+      [ "$line" != "---" ] || break
+      case "$line" in
+        worktrees:*) on=1 ;;
+        [[:space:]]*) ;;
+        *) on="" ;;
+      esac
+      case "$on:$line" in
+        "1:"[[:space:]]*"- "*) item="${line#*- }" ;;
+        *) continue ;;
+      esac
+      [ "${item%%: *}" = "$host" ] || continue
+      p="${item#*: }"
+      case "$p" in "~") p="$HOME" ;; "~/"*) p="$HOME/${p#\~/}" ;; esac
+      if [ "$p" = "$3" ] || [ "$(cd "$p" 2>/dev/null && pwd -P)" = "$real" ]; then
+        printf '%s\n' "$d"
+        break
+      fi
+    done < "$h"
+  done
+  return 0
 }
 
 # Target directory for .agent-context in dir mode (repo root for git, current directory otherwise).

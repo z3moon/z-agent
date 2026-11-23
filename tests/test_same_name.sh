@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test same-name context handling (B5) in ctx-start, ctx-init, and ctx-archive.
+# Test same-name context handling (B5) and archived-context prompts in ctx-start, ctx-init, and ctx-archive.
 #
 # Usage  tests/test_same_name.sh
 set -u
@@ -55,7 +55,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose how to handle exist
    && grep -qxF "Existing context: $W/fix (branch fix, status active, updated $(fm "$HF" updated))" <<<"$out" \
    && grep -qxF "Current worktree: $F (branch fix). No link exists, so nothing was written." <<<"$out" \
    && grep -qxF "  1. Continue here: $B/ctx-start --session s-new --existing continue" <<<"$out" \
-   && grep -qxF "  2. Archive the existing context and start fresh: follow the archive flow with $B/ctx-archive -w repo fix --merged|--abandoned, then run $B/ctx-start --session s-new" <<<"$out" \
+   && grep -qxF "  2. Archive the existing context and start fresh: follow the archive flow with $B/ctx-archive -w repo fix --merged|--abandoned, then run $B/ctx-start --session s-new --existing fresh" <<<"$out" \
    && grep -qxF "  3. Keep the existing context and start fresh (fix-2): $B/ctx-start --session s-new --existing keep" <<<"$out" \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && ! grep -q '^--- promotion triggers' <<<"$out" \
    && ! grep -q '^--- Files to read' <<<"$out" && [ -z "$err" ]; then
@@ -69,7 +69,7 @@ if [ -n "$n" ] && [ "$n" = "$real" ]; then
 
 out=$(cd "$F" && "$BIN/ctx-init" 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -qF -- "$B/ctx-init --existing continue" <<<"$out" && grep -qF -- "$B/ctx-init --existing keep" <<<"$out" \
-   && grep -qF -- "$B/ctx-archive -w repo fix --merged|--abandoned" <<<"$out" \
+   && grep -qF -- "$B/ctx-archive -w repo fix --merged|--abandoned, then $B/ctx-init --existing fresh" <<<"$out" \
    && [ ! -L "$F/.agent-context" ] && cmp -s "$HF" "$S/hf.before" && [ -z "$(data_status)" ]; then
   ok "direct ctx-init also stops before attaching"; else bad "direct ctx-init rc=$rc $out"; fi
 
@@ -92,7 +92,7 @@ git -C "$P" worktree add -q -b other "$F2" main
 st "$F2"
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose how to handle existing context (repo/fix, different branch)" ] \
    && grep -qxF "Current worktree: $F2 (branch other). No link exists, so nothing was written." <<<"$out" \
-   && grep -qxF "  1. Archive the existing context and start fresh: follow the archive flow with $B/ctx-archive -w repo fix --merged|--abandoned, then run $B/ctx-start" <<<"$out" \
+   && grep -qxF "  1. Archive the existing context and start fresh: follow the archive flow with $B/ctx-archive -w repo fix --merged|--abandoned, then run $B/ctx-start --existing fresh" <<<"$out" \
    && grep -qxF "  2. Continue here: $B/ctx-start --existing continue" <<<"$out" \
    && grep -qxF "  3. Keep the existing context and start fresh (fix-2): $B/ctx-start --existing keep" <<<"$out"; then
   ok "different branch lists Archive first and omits --session when absent"; else bad "different branch rc=$rc $out $err"; fi
@@ -163,8 +163,8 @@ if [ "$first4" = "ctx-start: choose how to handle existing context (repo/b5, sam
    && [ -d "$W/_archive/b5" ] && [ -f "$F4/.git" ] && has_branch b5 \
    && grep -qxF "ctx-archive: leaving checkout $F4 untouched (not linked to this context)" <<<"$out" && ! grep -q 'already gone' <<<"$out"; then
   ok "unlinked same-name checkout is left untouched during archive"; else bad "unlinked checkout [$first4] rc=$rc $out"; fi
-st "$F4" --session s-5
-if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/b5" ] && grep -qxF "ctx-init: $W/b5" <<<"$out" \
+st "$F4" --session s-5 --existing fresh
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/b5" ] && grep -qxF "ctx-init: $W/b5 (new context, keeping _archive/b5)" <<<"$out" \
    && [ "$(readlink "$F4/.agent-context")" = "$W/b5" ] && [ "$(fm "$W/b5/HANDOFF.md" status)" = active ]; then
   ok "ctx-start after archive creates fresh context"; else bad "start after archive rc=$rc $out $err"; fi
 
@@ -183,6 +183,49 @@ if [ "$first5" = "ctx-start: repo/g" ] && [ $rc -eq 0 ] && [ -d "$W/_archive/g" 
    && grep -qxF 'ctx-archive: checkout branch gother differs from HANDOFF branch gfix, so no branch was deleted.' <<<"$out" \
    && ! grep -q '^ctx-archive: deleted branch' <<<"$out"; then
   ok "mismatched checkout branch detaches without deleting either branch"; else bad "branch mismatch [$first5] rc=$rc $out"; fi
+
+# ctx-start asks before starting fresh in a checkout whose context was archived (here with --keep-worktree)
+K=$S/wt6/kw
+git -C "$P" worktree add -q -b kw "$K" main
+st "$K" --session s-k
+data_commit kw
+out=$(cd "$K" && "$BIN/ctx-archive" kw --abandoned --keep-worktree 2>&1); rca=$?
+before=$(data_head)
+st "$K" --session s-k2
+if [ $rca -eq 0 ] && [ $rc -eq 0 ] \
+   && [ "$(first "$out")" = "ctx-start: confirm starting fresh (repo/kw, archived context matches this checkout)" ] \
+   && grep -qxF "Archived context: $W/_archive/kw (branch kw, status abandoned, updated $(date +%F))" <<<"$out" \
+   && grep -qxF "Current worktree: $K (branch kw). No link exists, so nothing was written." <<<"$out" \
+   && grep -qxF "  Yes: run $B/ctx-start --session s-k2 --existing fresh" <<<"$out" \
+   && grep -q '^--- workspace AGENTS.md' <<<"$out" && ! grep -q '^--- promotion triggers' <<<"$out" \
+   && [ ! -L "$K/.agent-context" ] && [ ! -e "$W/kw" ] && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ] \
+   && [ -z "$err" ]; then
+  ok "archived context of this checkout prompts instead of bootstrapping"; else bad "archived prompt rca=$rca rc=$rc $out $err"; fi
+out=$(cd "$K" && "$BIN/ctx-init" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -qxF "  $W/_archive/kw" <<<"$out" && grep -qF -- "$B/ctx-init --existing fresh" <<<"$out" \
+   && [ ! -L "$K/.agent-context" ] && [ ! -e "$W/kw" ] && [ -z "$(data_status)" ]; then
+  ok "direct ctx-init also stops on an archived context"; else bad "archived ctx-init rc=$rc $out"; fi
+st "$K" --session s-k2 --existing fresh
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/kw" ] && grep -qxF "ctx-init: $W/kw (new context, keeping _archive/kw)" <<<"$out" \
+   && [ "$(readlink "$K/.agent-context")" = "$W/kw" ] && [ "$(fm "$W/kw/HANDOFF.md" status)" = active ] \
+   && [ "$(fm "$W/_archive/kw/HANDOFF.md" status)" = abandoned ]; then
+  ok "--existing fresh starts a new context beside the archived one"; else bad "fresh rc=$rc $out $err"; fi
+
+M1=$S/wt7/bm
+git -C "$P" worktree add -q -b bm "$M1" main
+st "$M1" --session s-m
+data_commit bm
+(cd "$M1" && "$BIN/ctx-archive" bm --abandoned --keep-worktree >/dev/null 2>&1)
+git -C "$P" worktree remove --force "$M1"
+git -C "$P" worktree add -q "$S/wt8/bm" bm
+st "$S/wt8/bm" --session s-m2
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: confirm starting fresh (repo/bm, archived context matches this checkout)" ] \
+   && grep -qxF "Archived context: $W/_archive/bm (branch bm, status abandoned, updated $(date +%F))" <<<"$out"; then
+  ok "archived context on the same branch matches from another path"; else bad "branch match rc=$rc $out $err"; fi
+git -C "$P" worktree add -q -b bm-other "$S/wt9/bm" main
+st "$S/wt9/bm" --session s-m3
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/bm" ] && grep -qxF "ctx-init: $W/bm" <<<"$out"; then
+  ok "archived context on another path and branch does not match"; else bad "no match rc=$rc $out $err"; fi
 
 # Output budget during choice prompt
 data_commit budget-before
@@ -208,7 +251,7 @@ if [ $rc -ne 0 ] && grep -q -- '--existing is only used when' <<<"$out" && [ ! -
    && [ ! -e "$W/fresh" ]; then
   ok "rejects --existing when no collision exists"; else bad "no collision rc=$rc $out $err"; fi
 st "$S/wt/fresh" --existing bogus
-if [ $rc -ne 0 ] && grep -q 'continue or keep' <<<"$err" && [ ! -L "$S/wt/fresh/.agent-context" ]; then
+if [ $rc -ne 0 ] && grep -q 'continue, keep, or fresh' <<<"$err" && [ ! -L "$S/wt/fresh/.agent-context" ]; then
   ok "rejects unknown --existing value"; else bad "--existing value rc=$rc $out $err"; fi
 
 # Collision with topic or non-context directory

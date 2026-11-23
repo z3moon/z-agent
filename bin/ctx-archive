@@ -9,6 +9,7 @@
 #   Detaching the worktree checkout is the default so stale worktrees do not accumulate.
 #   Pass --keep-worktree only when the checkout must stay attached.
 #   Commits that would lose their last ref are kept under refs/z-agent/archived/<ws>/<name>.
+#   All checks run before the first change and a failed commit undoes the move, so a stop changes nothing.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -108,22 +109,127 @@ case "$WT" in
 $WT" ;;
 esac
 
+SRC_REL="workspaces/$WS/$BRANCH_DIR"
+DST_REL="workspaces/$WS/_archive/$DST_NAME"
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+# ctx_fm_set cannot add a missing key, so try the edit on a copy first.
+cp "$SRC/HANDOFF.md" "$TMP/try"
+ctx_fm_set "$TMP/try" status "$NEW_STATUS" && ctx_fm_set "$TMP/try" updated "$(date +%F)" \
+  || die "HANDOFF.md frontmatter needs status: and updated:. Add the missing key, then retry: $SRC/HANDOFF.md"
+
+# Same 5MB limit as .githooks/pre-commit, whose rejection would otherwise come after the move.
+BIG="$(python3 - "$CTX_DATA" "$SRC_REL" <<'PY'
+import os, subprocess, sys
+root, rel = sys.argv[1:3]
+p = subprocess.run(["git", "-C", root, "--no-optional-locks", "status", "--porcelain", "-z", "-uall", "--", rel],
+                   stdout=subprocess.PIPE)
+if p.returncode:
+    sys.exit(p.returncode)
+recs = p.stdout.split(b"\0")
+i = 0
+while i < len(recs):
+    rec, i = recs[i], i + 1
+    if len(rec) < 4:
+        continue
+    # A rename or copy record is followed by its source path.
+    if rec[:1] in (b"R", b"C") or rec[1:2] in (b"R", b"C"):
+        i += 1
+    path = os.path.join(root.encode(), rec[3:])
+    if os.path.isfile(path) and os.path.getsize(path) > 5 * 1024 * 1024:
+        print(rec[3:].decode("utf-8", "replace"))
+PY
+)"
+[ -z "$BIG" ] || die "files over the 5MB commit limit would go into the archive commit. Move them out of the context (00_playground/ is not committed), then retry.
+$(sed 's/^/  /' <<<"$BIG")"
+
+# Plan the detach now so its checks come before any change.
+WT_BRANCH="" DEL="" TIP="" BACKUP=""
+if [ -z "$IS_TOPIC$KEEP_WORKTREE" ] && [ -n "$WT" ] && [ -d "$WT" ] && [ -e "$WT/.git" ] && [ ! -d "$WT/.git" ]; then
+  # Refuse to detach with dirty tracked files because git will no longer work there afterward.
+  # Untracked files remain safely on disk.
+  if [ -n "$(git -C "$WT" status --porcelain --untracked-files=no)" ]; then
+    die "checkout has uncommitted changes. Commit or revert them, then retry: $WT"
+  fi
+
+  WT_BRANCH="$(git -C "$WT" symbolic-ref --short -q HEAD || true)"
+  MAIN="$(ctx_workspace_get "$WS" main_branch)"
+
+  # Git would let -D delete a main branch after the detach, even a bare repo's HEAD branch, so check here.
+  if [ -n "$BRANCH" ] && [ "$WT_BRANCH" = "$BRANCH" ]; then
+    HEAD_REF="$(ctx_git_repo "$REPO" symbolic-ref -q HEAD || true)"
+    ORIGIN_REF="$(ctx_git_repo "$REPO" symbolic-ref -q refs/remotes/origin/HEAD || true)"
+    case "$BRANCH" in
+      "$MAIN"|"${HEAD_REF#refs/heads/}"|"${ORIGIN_REF#refs/remotes/origin/}") ;;
+      *) DEL=1 ;;
+    esac
+  fi
+
+  # Detaching drops a detached HEAD and the -D below drops BRANCH's tip, neither leaving a reflog.
+  # Back up such a commit unless main or a remote-tracking ref contains it.
+  if [ -z "$WT_BRANCH" ] || [ -n "$DEL" ]; then
+    TIP="$(git -C "$WT" rev-parse -q --verify HEAD || true)"
+  fi
+  if [ -n "$TIP" ]; then
+    MAIN_TIP=""
+    [ -z "$MAIN" ] || MAIN_TIP="$(ctx_git_repo "$REPO" rev-parse -q --verify "refs/heads/$MAIN" || true)"
+    # Skip BRANCH's tracking refs because they go with it below. --exclude patterns omit refs/remotes/.
+    ORPHAN="$(ctx_git_repo "$REPO" rev-list -n 1 "$TIP" --not $MAIN_TIP ${WT_BRANCH:+"--exclude=*/$WT_BRANCH"} --remotes)" \
+      || ORPHAN="$TIP"
+    if [ -n "$ORPHAN" ]; then
+      BACKUP="refs/z-agent/archived/$WS/$DST_NAME"
+      # Fall back to the SHA, always a valid name, instead of failing or overwriting an older backup.
+      if ! git check-ref-format "$BACKUP" || ctx_git_repo "$REPO" show-ref --verify --quiet "$BACKUP"; then
+        BACKUP="refs/z-agent/archived/$TIP"
+      fi
+    fi
+  fi
+fi
+
+# Changes start here, after every check. Until the commit lands, the EXIT trap undoes those already made.
+PENDING="" REF_SET="" EDITED="" LINK_TARGET="" MOVED=""
+undo() {
+  set +e
+  local ok=1
+  [ -z "$MOVED" ] || mv "$DST" "$SRC" || ok=""
+  [ -z "$EDITED" ] || cp "$TMP/orig" "$SRC/HANDOFF.md" || ok=""
+  [ -z "$LINK_TARGET" ] || ln -s "$LINK_TARGET" "$WT/.agent-context" || ok=""
+  [ -z "$REF_SET" ] || ctx_git_repo "$REPO" update-ref -d "$BACKUP" "$TIP" || ok=""
+  if [ -n "$ok" ]; then
+    printf 'ctx-archive: archive failed, so every change was undone: %s\n' "$SRC" >&2
+  else
+    printf 'ctx-archive: archive failed and could not be fully undone. Move %s back to %s and relink %s if missing.\n' \
+      "$DST" "$SRC" "$WT/.agent-context" >&2
+  fi
+}
+trap 'rc=$?; set +e; [ -z "$PENDING" ] || undo; rm -rf "$TMP"; exit $rc' EXIT
+
+if [ -n "$BACKUP" ]; then
+  ctx_git_repo "$REPO" update-ref "$BACKUP" "$TIP" \
+    || die "could not write backup ref $BACKUP for $TIP, so nothing was archived."
+  REF_SET=1
+fi
+PENDING=1
+
+cp "$SRC/HANDOFF.md" "$TMP/orig"
+EDITED=1
 ctx_fm_set "$SRC/HANDOFF.md" status "$NEW_STATUS"
 ctx_fm_set "$SRC/HANDOFF.md" updated "$(date +%F)"
 
 if [ -n "$WT" ] && [ -L "$WT/.agent-context" ] \
     && [ "$(cd "$WT/.agent-context" 2>/dev/null && pwd -P)" = "$(cd "$SRC" && pwd -P)" ]; then
+  LINK_TARGET="$(readlink "$WT/.agent-context")"
   rm -f "$WT/.agent-context"
   printf 'ctx-archive: removed link %s\n' "$WT/.agent-context"
 fi
 
 mkdir -p "$CTX_WS_ROOT/$WS/_archive"
 mv "$SRC" "$DST"
+MOVED=1
 
 # Pass only source and destination paths so other branches' uncommitted files are never swept in.
 # Omit source when never committed because git add fails on an unmatched pathspec.
-SRC_REL="workspaces/$WS/$BRANCH_DIR"
-DST_REL="workspaces/$WS/_archive/$DST_NAME"
 MSG="$WS/$BRANCH_DIR: archive ($NEW_STATUS)"
 if [ "$NEW_STATUS" = merged ] && [ -n "$NO_IMPACT" ]; then
   MSG="$WS/$BRANCH_DIR: archive ($NEW_STATUS, no-impact)"
@@ -133,6 +239,7 @@ if [ -n "$(git -C "$CTX_DATA" ls-files -- "$SRC_REL")" ]; then
 else
   ctx_git_commit_scoped "$DST_REL" "$MSG"
 fi
+PENDING=""
 
 printf 'ctx-archive: %s -> %s (%s)\n' "$BRANCH_DIR" "_archive/$DST_NAME" "$NEW_STATUS"
 
@@ -166,49 +273,9 @@ if [ -d "$WT/.git" ]; then
   exit 0
 fi
 
-# Refuse to detach with dirty tracked files because git will no longer work there afterward.
-# Untracked files remain safely on disk.
-if [ -n "$(git -C "$WT" status --porcelain --untracked-files=no)" ]; then
-  die "checkout has uncommitted changes. Commit or revert them, then retry: $WT"
-fi
-
-WT_BRANCH="$(git -C "$WT" symbolic-ref --short -q HEAD || true)"
-MAIN="$(ctx_workspace_get "$WS" main_branch)"
-
-# Git would let -D delete a main branch after the detach, even a bare repo's HEAD branch, so check here.
-DEL=""
-if [ -n "$BRANCH" ] && [ "$WT_BRANCH" = "$BRANCH" ]; then
-  HEAD_REF="$(ctx_git_repo "$REPO" symbolic-ref -q HEAD || true)"
-  ORIGIN_REF="$(ctx_git_repo "$REPO" symbolic-ref -q refs/remotes/origin/HEAD || true)"
-  case "$BRANCH" in
-    "$MAIN"|"${HEAD_REF#refs/heads/}"|"${ORIGIN_REF#refs/remotes/origin/}") ;;
-    *) DEL=1 ;;
-  esac
-fi
-
-# Detaching drops a detached HEAD and the -D below drops BRANCH's tip, neither leaving a reflog.
-# Back up such a commit unless main or a remote-tracking ref contains it.
-TIP=""
-if [ -z "$WT_BRANCH" ] || [ -n "$DEL" ]; then
-  TIP="$(git -C "$WT" rev-parse -q --verify HEAD || true)"
-fi
-if [ -n "$TIP" ]; then
-  MAIN_TIP=""
-  [ -z "$MAIN" ] || MAIN_TIP="$(ctx_git_repo "$REPO" rev-parse -q --verify "refs/heads/$MAIN" || true)"
-  # Skip BRANCH's tracking refs because they go with it below. --exclude patterns omit refs/remotes/.
-  ORPHAN="$(ctx_git_repo "$REPO" rev-list -n 1 "$TIP" --not $MAIN_TIP ${WT_BRANCH:+"--exclude=*/$WT_BRANCH"} --remotes)" \
-    || ORPHAN="$TIP"
-  if [ -n "$ORPHAN" ]; then
-    BACKUP="refs/z-agent/archived/$WS/$DST_NAME"
-    # Fall back to the SHA, always a valid name, instead of failing or overwriting an older backup.
-    if ! git check-ref-format "$BACKUP" || ctx_git_repo "$REPO" show-ref --verify --quiet "$BACKUP"; then
-      BACKUP="refs/z-agent/archived/$TIP"
-    fi
-    ctx_git_repo "$REPO" update-ref "$BACKUP" "$TIP" \
-      || die "could not write backup ref $BACKUP for $TIP. Checkout left attached: $WT"
-    printf 'ctx-archive: backed up unmerged commit %s as %s\n' "$TIP" "$BACKUP"
-    printf 'ctx-archive: restore with: git -C %s branch %s %s\n' "$REPO" "${WT_BRANCH:-<name>}" "$BACKUP"
-  fi
+if [ -n "$BACKUP" ]; then
+  printf 'ctx-archive: backed up unmerged commit %s as %s\n' "$TIP" "$BACKUP"
+  printf 'ctx-archive: restore with: git -C %s branch %s %s\n' "$REPO" "${WT_BRANCH:-<name>}" "$BACKUP"
 fi
 
 # Removing the worktree .git file lets prune clear .git/worktrees/<id> while keeping working files intact.

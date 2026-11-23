@@ -84,7 +84,7 @@ On skip, failure, timeout, subagent invocation, or unreadable stdin, the hook in
    agent-context runs in **git linked worktrees** and directories enabled via `/z-ctx-on` ([Dir Mode](#dir-mode)).
    If it prints `ctx-start: skip`, ignore agent-context for the entire session (standalone strategy rules still apply when `.strategy` is configured). Otherwise `ctx-start` performs:
    - `ctx-init` if `.agent-context/` does not exist yet. If it cannot detect the main branch of a new workspace, it stops and prints the `--main-branch` command.
-   - If user selection is required (picking a topic in dir mode, confirming a topic switch for an already-bound session, or handling a same-name context in an unlinked worktree), it writes nothing, prints `ctx-start: choose a topic`, `ctx-start: confirm switching topic`, or `ctx-start: choose how to handle existing context` with the options, and exits 0. The LLM prompts the user and runs the selected command.
+   - If user selection is required (picking a topic in dir mode, confirming a topic switch for an already-bound session, handling a same-name context in an unlinked worktree, or confirming a fresh start where an archived context matches the checkout), it writes nothing, prints `ctx-start: choose a topic`, `ctx-start: confirm switching topic`, `ctx-start: choose how to handle existing context`, or `ctx-start: confirm starting fresh` with the options, and exits 0. The LLM prompts the user and runs the selected command.
    - `ctx-session` appends the session ID to `HANDOFF.md` frontmatter `sessions:` in block format (deduplicated; falls back to `YYYY-MM-DD-N` when no ID is given). Session count feeds promotion trigger #1.
    - `ctx-workspace` (shared workspace `AGENTS.md` plus matching lessons) and `ctx-status`.
    - Output fits within a 9,000-byte / 240-line budget. Overflowing blocks are written to `00_playground/ctx-start-*.txt` and listed under `Files to read` because tools truncate long outputs in the middle (Antigravity ~9.9KB, Codex 10KiB / 256 lines). The final line reports byte and line counts.
@@ -295,6 +295,7 @@ If changed file counts cannot be compared against the main branch (e.g., missing
 - **Never delete context.** Archiving only moves it into `_archive/`.
   To edit an archived context later, commit that directory alone with `ctx-save --archived <workspace>/<archived-name>`, using the `_archive/<name>` printed by `ctx-archive` (suffixed `-2` on collision).
   Archived context is often the only place explaining why a past decision was made.
+- A checkout still attached after its context was archived (`--keep-worktree`, or a later worktree on the same path or branch) gets `ctx-start: confirm starting fresh` at its next session, which writes nothing until the user answers. `ctx-start --existing fresh` starts a new context beside the archive.
 
 > [!NOTE]
 > **Judging `merged` vs. `abandoned` is intentionally kept out of scripts.** Edge cases are too common: squash/rebase merges, partial PRs, superseded CLs, deleted remotes. Automated guesses fail silently. Humans and LLMs inspect content to decide; scripts handle everything deterministic (detaching, branch cleanup, guards).
@@ -306,10 +307,13 @@ Making it opt-in causes callers to forget and lets stale worktrees pile up silen
 
 **Never delete the worktree directory.** Agent sessions often run inside that directory and break immediately if it disappears. Disk cleanup is the user's decision outside the session.
 
-After moving and committing the context, `ctx-archive` runs:
+`ctx-archive` runs every check that can stop it before it changes anything: the `★ Impact` entry, a single linked checkout, `status:` and `updated:` in `HANDOFF.md`, no file over the 5MB commit limit, and step 1 below.
+If the commit still fails (a hook rejects it or the lock times out), it undoes what it did (the move, the `HANDOFF.md` edit, the link, the staged paths, and the backup ref). A stop always leaves the context in place, so fix the cause and rerun.
+
+For the linked checkout, steps 1 and 2 run before the move and steps 3 to 6 after the commit:
 
 1. Aborts if tracked files have uncommitted changes (once detached, git can no longer commit them). Untracked files (`out/`, etc.) do not block detach because the directory remains on disk.
-2. Writes a backup ref for a commit that the next steps would leave without any ref: a detached HEAD, or the branch tip that step 5 deletes.
+2. Writes a backup ref for a commit that the next steps would leave without any ref: a detached HEAD, or the branch tip that step 5 deletes. A failed archive deletes it again.
    If neither `main_branch` nor a remote-tracking ref contains the commit (tracking refs named after the deleted branch do not count, since step 6 removes them), it sets `refs/z-agent/archived/<workspace>/<archive-name>` to the commit and prints the SHA and a `git branch` restore command.
 3. Removes the checkout's `.git` file (a linked worktree's `.git` is a file pointing to the main repo).
 4. Runs `git worktree prune`, clearing `.git/worktrees/<id>` (including the checkout's HEAD reflog) so the checkout disappears from `git worktree list` while files remain intact.
@@ -367,6 +371,8 @@ Even though each session edits a separate branch directory, they share **one git
 1. **Pathspec scoping**: passes the branch path to both `git add` and `git commit`, preventing other sessions' staged or in-progress edits from leaking into a commit.
 2. **flock serialization**: serializes git operations on `.git/ctx.lock` (30-second timeout). If acquisition times out, wait briefly and retry; report to the user if it persists.
 
+If the commit fails (for example the 5MB hook rejects it), the same locked step unstages those paths, so the shared index is left as it was.
+
 Never run raw `git add` or `git commit` on the data repo: doing so bypasses the lock, sweeps in other sessions' work, or triggers `index.lock` failures. Always use `ctx-save`.
 
 Each session may write freely only inside **its own branch directory** (P7).
@@ -386,17 +392,17 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-setup` | New-machine diagnostics and one-command setup. Prints `code`/`context`/`strategy` paths and origins, flags test-override or retired env vars, checks required tools, git identity, hooks, SSH, workspace paths, `.code` health, and strategy state; auto-fixes safe items like hook wiring. `--context <path>` and `--strategy <path>` create/git-init missing or empty dirs and link `.context`/`.strategy`. `--install` invokes `ctx-install` (`--tools`/`--with`/`--without` forwarded). `--test` runs `tests/run` at the end. Idempotent |
 | `ctx-install` | Links `~/.config/z-agent/.code` to this clone and installs per-file rule symlinks from `rules/*.md` into detected tools (or `--tools`). Optional modules (`strategy`, `publishing_approval`) are linked only when enabled; installed symlinks are the state. First install on a tool (no `agent_context.md` link) enables `publishing_approval`; later runs preserve state unless `--with`/`--without` is passed. Warns if `.strategy` exists while `strategy` is disabled. Adds a managed block to `~/.codex/AGENTS.md` for Codex. Symlinks `skills/*` per directory into `~/.gemini/config/skills`, `~/.claude/skills`, and `~/.agents/skills`. Installs one SessionStart hook per tool (`~/.gemini/config/hooks.json` group `z-agent`, `~/.claude/settings.json` and `~/.codex/hooks.json` `hooks.SessionStart`, running `ctx-hook <tool>` with 6s timeout) while preserving unrelated entries byte-for-byte. `--check` verifies status; `--uninstall` removes only items created by this install. Idempotent |
 | `ctx-hook` | SessionStart hook for Antigravity, Claude, and Codex. Fast-skips in Python without spawning bash if no `.agent-context` or `.git` file exists walking upward (unless `GIT_DIR` etc. is set). Otherwise reads cwd (`workspacePaths` for Antigravity, `cwd` for Claude/Codex) and session ID (`conversationId` / `session_id`) from stdin, runs `ctx-start --session`, and outputs prefixed with `[z-agent hook]` (`injectSteps` `systemMessage` JSON for Antigravity, plain text for Claude/Codex). Always exits 0 and emits nothing (Antigravity `{}`) on skip, error, 4s timeout, invalid stdin, or Antigravity subagents (`parentConversationId`). Appends one line per run to `~/.local/state/z-agent/hook.log` (capped at 32KiB) |
-| `ctx-start` | Single-command session start: runs `ctx-init` if needed, then `ctx-session`, `ctx-workspace`, and `ctx-status`. Moves blocks exceeding the 9,000-byte / 240-line budget to `00_playground/` and lists them under `Files to read`. Handles dir-mode topic selection/rebinding and unlinked same-name worktree prompts (B5) without writing |
+| `ctx-start` | Single-command session start: runs `ctx-init` if needed, then `ctx-session`, `ctx-workspace`, and `ctx-status`. Moves blocks exceeding the 9,000-byte / 240-line budget to `00_playground/` and lists them under `Files to read`. Handles dir-mode topic selection/rebinding, unlinked same-name worktree prompts (B5), and archived-context prompts without writing |
 | `ctx-session` | Appends a session ID to `HANDOFF.md` `sessions:` in block format (deduplicated; defaults to `YYYY-MM-DD-N`). In dir mode, requires `--topic` and removes the session ID from any other topic (never removes date IDs) |
 | `ctx-workspace` | Prints workspace `AGENTS.md` and evaluated lessons for the current worktree. Invoked by `ctx-start`. Read-only |
 | `ctx-lessons` | Evaluates and prints workspace lessons for the current worktree (`--ref REV` to evaluate against another commit). Read-only |
-| `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, and `--on [--topic <topic>]` / `--off` for dir mode |
+| `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>]` / `--off` for dir mode |
 | `ctx-status` | Reports focus goals, tier, promotion triggers, HANDOFF health (line count, one-line rule, freshness), decision counts, recent history H1s, active branches, cleanup candidates, and lesson expiration candidates. In dir mode, skips changed file counts and cleanup candidates |
 | `str-status` | Prints compact standalone strategy summary (focus, deadlines with upcoming/overdue warnings, non-goals, missing layer files, principles paths, and rubric gap count). Works in any directory, with or without context. Read-only |
 | `ctx-decide` | Counts decisions in this context's history (new vs. legacy format, complete fields, decider breakdown, superseded, active outside HANDOFF) and prints the next ID. Validates today's history and `HANDOFF.md`; exits 1 on issues. Read-only |
 | `ctx-promote` | Promotes a context from `lite` to `full` |
 | `ctx-impact` | Aggregates `## ★ Impact:` entries across all workspaces (including `_archive/`) by goal ID, `rp:`, and branch. Supports `--since` and `--gaps` (resolves `promo_file` from `STRATEGY.md`, then `promo/checklist.md`, then `promo/*checklist*.md`). Read-only |
-| `ctx-archive` | Marks a context `merged` or `abandoned` and moves it to `_archive/` (suffixing `-2`, `-3` on collision). Detaches the linked checkout and cleans up branch/tracking refs by default (`--keep-worktree` to keep attached), first keeping a backup ref under `refs/z-agent/archived/` for any commit that would become unreachable. Requires a `## ★ Impact:` entry for `--merged` (`--no-impact` to bypass) |
+| `ctx-archive` | Marks a context `merged` or `abandoned` and moves it to `_archive/` (suffixing `-2`, `-3` on collision). Detaches the linked checkout and cleans up branch/tracking refs by default (`--keep-worktree` to keep attached), first keeping a backup ref under `refs/z-agent/archived/` for any commit that would become unreachable. Requires a `## ★ Impact:` entry for `--merged` (`--no-impact` to bypass). Checks everything before changing anything and undoes the move if the commit fails |
 | `ctx-save` | Stages and commits only the current branch or topic scope (flock + pathspec isolation). Updates `updated:` when `HANDOFF.md` changed. Runs `ctx-decide` after committing and prints warnings without blocking. Supports `--archived <ws>/<name>` and `--lesson <file>` |
 
 In dir mode, `ctx-status`, `ctx-decide`, `ctx-save`, `ctx-workspace`, `ctx-lessons`, `ctx-promote`, and `ctx-archive` accept `--topic <topic>`.
@@ -420,7 +426,7 @@ Linked worktrees reject `--topic` and ignore session IDs for resolution.
 - `ctx-hook`: `tests/test_hook.sh`
 - `ctx-start` / `ctx-session`: `tests/test_start.sh`
 - Dir-mode `ctx-start` (topic list, binding, ID migration): `tests/test_dir_start.sh`
-- Same-name collisions (B5 choices, `--existing`, archive `-2`, symlink-matched detach): `tests/test_same_name.sh`
+- Same-name collisions (B5 choices, `--existing`, archive `-2`, symlink-matched detach, archived-context prompt): `tests/test_same_name.sh`
 - Topic archiving: `tests/test_dir_archive.sh`
 - `ctx-workspace` / `ctx-lessons` / `ctx-save --lesson`: `tests/test_workspace.sh`
 - `_ctx_lessons.py`: `tests/test_lessons.sh`

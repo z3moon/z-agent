@@ -21,24 +21,26 @@ In that case, do not run `ctx-start` again; use that output for the rest of step
 1. Run `~/.config/z-agent/.code/bin/ctx-start --session <conversation ID>` at the start of every session.
    Omit `--session` if the conversation ID is unknown. `ctx-start` writes the session ID to HANDOFF, so never edit it manually.
    Stop here if the output is `ctx-start: skip`. If it stops because it could not detect the main branch of a new workspace, ask the user for the main branch name, run the `--main-branch` command shown in the output, and run `ctx-start` again.
-   If the first line is `ctx-start: choose a topic`, `ctx-start: choose how to handle existing context`, or `ctx-start: confirm switching topic`, follow the Choice Prompts section below first.
+   If the first line is `ctx-start: choose a topic`, `ctx-start: choose how to handle existing context`, `ctx-start: confirm switching topic`, or `ctx-start: confirm starting fresh`, follow the Choice Prompts section below first.
 2. Read every file listed under `Files to read` in order to the end. Read `HANDOFF.md` **first, always**.
 3. Apply the workspace `AGENTS.md` and lessons throughout the session, whether printed inline or moved to a file.
    If `ctx-status` reports promotion or cleanup candidates, report them to the user and ask for approval.
 
 ## Choice Prompts from ctx-start
 
-When the first line is one of the three prompts above, `ctx-start` has not bound or written anything yet. Hold the user's first request until this choice is resolved.
+When the first line is one of the prompts above, `ctx-start` has not bound or written anything yet. Hold the user's first request until this choice is resolved.
 
 - `ctx-start: choose a topic` is dir mode. Present every topic from the output as an option. Put the topic matching the first request first; otherwise keep the top item (most recently updated) first.
   Let the user know they can create a new topic with `/z-ctx-on <topic>` (the model cannot invoke that skill). If the list is empty, tell the user that and wait.
 - `ctx-start: choose how to handle existing context` occurs when an unlinked worktree meets a context of the same name. Present the three options from the output in the same order; the first option is recommended.
 - `ctx-start: confirm switching topic` occurs when this session is already bound to another topic. Report the current topic, the requested topic, and any uncommitted changes listed, then ask Yes or No.
+- `ctx-start: confirm starting fresh` occurs when an unlinked worktree has no same-name context but an archived context matches its path or branch. Report the archived context, then ask Yes or No.
 
 Ask using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`), or a numbered list if none is available, and wait for the answer.
 Once the user answers, run the command from the `Next:` line (substituting the chosen `<topic>`) or the chosen option's command.
 For the option that archives the existing context, follow the Archiving section below, judging merged status against the existing context's branch rather than the current HEAD (ask the user if unsure).
 For `ctx-start: confirm switching topic`, if the user chooses Yes, commit uncommitted changes in the old topic first using the shown `ctx-save` command (when dirty) and then run the `--rebind` command; if No, keep the current topic and run nothing.
+For `ctx-start: confirm starting fresh`, if the user chooses Yes, run the `--existing fresh` command; if No, run nothing and work without a context this session.
 Use the resulting output to finish steps 2–3 of Session Start, then handle the held user request.
 
 ## Dir Mode
