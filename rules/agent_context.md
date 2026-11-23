@@ -15,6 +15,9 @@ agent-context is always active in a **git linked worktree**. For a main checkout
 
 ## Session Start (Required)
 
+Subagents skip this section. If another agent launched you as a subagent and you report back to it, do not run `ctx-start`; the launching session handles startup, and your run would add your own ID to `sessions:`.
+Use the context path and topic your caller gives you, and in dir mode pass that `--topic` to every `ctx-*` command.
+
 If the context already contains a line starting with `[z-agent hook]`, the SessionStart hook already ran `ctx-start` for this session and its output follows that line.
 In that case, do not run `ctx-start` again; use that output for the rest of step 1 and steps 2–3. Without that marker, start from step 1.
 

@@ -8,7 +8,8 @@ Usage  ctx-hook antigravity|claude|codex   (stdin receives the tool's hook JSON)
                   Claude and Codex receive plain text.
   When skipping   Claude and Codex emit nothing and Antigravity emits {}, letting rules run ctx-start.
                   Applies on ctx-start skip/failure/timeout, invalid stdin, missing path/session ID,
-                  or Antigravity subagents (parentConversationId set). Always exits 0.
+                  or Antigravity subagents (parentConversationId set), which the rule also keeps
+                  from running ctx-start. Always exits 0.
   Pre-check       Skips without spawning ctx-start when no ancestor has .agent-context or a .git file,
                   unless git env overrides (GIT_DIR, etc.) are set.
   Log             Appends one line per run to ~/.local/state/z-agent/hook.log and trims to 16KiB

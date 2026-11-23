@@ -78,7 +78,10 @@ If neither appears in the name, both remain empty and can be filled in manually.
 
 When the SessionStart hook (`bin/ctx-hook`) installed by `ctx-install` is active, it handles step 1 automatically. It reads the location and session ID from stdin, runs `ctx-start --session <ID>`, and injects the output prefixed with `[z-agent hook] ...`.
 If that marker is present, the rule skips running `ctx-start` again and proceeds with the rest of step 1 and steps 2–3.
-On skip, failure, timeout, subagent invocation, or unreadable stdin, the hook injects nothing (or `{}` for Antigravity), and the model runs from step 1 per the rule.
+On skip, failure, timeout, or unreadable stdin, the hook injects nothing (or `{}` for Antigravity), and the model runs from step 1 per the rule.
+Subagents, meaning agents that another agent launched and that report back to it, skip this procedure and do not run `ctx-start`. The launching session owns startup.
+A subagent run would add the subagent's own ID to `sessions:` (counted by promotion trigger #1) and, in dir mode with several topics, stop at `ctx-start: choose a topic`.
+A subagent uses the context path and topic its caller passes, adding `--topic` to every `ctx-*` command in dir mode. The hook skips Antigravity subagents (`parentConversationId` set) for the same reason.
 
 1. Run `~/.config/z-agent/.code/bin/ctx-start --session <conversation ID>` (omit `--session` if unknown).
    agent-context runs in **git linked worktrees** and directories enabled via `/z-ctx-on` ([Dir Mode](#dir-mode)).

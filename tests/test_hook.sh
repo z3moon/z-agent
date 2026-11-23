@@ -294,5 +294,15 @@ else bad "kill in commit: $pre $errs"; fi
 if grep -qF "\`$MARK\`" "$SRC/rules/agent_context.md"; then
   ok "rule documents the exact hook marker"; else bad "rules/agent_context.md missing marker $MARK"; fi
 
+# The hook skips Antigravity subagents, so the rule and the spec must exempt subagents too.
+REPO="${CTX_TEST_REPO:-$SRC}"
+good=1
+for f in "$SRC/rules/agent_context.md" "$REPO/AGENTS.md"; do
+  awk '/^## Session Start/ {s = 1; next} /^## / {s = 0} s' "$f" | grep -i subagent | grep -qF 'do not run `ctx-start`' || good=0
+done
+! grep -qi 'subagent.*runs from step 1' "$REPO/AGENTS.md" || good=0
+if [ $good -eq 1 ]; then
+  ok "rule and AGENTS.md tell subagents not to run ctx-start"; else bad "subagent exception missing from Session Start"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
