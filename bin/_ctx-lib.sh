@@ -324,6 +324,15 @@ with open(root + "/.git/ctx.lock", "w") as lock:
 PY
 }
 
+# Set CTX_WS_FILES to workspace $1's top-level files that git tracks or would add (git add refuses an ignored path).
+ctx_ws_files() {
+  local p
+  CTX_WS_FILES=()
+  while IFS= read -r -d '' p; do
+    case "${p#"workspaces/$1/"}" in */*) ;; *) CTX_WS_FILES+=("$p") ;; esac
+  done < <(git -C "$CTX_DATA" ls-files -z --cached --others --exclude-standard -- ":(literal)workspaces/$1/")
+}
+
 # Hold an exclusive lock on file $1 until ctx_unlock or exit.
 # flock belongs to the open file, so fd 9 keeps it after python exits and the kernel drops it if this process dies.
 ctx_lock() {

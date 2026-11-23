@@ -79,5 +79,29 @@ if [ $good -eq 1 ] && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$head" 
    && [ "$st" = " M workspaces/repo/lessons/L1-x.md"$'\n'"?? workspaces/repo/lessons/L2-y.md" ]; then
   ok "ctx-save --lesson refuses glob characters"; else bad "ctx-save --lesson glob st=[$st]"; fi
 
+# --workspace commits user-approved workspace-level edits with the current context only.
+git -C "$S/repo" worktree add -q -b wt-b "$S/wt/wt-b" main && (cd "$S/wt/wt-b" && "$BIN/ctx-init" >/dev/null 2>&1)
+R=$Z_AGENT_CONTEXT/workspaces/repo
+echo approved >> "$R/AGENTS.md" && echo x >> "$R/wt-a/TODO.md" && echo sibling >> "$R/wt-b/HANDOFF.md"
+out=$(cd "$WT" && "$BIN/ctx-save" --workspace "approve AGENTS.md" 2>&1); rc=$?
+files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
+if [ $rc -eq 0 ] && [ "$(git -C "$Z_AGENT_CONTEXT" log -1 --format=%s)" = "repo/wt-a: approve AGENTS.md" ] \
+   && [ "$files" = "workspaces/repo/AGENTS.md"$'\n'"workspaces/repo/wt-a/TODO.md" ]; then
+  ok "ctx-save --workspace commits a workspace AGENTS.md edit with the current context"; else bad "--workspace rc=$rc files=[$files] $out"; fi
+st=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo)
+if [ "$(wc -l <<<"$st")" -eq 3 ] && grep -qxF ' M workspaces/repo/wt-b/HANDOFF.md' <<<"$st" \
+   && grep -qxF ' M workspaces/repo/lessons/L1-x.md' <<<"$st" && grep -qxF '?? workspaces/repo/lessons/L2-y.md' <<<"$st"; then
+  ok "ctx-save --workspace leaves a sibling context and lessons/ alone"; else bad "--workspace left st=[$st]"; fi
+
+# A workspace file named wt-* stays literal, and an ignored one is skipped because git add refuses it.
+echo '*~' >> "$Z_AGENT_CONTEXT/.git/info/exclude" && echo bak > "$R/AGENTS.md~"
+echo note > "$R/wt-*" && echo y >> "$R/wt-a/TODO.md"
+out=$(cd "$WT" && "$BIN/ctx-save" --workspace "add note" 2>&1); rc=$?
+files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
+if [ $rc -eq 0 ] && [ "$files" = "workspaces/repo/wt-*"$'\n'"workspaces/repo/wt-a/TODO.md" ] \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/wt-b)" = " M workspaces/repo/wt-b/HANDOFF.md" ]; then
+  ok "ctx-save --workspace keeps a glob-character file name literal and skips ignored files"
+else bad "--workspace glob name rc=$rc files=[$files] $out"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

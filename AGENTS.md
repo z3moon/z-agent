@@ -382,6 +382,7 @@ Never run raw `git add` or `git commit` on the data repo: doing so bypasses the 
 Each session may write freely only inside **its own branch directory** (P7).
 Workspace-level files (`AGENTS.md`, `TODO.md`, `workspace.json`) are shared across sessions and excluded from default saves.
 Only the bootstrap commit of the `ctx-init` run that created the workspace, or of a later run finishing an interrupted bootstrap, adds them, and only files never committed, so other sessions' pending edits to them stay out.
+Save user-approved edits to them with `ctx-save --workspace`, which adds the workspace's top-level files to the current context's commit but never sibling contexts or `lessons/`.
 `ctx-archive` commits only the source and destination paths of the move.
 
 `ctx-init` builds a new workspace or context in a temporary directory under the data repo's `.git/`, fills in its placeholders there, and moves it into place while holding `.git/ctx-init.lock` (the link and hook wiring happen under the same lock).
@@ -420,7 +421,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-promote` | Promotes a context from `lite` to `full` |
 | `ctx-impact` | Aggregates `## ★ Impact:` entries across all workspaces (including `_archive/`) by goal ID, `rp:`, and branch. Supports `--since` and `--gaps` (resolves `promo_file` from `STRATEGY.md`, then `promo/checklist.md`, then `promo/*checklist*.md`). Read-only |
 | `ctx-archive` | Marks a context `merged` or `abandoned` and moves it to `_archive/` (suffixing `-2`, `-3` on collision). Detaches the linked checkout and cleans up branch/tracking refs by default (`--keep-worktree` to keep attached), first keeping a backup ref under `refs/z-agent/archived/` for any commit that would become unreachable. Requires a `## ★ Impact:` entry for `--merged` (`--no-impact` to bypass). Checks everything before changing anything and undoes the move if the commit fails |
-| `ctx-save` | Stages and commits only the current branch or topic scope (flock + literal pathspecs). Updates `updated:` when `HANDOFF.md` changed. Runs `ctx-decide` after committing and prints warnings without blocking. Supports `--archived <ws>/<name>` and `--lesson <file>` (one file name; glob characters are refused) |
+| `ctx-save` | Stages and commits only the current branch or topic scope (flock + literal pathspecs). Updates `updated:` when `HANDOFF.md` changed. Runs `ctx-decide` after committing and prints warnings without blocking. Supports `--workspace` (also commits the workspace's top-level files, for user-approved `AGENTS.md` or `TODO.md` edits), `--archived <ws>/<name>`, and `--lesson <file>` (one file name; glob characters are refused) |
 
 In dir mode, `ctx-status`, `ctx-decide`, `ctx-save`, `ctx-workspace`, `ctx-lessons`, `ctx-promote`, and `ctx-archive` accept `--topic <topic>`.
 If a session ID (`ANTIGRAVITY_CONVERSATION_ID`, `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`) is bound to a topic, it is cross-checked against `--topic` and stops on mismatch (or if multiple non-empty env IDs disagree).
@@ -447,7 +448,7 @@ Linked worktrees reject `--topic` and ignore session IDs for resolution.
 - Dir-mode `ctx-start` (topic list, binding, ID migration): `tests/test_dir_start.sh`
 - Same-name collisions (B5 choices, `--existing`, archive `-2`, symlink-matched detach, archived-context prompt): `tests/test_same_name.sh`
 - Topic archiving: `tests/test_dir_archive.sh`
-- `ctx-workspace` / `ctx-lessons` / `ctx-save --lesson`: `tests/test_workspace.sh`
+- `ctx-workspace` / `ctx-lessons` / `ctx-save --lesson` / `ctx-save --workspace`: `tests/test_workspace.sh`
 - `_ctx_lessons.py`: `tests/test_lessons.sh`
 - English/Korean dual-language parsers: `tests/test_i18n_parsers.sh`
 - Public-release string lint across tracked files: `tests/test_public_strings.sh`

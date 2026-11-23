@@ -291,12 +291,14 @@ if [ -z "$pre$errs" ]; then
   ok "SIGTERM in the bootstrap commit of a new workspace is finished by the next ctx-start"
 else bad "kill in commit: $pre $errs"; fi
 
-# SIGTERM before the link of a new workspace. The rerun finishes from the marker and commits the workspace files.
+# SIGTERM before the link of a new workspace. The rerun finishes from the marker and commits the
+# workspace files, skipping an ignored one that git add would refuse.
 git init -q -b main "$HOME/k-nb" && git -C "$HOME/k-nb" commit -q --allow-empty -m init
 git -C "$HOME/k-nb" worktree add -q -b b "$HOME/wt-kb/b"
 pre=$(kill_start "$HOME/wt-kb/b" sid-kb TERM before)
 lastlog | grep -q ' antigravity fail rc=-15 ' && [ -f "$S/data/workspaces/k-nb/b/HANDOFF.md" ] \
   && [ ! -L "$HOME/wt-kb/b/.agent-context" ] || pre="$pre state: $(lastlog)"
+echo '*~' >> "$S/data/.git/info/exclude" && echo bak > "$S/data/workspaces/k-nb/AGENTS.md~"
 errs=$(resumed "$HOME/wt-kb/b" k-nb b sid-kb workspaces/k-nb)
 if [ -z "$pre$errs" ]; then
   ok "SIGTERM before the link of a new workspace is finished by the next ctx-start"

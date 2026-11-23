@@ -311,9 +311,9 @@ if [ -n "$COMMIT" ]; then
   # and only the ones HEAD lacks, so a pending AGENTS.md or TODO.md edit by another session is not swept in.
   WS_FILES=()
   if [ -n "$NEWWS$FINISH" ]; then
-    for f in "$CTX_WS_DIR"/*; do
-      rel="workspaces/$CTX_WS/${f##*/}"
-      [ ! -f "$f" ] || git -C "$CTX_DATA" cat-file -e "HEAD:$rel" 2>/dev/null || WS_FILES+=("$rel")
+    ctx_ws_files "$CTX_WS"
+    for rel in ${CTX_WS_FILES[@]+"${CTX_WS_FILES[@]}"}; do
+      git -C "$CTX_DATA" cat-file -e "HEAD:$rel" 2>/dev/null || WS_FILES+=("$rel")
     done
   fi
   ctx_git_commit_scoped "workspaces/$CTX_WS/${CTX_DIR##*/}" "$CTX_WS/${CTX_DIR##*/}: bootstrap" \
