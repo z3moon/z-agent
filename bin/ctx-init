@@ -65,10 +65,12 @@ FINISH=""
 if [ -z "$MODE" ]; then
   ctx_resolve
   ROOT="$CTX_WORKTREE"
+  BASE_NAME="$(basename "$CTX_WORKTREE")"
   NAME="$CTX_BRANCH_DIR"
   IS_GIT=1
   RERUN="$CTX_BIN/ctx-init"
   STATE=""
+  EXISTING_USED=""
   # Refuse to attach silently when an unlinked worktree meets a same-name context (B5).
   if [ ! -e "$CTX_WORKTREE/.agent-context" ] && [ ! -L "$CTX_WORKTREE/.agent-context" ]; then
     case "$(ctx_same_name "$CTX_DIR" "$CTX_WORKTREE")" in
@@ -77,10 +79,10 @@ if [ -z "$MODE" ]; then
       other) die "$CTX_DIR is not a context (missing HANDOFF.md). Cannot use the same name for a worktree context. Notify the user." ;;
       resume) STATE="finishing an interrupted bootstrap" FINISH=1 ;;
       worktree)
-        KEEP_NAME="$(ctx_free_name "$CTX_WS_DIR" "$NAME")"
+        KEEP_NAME="$(ctx_free_name "$CTX_WS_DIR" "$BASE_NAME")"
         case "$EXISTING" in
-          continue) STATE="continuing existing context" ;;
-          keep) STATE="new context, keeping $NAME" CTX_DIR="$CTX_WS_DIR/$KEEP_NAME" ;;
+          continue) STATE="continuing existing context" EXISTING_USED=1 ;;
+          keep) STATE="new context, keeping $NAME" CTX_DIR="$CTX_WS_DIR/$KEEP_NAME" EXISTING_USED=1 ;;
           *) die "context $CTX_WS/$NAME already exists (branch $(ctx_fm_get "$CTX_DIR/HANDOFF.md" branch)). This worktree (branch $(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD)) has no link, so nothing was written.
   Ask the user how to proceed and run the chosen command.
     continue here              : $CTX_BIN/ctx-init --existing continue
@@ -101,16 +103,32 @@ $(sed 's/^/  /' <<<"$ARCH")
           STATE="new context, keeping $KEPT"
         fi ;;
     esac
+  elif [ -L "$CTX_WORKTREE/.agent-context" ] && [ ! -e "$CTX_WORKTREE/.agent-context" ]; then
+    if ctx_is_kept_name "$NAME" "$BASE_NAME"; then
+      if [ ! -f "$CTX_DIR/HANDOFF.md" ] || [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic)" ]; then
+        die "broken link $CTX_WORKTREE/.agent-context points to $(readlink "$CTX_WORKTREE/.agent-context") ($NAME), which is not an active worktree context in $CTX_WS_DIR.
+  Leaving it untouched instead of redirecting to $BASE_NAME or creating an empty context.
+  Check $CTX_WS_DIR/_archive/ or remove $CTX_WORKTREE/.agent-context and run ctx-start again."
+      fi
+      if [ -e "$CTX_DIR/$CTX_PENDING" ]; then
+        STATE="finishing an interrupted bootstrap" FINISH=1
+      else
+        STATE="relinked"
+      fi
+    elif [ -e "$CTX_DIR/$CTX_PENDING" ]; then
+      STATE="finishing an interrupted bootstrap" FINISH=1
+    fi
   elif [ -e "$CTX_DIR/$CTX_PENDING" ]; then
     STATE="finishing an interrupted bootstrap" FINISH=1
   fi
   case "$EXISTING" in
     ""|fresh) ;;
-    *) [ -n "$STATE" ] || die "--existing is only used when an unlinked worktree meets an existing context of the same name. Retry without --existing." ;;
+    *) [ -n "$EXISTING_USED" ] || die "--existing is only used when an unlinked worktree meets an existing context of the same name. Retry without --existing." ;;
   esac
 else
   ctx_resolve_dir
   ROOT="$CTX_ROOT"
+  BASE_NAME="$TOPIC"
   NAME="$TOPIC"
   IS_GIT="$CTX_GIT"
   RERUN="$CTX_BIN/ctx-init --on --topic $TOPIC"
@@ -152,10 +170,10 @@ fi
 BRANCH=""
 [ -n "$MODE" ] || BRANCH="$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD)"
 # Extract a 6+ digit external ticket ID, or fall back to a 1-5 digit hyphen-delimited issue number.
-BUG="$(printf '%s' "$NAME" | grep -oE '[0-9]{6,}' | head -1 || true)"
+BUG="$(printf '%s' "$BASE_NAME" | grep -oE '[0-9]{6,}' | head -1 || true)"
 ISSUE=""
 if [ -z "$BUG" ]; then
-  ISSUE="$(printf '%s' "$NAME" | tr '-' '\n' | grep -xE '[0-9]{1,5}' | head -1 || true)"
+  ISSUE="$(printf '%s' "$BASE_NAME" | tr '-' '\n' | grep -xE '[0-9]{1,5}' | head -1 || true)"
 fi
 
 [ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."

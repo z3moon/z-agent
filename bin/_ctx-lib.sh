@@ -357,9 +357,74 @@ ctx_unlock() {
   exec 9>&-
 }
 
+# True when $1 is <base>-<N> for integer N >= 2.
+ctx_is_kept_name() {
+  case "${1#"$2"-}" in
+    "$1"|""|*[!0-9]*|0*|1) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Set CTX_MATCH_WT and CTX_MATCH_BRANCH for worktree HANDOFF $1 against checkout $2 (real $3, host $4, branch $5).
+# Returns 1 for missing files and dir-mode topics.
+ctx_match_handoff() {
+  local h="$1" wt="$2" real="$3" host="$4" cur="$5"
+  local line trim first=1 on="" item p b="" ws=$' \t\r'
+  CTX_MATCH_WT="" CTX_MATCH_BRANCH=""
+  [ -f "$h" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    trim="${line#"${line%%[!$ws]*}"}"
+    trim="${trim%"${trim##*[!$ws]}"}"
+    if [ "$first" -eq 1 ]; then
+      [ "$trim" = "---" ] || return 1
+      first=0
+      continue
+    fi
+    [ "$trim" != "---" ] || break
+    case "$line" in
+      topic:*)
+        p="${line#topic:}"
+        p="${p#"${p%%[!$ws]*}"}"
+        p="${p%"${p##*[!$ws]}"}"
+        [ -z "$p" ] || return 1
+        on="" ;;
+      branch:*)
+        b="${line#branch:}"
+        b="${b#"${b%%[!$ws]*}"}"
+        b="${b%"${b##*[!$ws]}"}"
+        on="" ;;
+      worktrees:*) on=1 ;;
+      [[:space:]]*)
+        if [ -n "$on" ] && [ -z "$CTX_MATCH_WT" ]; then
+          case "$trim" in
+            "- "*)
+              item="${trim#- }"
+              case "$item" in
+                *": "*)
+                  if [ "${item%%: *}" = "$host" ]; then
+                    p="${item#*: }"
+                    p="${p#"${p%%[!$ws]*}"}"
+                    p="${p%"${p##*[!$ws]}"}"
+                    case "$p" in "~") p="$HOME" ;; "~/"*) p="$HOME/${p#\~/}" ;; esac
+                    if [ "$p" = "$wt" ] || [ "$(cd "$p" 2>/dev/null && pwd -P)" = "$real" ]; then
+                      CTX_MATCH_WT=1
+                    fi
+                  fi ;;
+              esac ;;
+          esac
+        fi ;;
+      *) on="" ;;
+    esac
+  done < "$h"
+  [ -n "$cur" ] && [ "$b" = "$cur" ] && CTX_MATCH_BRANCH=1
+  return 0
+}
+
 # Populate CTX_WS, CTX_BRANCH_DIR, CTX_WS_DIR, CTX_DIR, CTX_WORKTREE, and CTX_MAIN_REPO for a linked worktree.
 ctx_resolve() {
-  local out gitdir rest common t n wsr
+  local out gitdir rest common base link t n parent pws wsr d dn
+  local has_kept="" host="" real="" cur="" best="" best_score=0 best_num=0 score num
   out="$(git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel 2>/dev/null)" \
     || die "not a linked worktree: $PWD
   agent-context is only used in git worktrees."
@@ -375,18 +440,72 @@ ctx_resolve() {
   esac
   CTX_WS="$(ctx_path_workspace "$CTX_MAIN_REPO")" || exit 1
   CTX_WS="$(ctx_ws_real "$CTX_WS")"
-  CTX_BRANCH_DIR="$(basename "$CTX_WORKTREE")"
+  base="$(basename "$CTX_WORKTREE")"
+  CTX_BRANCH_DIR="$base"
   CTX_WS_DIR="$CTX_WS_ROOT/$CTX_WS"
-  # A kept same-name context (<name>-<N>) is tracked only by the worktree symlink.
-  if [ -L "$CTX_WORKTREE/.agent-context" ]; then
-    t="$(readlink "$CTX_WORKTREE/.agent-context")"
+  link="$CTX_WORKTREE/.agent-context"
+  if [ -L "$link" ]; then
+    t="$(readlink "$link")"
     case "$t" in /*) ;; *) t="$CTX_WORKTREE/$t" ;; esac
-    n="$(basename "$t")"
-    wsr="$(cd "$CTX_WS_DIR" 2>/dev/null && pwd -P)" || wsr=""
-    case "${n#"$CTX_BRANCH_DIR"-}" in
-      "$n"|""|*[!0-9]*|0*|1) ;;
-      *) [ -z "$wsr" ] || [ "$(cd "$(dirname "$t")" 2>/dev/null && pwd -P)" != "$wsr" ] || CTX_BRANCH_DIR="$n" ;;
-    esac
+    t="${t%/}"
+    n="${t##*/}"
+    if ctx_is_kept_name "$n" "$base"; then
+      parent="${t%/*}"
+      parent="${parent%/}"
+      wsr="$(cd "$CTX_WS_DIR" 2>/dev/null && pwd -P)" || wsr=""
+      if [ -d "$parent" ]; then
+        if [ -n "$wsr" ] && [ "$(cd "$parent" 2>/dev/null && pwd -P)" = "$wsr" ]; then
+          CTX_BRANCH_DIR="$n"
+        elif [ ! -e "$link" ]; then
+          die "broken link $link points to $(readlink "$link") ($n), which does not match workspace $CTX_WS.
+  Leaving it untouched instead of redirecting to $base.
+  Remove $link and run ctx-start again if you want to reattach."
+        fi
+      else
+        # Old parent disappeared (for example after moving the data repo), so match by workspace name.
+        pws="${parent##*/}"
+        if [ "$pws" = "$CTX_WS" ]; then
+          CTX_BRANCH_DIR="$n"
+        else
+          die "broken link $link points to $(readlink "$link") ($n), which does not match workspace $CTX_WS.
+  Leaving it untouched instead of redirecting to $base.
+  Remove $link and run ctx-start again if you want to reattach."
+        fi
+      fi
+    fi
+  elif [ ! -e "$link" ] && [ -d "$CTX_WS_DIR" ]; then
+    # Without a symlink, look up kept <name>-N contexts from HANDOFF so git clean -fdx does not hide them.
+    for d in "$CTX_WS_DIR/$base"-*; do
+      [ -f "$d/HANDOFF.md" ] || continue
+      if ctx_is_kept_name "${d##*/}" "$base"; then
+        has_kept=1
+        break
+      fi
+    done
+    if [ -n "$has_kept" ]; then
+      host="$(hostname)"
+      real="$(cd "$CTX_WORKTREE" && pwd -P)"
+      cur="$(git -C "$CTX_WORKTREE" symbolic-ref --short -q HEAD 2>/dev/null)" || cur=""
+      for d in "$CTX_WS_DIR/$base" "$CTX_WS_DIR/$base"-*; do
+        [ -f "$d/HANDOFF.md" ] || continue
+        dn="${d##*/}"
+        if [ "$dn" = "$base" ]; then
+          num=0
+        elif ctx_is_kept_name "$dn" "$base"; then
+          num="${dn#"$base"-}"
+        else
+          continue
+        fi
+        ctx_match_handoff "$d/HANDOFF.md" "$CTX_WORKTREE" "$real" "$host" "$cur" || continue
+        score=0
+        [ -z "$CTX_MATCH_WT" ] || score=$((score + 2))
+        [ -z "$CTX_MATCH_BRANCH" ] || score=$((score + 1))
+        if [ "$score" -gt "$best_score" ] || { [ "$score" -eq "$best_score" ] && [ "$score" -gt 0 ] && [ "$num" -gt "$best_num" ]; }; then
+          best="$dn" best_score="$score" best_num="$num"
+        fi
+      done
+      [ -z "$best" ] || CTX_BRANCH_DIR="$best"
+    fi
   fi
   CTX_DIR="$CTX_WS_DIR/$CTX_BRANCH_DIR"
 }
@@ -418,43 +537,18 @@ ctx_same_name() {
 # Print archives (_archive/<name>, <name>-*) whose worktrees entry or branch matches checkout $3,
 # so a fresh bootstrap asks first instead of hiding their history.
 ctx_archived() {
-  local d h line item p n on host="" real="" cur=""
+  local d host="" real="" cur=""
   for d in "$1/_archive/$2" "$1/_archive/$2"-*; do
-    h="$d/HANDOFF.md"
-    [ -f "$h" ] || continue
+    [ -f "$d/HANDOFF.md" ] || continue
     if [ -z "$host" ]; then
       host="$(hostname)"
       real="$(cd "$3" && pwd -P)"
-      cur="$(git -C "$3" symbolic-ref --short -q HEAD)" || cur=""
+      cur="$(git -C "$3" symbolic-ref --short -q HEAD 2>/dev/null)" || cur=""
     fi
-    if [ -n "$cur" ] && [ "$(ctx_fm_get "$h" branch)" = "$cur" ]; then
+    ctx_match_handoff "$d/HANDOFF.md" "$3" "$real" "$host" "$cur" || continue
+    if [ -n "$CTX_MATCH_WT$CTX_MATCH_BRANCH" ]; then
       printf '%s\n' "$d"
-      continue
     fi
-    # ctx-init writes the worktrees key as a block list of `<host>: <path>` items with ~ for HOME.
-    n=0 on=""
-    while IFS= read -r line || [ -n "$line" ]; do
-      n=$((n + 1))
-      line="${line%$'\r'}"
-      if [ $n -eq 1 ]; then [ "$line" = "---" ] && continue; break; fi
-      [ "$line" != "---" ] || break
-      case "$line" in
-        worktrees:*) on=1 ;;
-        [[:space:]]*) ;;
-        *) on="" ;;
-      esac
-      case "$on:$line" in
-        "1:"[[:space:]]*"- "*) item="${line#*- }" ;;
-        *) continue ;;
-      esac
-      [ "${item%%: *}" = "$host" ] || continue
-      p="${item#*: }"
-      case "$p" in "~") p="$HOME" ;; "~/"*) p="$HOME/${p#\~/}" ;; esac
-      if [ "$p" = "$3" ] || [ "$(cd "$p" 2>/dev/null && pwd -P)" = "$real" ]; then
-        printf '%s\n' "$d"
-        break
-      fi
-    done < "$h"
   done
   return 0
 }

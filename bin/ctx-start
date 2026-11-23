@@ -75,7 +75,7 @@ if ctx_is_linked_worktree; then
     H="$CTX_DIR/HANDOFF.md"
     SAME="$(printf '%s\t' "$CTX_DIR" "$(ctx_fm_get "$H" branch)" "$(ctx_fm_get "$H" status)" "$(ctx_fm_get "$H" updated)" \
       "$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD 2>/dev/null)" "$CTX_WORKTREE" \
-      "$(ctx_free_name "$CTX_WS_DIR" "$CTX_BRANCH_DIR")" "$CTX_WS" "$CTX_BRANCH_DIR")"
+      "$(ctx_free_name "$CTX_WS_DIR" "$(basename "$CTX_WORKTREE")")" "$CTX_WS" "$CTX_BRANCH_DIR")"
     # No context link exists yet, so spill oversized blocks into the workspace playground.
     SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WS_DIR" CTX_DIR="$CTX_WS_DIR"
   elif [ "$MODE" = archived ]; then

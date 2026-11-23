@@ -66,7 +66,7 @@ In a dir-mode directory, `.agent-context` points to the workspace directory, and
 > The directory key is the **worktree directory basename**, not the git branch name.
 > Branch names can contain slashes (`feat/123456789-...`) that would create nested directories.
 > The raw branch name is stored only in `HANDOFF.md` frontmatter.
-> Two exceptions exist: a worktree created via `--existing keep` (B5) uses `<name>-2` and resolves via its symlink, and dir-mode contexts use the topic name.
+> Two exceptions exist: a worktree created via `--existing keep` (B5) uses `<name>-2` and resolves via its symlink (or, if the link is broken after moving the data repo, by basename and workspace name; if the link is missing, by matching `HANDOFF.md` `worktrees:` or `branch:`), and dir-mode contexts use the topic name. A broken `<name>-N` link never redirects to `<name>` silently.
 
 Tracking IDs are split into two fields: `bug:` for external ticket IDs (6+ digits) and `issue:` for GitHub issue numbers (1–5 digits).
 `ctx-init` extracts them by digit length from the directory name.
@@ -449,7 +449,7 @@ Linked worktrees reject `--topic` and ignore session IDs for resolution.
 - `ctx-hook`, and first starts killed at its timeout: `tests/test_hook.sh`
 - `ctx-start` / `ctx-session`: `tests/test_start.sh`
 - Dir-mode `ctx-start` (topic list, binding, ID migration): `tests/test_dir_start.sh`
-- Same-name collisions (B5 choices, `--existing`, archive `-2`, symlink-matched detach, archived-context prompt): `tests/test_same_name.sh`
+- Same-name collisions (B5 choices, `--existing`, kept `-N` recovery after link loss or data-repo move, archive `-2`, symlink-matched detach, archived-context prompt): `tests/test_same_name.sh`
 - Topic archiving: `tests/test_dir_archive.sh`
 - `ctx-workspace` / `ctx-lessons` / `ctx-save --lesson` / `ctx-save --workspace`: `tests/test_workspace.sh`
 - `_ctx_lessons.py`: `tests/test_lessons.sh`

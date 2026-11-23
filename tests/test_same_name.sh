@@ -278,5 +278,153 @@ out2=$(cd "$P" && "$BIN/ctx-init" --on --existing keep 2>&1); rc2=$?
 if [ $rc -ne 0 ] && grep -q -- '--existing is only used in worktrees' <<<"$err" && [ $rc2 -ne 0 ]; then
   ok "rejects --existing in dir mode"; else bad "dir mode --existing rc=$rc/$rc2 $out $err $out2"; fi
 
+# Kept <name>-N survives link loss (e.g. git clean -fdx) via HANDOFF worktrees/branch matching
+KA=$S/wt-k1/kept
+KB=$S/wt-k2/kept
+git -C "$P" worktree add -q -b kept-a "$KA" main
+st "$KA" --session ka-1
+data_commit kept-a
+git -C "$P" worktree remove --force "$KA"
+git -C "$P" worktree add -q -b kept-b "$KB" main
+st "$KB" --session kb-1 --existing keep
+printf 'B-only note\n' >> "$W/kept-2/TODO.md"
+data_commit kept-b
+cp "$W/kept/HANDOFF.md" "$S/kept1.before"
+cp "$W/kept-2/HANDOFF.md" "$S/kept2.before"
+git -C "$KB" clean -fdxq
+before=$(data_head)
+st "$KB" --session kb-2
+if [ $rc -eq 0 ] && [ ! -L "$KB/.agent-context" ] \
+   && [ "$(first "$out")" = "ctx-start: choose how to handle existing context (repo/kept-2, same branch)" ] \
+   && grep -qxF "Existing context: $W/kept-2 (branch kept-b, status active, updated $(fm "$W/kept-2/HANDOFF.md" updated))" <<<"$out" \
+   && grep -qxF "  1. Continue here: $B/ctx-start --session kb-2 --existing continue" <<<"$out" \
+   && grep -qxF "  2. Archive the existing context and start fresh: follow the archive flow with $B/ctx-archive -w repo kept-2 --merged|--abandoned, then run $B/ctx-start --session kb-2 --existing fresh" <<<"$out" \
+   && grep -qxF "  3. Keep the existing context and start fresh (kept-3): $B/ctx-start --session kb-2 --existing keep" <<<"$out" \
+   && cmp -s "$W/kept/HANDOFF.md" "$S/kept1.before" && cmp -s "$W/kept-2/HANDOFF.md" "$S/kept2.before" \
+   && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ]; then
+  ok "unlinked kept-2 surfaces kept-2 in choices after git clean -fdx"
+else bad "clean kept-2 rc=$rc $out $err"; fi
+
+out=$(cd "$KB" && "$BIN/ctx-init" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -qF "context repo/kept-2 already exists" <<<"$out" \
+   && grep -qF "keep and fresh (kept-3)" <<<"$out" && [ ! -L "$KB/.agent-context" ] && [ -z "$(data_status)" ]; then
+  ok "direct ctx-init also surfaces kept-2 and kept-3 without writing"
+else bad "direct ctx-init kept-2 rc=$rc $out"; fi
+
+st "$KB" --session kb-2 --existing continue
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/kept-2" ] \
+   && [ "$(readlink "$KB/.agent-context")" = "$W/kept-2" ] \
+   && grep -qF 'B-only note' "$KB/.agent-context/TODO.md" \
+   && cmp -s "$W/kept/HANDOFF.md" "$S/kept1.before"; then
+  ok "--existing continue reattaches to kept-2 without touching kept"
+else bad "continue kept-2 rc=$rc $out $err"; fi
+
+# --existing keep from an unlinked kept-2 creates kept-3 without setting the issue field
+rm -f "$KB/.agent-context"
+st "$KB" --session kb-3 --existing keep
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/kept-3" ] \
+   && [ "$(readlink "$KB/.agent-context")" = "$W/kept-3" ] \
+   && [ "$(fm "$W/kept-3/HANDOFF.md" branch_dir)" = kept-3 ] \
+   && [ -z "$(fm "$W/kept-3/HANDOFF.md" issue)" ] && [ ! -e "$W/kept-2-2" ]; then
+  ok "--existing keep from matched kept-2 creates kept-3 with empty issue"
+else bad "keep from kept-2 rc=$rc $out $err"; fi
+(cd "$KB" && "$BIN/ctx-archive" kept-3 --abandoned --keep-worktree >/dev/null 2>&1)
+
+# Matching handles reused worktree path (branch breaks tie), path-only, branch-only, and missing base context
+DR=$S/wt-dup/dup
+git -C "$P" worktree add -q -b dup-a "$DR" main
+st "$DR" --session da-1
+data_commit dup-a
+git -C "$P" worktree remove --force "$DR"
+git -C "$P" worktree add -q -b dup-b "$DR" main
+st "$DR" --session db-1 --existing keep
+data_commit dup-b
+rm -f "$DR/.agent-context"
+st "$DR" --session db-2
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose how to handle existing context (repo/dup-2, same branch)" ]; then
+  ok "reused worktree path breaks tie by branch to match dup-2"
+else bad "reused path tie rc=$rc $out $err"; fi
+
+git -C "$DR" checkout -q --detach
+st "$DR" --session db-3
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose how to handle existing context (repo/dup-2, different branch)" ]; then
+  ok "detached HEAD on reused path prefers newest kept context (dup-2)"
+else bad "detached reused path rc=$rc $out $err"; fi
+
+git -C "$P" worktree remove --force "$DR"
+DR2=$S/wt-dup-moved/dup
+git -C "$P" worktree add -q "$DR2" dup-b
+st "$DR2" --session db-4
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose how to handle existing context (repo/dup-2, same branch)" ]; then
+  ok "matches dup-2 by branch from a new worktree path"
+else bad "branch-only dup-2 rc=$rc $out $err"; fi
+
+(cd /tmp && "$BIN/ctx-archive" -w repo dup --abandoned >/dev/null 2>&1)
+st "$DR2" --session db-5
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose how to handle existing context (repo/dup-2, same branch)" ] \
+   && grep -qxF "  3. Keep the existing context and start fresh (dup): $B/ctx-start --session db-5 --existing keep" <<<"$out"; then
+  ok "matches dup-2 even after base dup is archived and offers dup as free name"
+else bad "dup-2 without base rc=$rc $out $err"; fi
+
+# Dir-mode topic named <base>-2 is never matched as a worktree context
+git -C "$P" worktree add -q -b topwt-b "$S/wt-top/topwt" main
+(cd "$P" && "$BIN/ctx-init" --on --topic topwt-2 >/dev/null 2>&1)
+st "$S/wt-top/topwt" --session tw-1
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/topwt" ] \
+   && [ "$(readlink "$S/wt-top/topwt/.agent-context")" = "$W/topwt" ]; then
+  ok "dir-mode topic named <base>-2 is ignored by worktree matching"
+else bad "topic -2 rc=$rc $out $err"; fi
+
+# Moving the data repo relinks a broken <name>-N link to <name>-N, never silently back to <name>
+MV=$S/mvtest
+mkdir -p "$MV/code" "$MV/data"
+cp -R "$(dirname "$B")/bin" "$MV/code/bin"
+cp -R "$(dirname "$B")/_template_workspace" "$MV/code/_template_workspace"
+cp -R "$(dirname "$B")/_template_branch_lite" "$MV/code/_template_branch_lite"
+cp -R "$(dirname "$B")/.githooks" "$MV/code/.githooks"
+git init -q -b main "$MV/data" && git -C "$MV/data" commit -q --allow-empty -m seed
+ln -s "$MV/data" "$MV/code/.context"
+MVA=$S/mva/mvf
+MVB=$S/mvb/mvf
+git -C "$P" worktree add -q -b mvf-a "$MVA" main
+(cd "$MVA" && env -u Z_AGENT_CONTEXT "$MV/code/bin/ctx-start" --session ma-1 >/dev/null 2>&1)
+git -C "$P" worktree remove --force "$MVA"
+git -C "$P" worktree add -q -b mvf-b "$MVB" main
+(cd "$MVB" && env -u Z_AGENT_CONTEXT "$MV/code/bin/ctx-start" --session mb-1 --existing keep >/dev/null 2>&1)
+printf 'MV-B note\n' >> "$MV/data/workspaces/repo/mvf-2/TODO.md"
+(cd "$MVB" && env -u Z_AGENT_CONTEXT "$MV/code/bin/ctx-save" "mv note" >/dev/null 2>&1)
+mv "$MV/data" "$MV/data-moved"
+ln -sfn "$MV/data-moved" "$MV/code/.context"
+out=$(cd "$MVB" && env -u Z_AGENT_CONTEXT "$MV/code/bin/ctx-init" --existing keep 2>&1); rcmk=$?
+if [ $rcmk -ne 0 ] && grep -q -- '--existing is only used when' <<<"$out" \
+   && [ "$(readlink "$MVB/.agent-context")" = "$MV/data/workspaces/repo/mvf-2" ]; then
+  ok "rejects --existing keep on broken mvf-2 link without relinking"
+else bad "broken --existing keep rc=$rcmk link=[$(readlink "$MVB/.agent-context")] $out"; fi
+(cd "$MVB" && env -u Z_AGENT_CONTEXT "$MV/code/bin/ctx-start" --session mb-2 >"$S/mv.out" 2>"$S/mv.err"); rcm=$?
+if [ $rcm -eq 0 ] && [ "$(readlink "$MVB/.agent-context")" = "$MV/data-moved/workspaces/repo/mvf-2" ] \
+   && grep -qF 'MV-B note' "$MVB/.agent-context/TODO.md" \
+   && [ "$(fm "$MVB/.agent-context/HANDOFF.md" branch)" = mvf-b ] \
+   && [ "$(fm "$MV/data-moved/workspaces/repo/mvf/HANDOFF.md" branch)" = mvf-a ]; then
+  ok "moving data repo relinks broken mvf-2 symlink to moved mvf-2"
+else bad "moved data repo rc=$rcm link=[$(readlink "$MVB/.agent-context")] $(cat "$S/mv.out" "$S/mv.err")"; fi
+
+# Broken <name>-N symlink whose target no longer exists stops instead of redirecting to <name> or recreating empty
+rm -rf "$MV/data-moved/workspaces/repo/mvf-2"
+(cd "$MVB" && env -u Z_AGENT_CONTEXT "$MV/code/bin/ctx-start" --session mb-3 >"$S/mv2.out" 2>"$S/mv2.err"); rcm2=$?
+if [ $rcm2 -ne 0 ] && [ "$(readlink "$MVB/.agent-context")" = "$MV/data-moved/workspaces/repo/mvf-2" ] \
+   && [ ! -e "$MV/data-moved/workspaces/repo/mvf-2" ] \
+   && grep -q 'broken link' "$S/mv2.out"; then
+  ok "broken mvf-2 link with missing target stops without redirecting to mvf"
+else bad "missing target rc=$rcm2 link=[$(readlink "$MVB/.agent-context")] $(cat "$S/mv2.out" "$S/mv2.err")"; fi
+
+# Broken <name>-N symlink pointing to another workspace stops on both ctx-start and ctx-status
+ln -sfn "$S/gone/other-ws/mvf-2" "$MVB/.agent-context"
+(cd "$MVB" && env -u Z_AGENT_CONTEXT "$MV/code/bin/ctx-start" --session mb-4 >"$S/mv3.out" 2>"$S/mv3.err"); rcm3=$?
+(cd "$MVB" && env -u Z_AGENT_CONTEXT "$MV/code/bin/ctx-status" >"$S/mv4.out" 2>"$S/mv4.err"); rcm4=$?
+if [ $rcm3 -ne 0 ] && [ $rcm4 -ne 0 ] && [ "$(readlink "$MVB/.agent-context")" = "$S/gone/other-ws/mvf-2" ] \
+   && grep -q 'does not match workspace' "$S/mv3.out" && grep -q 'does not match workspace' "$S/mv4.err"; then
+  ok "broken mvf-2 link to another workspace stops on ctx-start and ctx-status"
+else bad "wrong ws rc=$rcm3/$rcm4 link=[$(readlink "$MVB/.agent-context")] $(cat "$S/mv3.out" "$S/mv3.err" "$S/mv4.out" "$S/mv4.err")"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
