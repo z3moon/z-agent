@@ -6,15 +6,19 @@ set -u
 LIMIT=$((5 * 1024 * 1024))
 fail=0
 
-# -z keeps git from quoting names with non-ASCII or control characters.
-while IFS= read -r -d '' f; do
-  # Stage 0 keeps a name like `1:x` from reading as stage 1. Gitlinks have no object here, so skip them.
-  size=$(git cat-file -s ":0:$f" 2>/dev/null) || continue
+# -z keeps names with non-ASCII or control characters unquoted. -M finds renames whatever diff.renames says.
+while IFS= read -r -d '' meta && IFS= read -r -d '' f; do
+  read -r _ mode src dst status <<<"$meta"
+  # Renames and copies list the old path first.
+  case "$status" in R*|C*) IFS= read -r -d '' f ;; esac
+  # An unchanged blob (pure rename or mode change) adds nothing to history, and a gitlink has no blob here.
+  if [ "$src" = "$dst" ] || [ "$mode" = 160000 ]; then continue; fi
+  size=$(git cat-file -s "$dst") || continue
   if [ "$size" -gt "$LIMIT" ]; then
     printf 'pre-commit: %s (%s bytes) exceeds the 5MB limit.\n' "$f" "$size" >&2
     fail=1
   fi
-done < <(git diff --cached --name-only -z --diff-filter=ACM)
+done < <(git diff --cached --raw -z --no-abbrev -M --diff-filter=ACMRT)
 
 if [ "$fail" -ne 0 ]; then
   echo "pre-commit: do not commit large artifacts. Use --no-verify only if intentional." >&2

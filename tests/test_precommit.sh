@@ -64,6 +64,41 @@ if [ $rc1 -eq 0 ] && [ $rc -ne 0 ] && has 'edge.bin (5242881 bytes)' "$out" && h
 else bad "pre-commit limit rc1=$rc1 rc=$rc $out1 $out"; fi
 git -C "$R" reset -q --hard "$base"
 
+# A pure rename stores no new blob, so moving a large file committed earlier stays allowed,
+# even when the user turned rename detection off.
+base=$(git -C "$R" rev-parse HEAD)
+head -c 6000000 /dev/zero > "$R/old.bin" && git -C "$R" add -A && git -C "$R" commit -q --no-verify -m forced
+git -C "$R" mv old.bin moved.bin && git -C "$R" config diff.renames false
+st=$(git -C "$R" diff --cached --name-status -M)
+out=$(git -C "$R" commit -q -m move 2>&1); rc=$?
+if has R100 "$st" && [ $rc -eq 0 ] && [ -z "$out" ]; then
+  ok "pre-commit allows a pure rename of a 6MB file committed earlier"
+else bad "pre-commit pure rename rc=$rc $st $out"; fi
+git -C "$R" config --unset diff.renames && git -C "$R" reset -q --hard "$base"
+
+# A rename with new content and a type change both store a new blob.
+base=$(git -C "$R" rev-parse HEAD)
+head -c 4000000 /dev/urandom > "$R/draft.bin" && git -C "$R" add -A && git -C "$R" commit -q -m draft
+git -C "$R" mv draft.bin final.bin && head -c 2000000 /dev/urandom >> "$R/final.bin" && git -C "$R" add -A
+st=$(git -C "$R" diff --cached --name-status)
+before=$(git -C "$R" rev-parse HEAD)
+out=$(git -C "$R" commit -q -m big 2>&1); rc=$?
+if has R0 "$st" && [ $rc -ne 0 ] && has 'final.bin (6000000 bytes)' "$out" && head_is "$before"; then
+  ok "pre-commit rejects a rename whose content grew to 6MB"
+else bad "pre-commit edited rename rc=$rc $st $out"; fi
+git -C "$R" reset -q --hard "$base"
+
+base=$(git -C "$R" rev-parse HEAD)
+ln -s nowhere "$R/kind.bin" && git -C "$R" add -A && git -C "$R" commit -q -m link
+rm "$R/kind.bin" && head -c 6000000 /dev/zero > "$R/kind.bin" && git -C "$R" add -A
+st=$(git -C "$R" diff --cached --name-status)
+before=$(git -C "$R" rev-parse HEAD)
+out=$(git -C "$R" commit -q -m big 2>&1); rc=$?
+if has "$(printf 'T\tkind.bin')" "$st" && [ $rc -ne 0 ] && has 'kind.bin (6000000 bytes)' "$out" && head_is "$before"; then
+  ok "pre-commit rejects a symlink replaced by a 6MB file"
+else bad "pre-commit type change rc=$rc $st $out"; fi
+git -C "$R" reset -q --hard "$base"
+
 # git add -A records a nested clone as a gitlink, whose commit is not in this repo.
 git init -q -b main "$R/nested" && git -C "$R/nested" commit -q --allow-empty -m n
 git -C "$R" add -A 2>/dev/null
