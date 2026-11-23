@@ -97,5 +97,26 @@ if grep -q 'T-has' <<<"$out" && grep -q 'T-grep ' <<<"$out" && ! grep -q 'T-osno
 out=$(python3 "$EVAL" render "$S/none" "$R"); rc=$?
 if [ $rc -eq 0 ] && [ -z "$out" ]; then ok "missing lessons dir prints nothing"; else bad "missing lessons dir rc=$rc $out"; fi
 
+printf '\xef\xbb\xbf---\nid: TBOM\napplies_if: always\n---\n# T-bom\n\nbom body\n' > "$L/tbom.md"
+expect "UTF-8 BOM lesson applies" T-bom "$B" yes
+
+printf -- '---\nid: TBAD\napplies_if: always\n---\n# T-badutf8\n\ncaf\xe9 latin-1\n' > "$L/tbad.md"
+ln -s /no/such/lesson.md "$L/tbroken.md"
+out=$(python3 "$EVAL" render "$L" "$R" --ref "$B" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q '^### .* T-has · applies$' <<<"$out" \
+   && grep -q '^### TBAD T-badutf8 · applies$' <<<"$out" \
+   && grep -q '^### tbroken tbroken\.md · unverified (parse error:' <<<"$out" \
+   && ! grep -q 'Traceback' <<<"$out"; then
+  ok "non-UTF-8 and unreadable lessons keep sibling lessons and report parse error"
+else
+  bad "bad lessons render rc=$rc $out"
+fi
+out=$(python3 "$EVAL" expired "$L" "$R" --ref "$A" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'T-has' <<<"$out" && ! grep -q 'Traceback' <<<"$out"; then
+  ok "expired check survives non-UTF-8 and unreadable lessons"
+else
+  bad "bad lessons expired rc=$rc $out"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

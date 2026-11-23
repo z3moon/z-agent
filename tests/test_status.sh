@@ -45,6 +45,27 @@ check_sessions ' 1' 'single value'     'sessions: a'
 check_sessions 'x3' 'inline 3'         'sessions: [a, b, c]'
 check_sessions 'x3' 'block 3'          $'sessions:\n  - a\n  - b\n  - c'
 check_sessions ' 2' 'unindented block' $'sessions:\n- a\n- b'
+check_sessions 'x4' 'block with header comment' $'sessions: # managed by ctx-session\n  - a\n  - b\n  - c\n  - d'
+check_sessions ' 2' 'inline with comment' 'sessions: [a, b] # one, two'
+check_sessions ' 0' 'empty inline with comment' 'sessions: [] # none'
+check_sessions ' 2' 'block with item comments' $'sessions: # note\n  # standalone\n  - a # first\n  - # empty\n  - b'
+
+python3 - "$S/handoff.orig" "$H" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+with open(src) as f:
+    s = f.read()
+with open(dst, "w") as f:
+    f.write(s.replace("sessions: []\n", "sessions: # managed by ctx-session\n  - a\n  - b\n  - c\n  - d\n", 1))
+PY
+sess_out=$(cd "$WT" && "$BIN/ctx-session" e 2>&1); sess_rc=$?
+out=$(cd "$WT" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $sess_rc -eq 0 ] && [ $rc -eq 0 ] && grep -qxF '[x] sessions >= 3       : 5' <<<"$out"; then
+  ok "ctx-session and ctx-status agree on commented sessions header"
+else
+  bad "commented sessions agreement sess=$sess_rc/$sess_out rc=$rc $out"
+fi
+cp "$S/handoff.orig" "$H"
 
 out=$(cd "$WT" && "$BIN/ctx-status" 2>&1); rc=$?
 if [ $rc -eq 0 ] && grep -qxF '[ ] changed files >= 10 : 0   (vs main)' <<<"$out"; then
@@ -215,6 +236,17 @@ else
   bad "cleanup candidates rc=$rc $out"
 fi
 
+git -C "$S/repo" branch -m main trunk
+out=$(cd "$WT" && "$BIN/ctx-status" 2>&1); rc=$?
+cleanup_sec=$(awk '/^--- Cleanup candidates/{flag=1} /^$/{if(flag) exit} flag' <<<"$out")
+if [ $rc -eq 0 ] && grep -qF '  ? (' <<<"$cleanup_sec" && grep -qF 'failed' <<<"$cleanup_sec" \
+   && ! grep -qxF '  (none)' <<<"$cleanup_sec"; then
+  ok "missing main ref reports cleanup candidates as ? failed instead of (none)"
+else
+  bad "missing main ref cleanup rc=$rc cleanup=[$cleanup_sec]"
+fi
+git -C "$S/repo" branch -m trunk main
+
 # Stale candidates
 HOST=$(hostname)
 WT_STALE="$S/wt/wt-stale"
@@ -316,8 +348,62 @@ good=1
   for bad_id in "" ".dot" "-dash" "a b" "café" "한글"; do
     ! ctx_is_ascii_id "$bad_id" || exit 1
   done
+  printf '\xef\xbb\xbf---\r\nbranch: feat/bom\r\nupdated: 2026-01-01\r\nworktrees:\r\n  - box1: %s\r\n---\r\nbody caf\xe9\r\n' "$WT" > "$S/fmbom.md"
+  [ "$(ctx_fm_get "$S/fmbom.md" branch)" = "feat/bom" ] || exit 1
+  [ "$(ctx_fm_get "$S/fmbom.md" updated)" = "2026-01-01" ] || exit 1
+  ctx_match_handoff "$S/fmbom.md" "$WT" "$WT" "box1" "feat/bom" || exit 1
+  [ -n "$CTX_MATCH_WT" ] && [ -n "$CTX_MATCH_BRANCH" ] || exit 1
+  ctx_fm_set "$S/fmbom.md" updated 2026-02-02 || exit 1
+  [ "$(ctx_fm_get "$S/fmbom.md" updated)" = "2026-02-02" ] || exit 1
+  python3 - "$S/fmbom.md" <<'PY' || exit 1
+import sys
+raw = open(sys.argv[1], "rb").read()
+assert raw.startswith(b"\xef\xbb\xbf---\r\n"), raw[:20]
+assert b"updated: 2026-02-02\r\n" in raw, raw
+assert b"body caf\xe9\r\n" in raw, raw
+PY
 ) || good=0
-if [ $good -eq 1 ]; then ok "ctx_fm_get and ctx_is_ascii_id handle edge cases"; else bad "helper edge cases"; fi
+if [ $good -eq 1 ]; then ok "ctx_fm_get, ctx_fm_set, ctx_match_handoff, and ctx_is_ascii_id handle BOM and edge cases"; else bad "helper edge cases"; fi
+
+WT_BOM="$S/wt/wt-bom"
+git -C "$S/repo" worktree add -q -b wt-bom "$WT_BOM" main
+(cd "$WT_BOM" && "$BIN/ctx-start" --session bom-0 >/dev/null 2>&1)
+HBOM="$Z_AGENT_CONTEXT/workspaces/repo/wt-bom/HANDOFF.md"
+python3 - "$HBOM" <<'PY'
+import sys
+p = sys.argv[1]
+raw = open(p, "rb").read()
+open(p, "wb").write(b"\xef\xbb\xbf" + raw + b"\ncaf\xe9\n")
+PY
+WJ="$Z_AGENT_CONTEXT/workspaces/repo/workspace.json"
+cp "$WJ" "$S/wj.orig"
+python3 - "$WJ" <<'PY'
+import sys
+p = sys.argv[1]
+raw = open(p, "rb").read()
+open(p, "wb").write(b"\xef\xbb\xbf" + raw)
+PY
+st_out=$(cd "$WT_BOM" && "$BIN/ctx-status" 2>&1); st_rc=$?
+se_out=$(cd "$WT_BOM" && "$BIN/ctx-session" bom-1 2>&1); se_rc=$?
+go_out=$(cd "$WT_BOM" && "$BIN/ctx-start" --session bom-2 2>&1); go_rc=$?
+hk_out=$(printf '{"conversationId":"bom-3","workspacePaths":["%s"]}' "$WT_BOM" | "$BIN/ctx-hook" antigravity 2>&1); hk_rc=$?
+bom_ok=1
+python3 - "$HBOM" <<'PY' || bom_ok=0
+import sys
+raw = open(sys.argv[1], "rb").read()
+assert raw.startswith(b"\xef\xbb\xbf---\n"), raw[:20]
+assert b"caf\xe9\n" in raw, raw[-20:]
+PY
+if [ $st_rc -eq 0 ] && grep -qx 'tier      : lite' <<<"$st_out" && grep -qx 'status    : active' <<<"$st_out" \
+   && [ $se_rc -eq 0 ] && grep -qx 'ctx-session: bom-1 added' <<<"$se_out" \
+   && [ $go_rc -eq 0 ] && grep -qx 'ctx-session: bom-2 added' <<<"$go_out" \
+   && [ $hk_rc -eq 0 ] && grep -qF '[z-agent hook]' <<<"$hk_out" && grep -qF 'sessions >= 3       : 4' <<<"$hk_out" \
+   && [ $bom_ok -eq 1 ]; then
+  ok "UTF-8 BOM in HANDOFF.md and workspace.json works through status, session, start, and hook"
+else
+  bad "BOM e2e st=$st_rc se=$se_rc go=$go_rc hk=$hk_rc bom=$bom_ok se=[$se_out] hk=[$hk_out]"
+fi
+cp "$S/wj.orig" "$WJ"
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

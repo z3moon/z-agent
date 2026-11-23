@@ -265,7 +265,7 @@ Recurring dead ends and environment facts that span branches. Because worktrees 
   | `applies_if: always` | Always applies |
 
   Tree conditions inspect the git commit rather than the working tree (immune to sparse checkouts). Prefer `tree_grep` and `tree_has` over commit checks because cherry-picks and squashes change hashes. Missing or unevaluable conditions report `unknown`.
-- **Output.** At session start, `ctx-workspace` evaluates lessons against the worktree's HEAD: full text if matching, reason + full text if unknown, and a single title line if non-matching (so misconfigured conditions remain visible).
+- **Output.** At session start, `ctx-workspace` evaluates lessons against the worktree's HEAD: full text if matching, reason + full text if unknown, and a single title line if non-matching (so misconfigured conditions remain visible). Non-UTF-8 bytes are decoded with replacement, and unreadable or broken lesson files report `unverified (parse error: ...)` individually without dropping other lessons or failing startup.
   Verify after writing or rebasing with `ctx-lessons [--ref REV]`.
 - **Confirmation.** When hitting a lesson again, add the branch to `observed:` and update `confirmed:`.
 - **Expiration.** `ctx-status` flags lessons whose tree conditions are false on the main branch as expiration candidates (the upstream issue may be fixed). Delete only after user approval and save with `ctx-save --lesson <filename>`.
@@ -298,7 +298,7 @@ If comparison fails (e.g., missing ref or no common ancestor), `ctx-status` disp
 
 ## Lifecycle
 
-- **merged**: `ctx-status` detects branches merged into main and reports them at session start. Run `ctx-archive --merged` after user approval.
+- **merged**: `ctx-status` detects branches merged into main and reports them at session start (reporting `?` instead of `(none)` if checking `main_branch` fails, e.g., when the ref is missing). Run `ctx-archive --merged` after user approval.
   If `history/` has no valid `## ★ Impact:` entry (colon required, plus valid `KR`, `Change`, and `Evidence` fields), `ctx-archive` stops before moving anything (because detaching the worktree prevents a subsequent `ctx-save`). If there is genuinely no impact to record, confirm with the user and pass `--no-impact` (recorded in the commit message).
   Squash and rebase merges are not detected by `git branch --merged`; verify by diff and ask the user if unsure.
 - **abandoned**: User decides explicitly; run `ctx-archive --abandoned`.

@@ -103,5 +103,23 @@ if [ $rc -eq 0 ] && [ "$files" = "workspaces/repo/wt-*"$'\n'"workspaces/repo/wt-
   ok "ctx-save --workspace keeps a glob-character file name literal and skips ignored files"
 else bad "--workspace glob name rc=$rc files=[$files] $out"; fi
 
+printf -- '---\nid: L3\napplies_if: always\n---\n# bad-bytes\n\ncaf\xe9 latin-1\n' > "$LS/L3-bad.md"
+ln -s /no/such/lesson.md "$LS/L4-broken.md"
+ws_out=$(cd "$WT" && "$BIN/ctx-workspace" 2>&1); ws_rc=$?
+st_out=$(cd "$WT" && "$BIN/ctx-start" --session s-bad-lesson 2>&1); st_rc=$?
+hk_out=$(printf '{"conversationId":"s-bad-hook","workspacePaths":["%s"]}' "$WT" | "$BIN/ctx-hook" antigravity 2>&1); hk_rc=$?
+stat_out=$(cd "$WT" && "$BIN/ctx-status" 2>&1); stat_rc=$?
+if [ $ws_rc -eq 0 ] && grep -q '^### L1 lesson-xyz · applies$' <<<"$ws_out" \
+   && grep -q '^### L3 bad-bytes · applies$' <<<"$ws_out" \
+   && grep -q '^### L4-broken L4-broken\.md · unverified (parse error:' <<<"$ws_out" \
+   && [ $st_rc -eq 0 ] && grep -q '^### L1 lesson-xyz · applies$' <<<"$st_out" \
+   && [ $hk_rc -eq 0 ] && grep -qF '[z-agent hook]' <<<"$hk_out" && grep -qF 'L1 lesson-xyz' <<<"$hk_out" \
+   && [ $stat_rc -eq 0 ] && grep -q 'L2 gone-lesson' <<<"$stat_out"; then
+  ok "bad lesson files keep ctx-workspace, ctx-start, ctx-hook, and ctx-status working"
+else
+  bad "bad lessons e2e ws=$ws_rc st=$st_rc hk=$hk_rc stat=$stat_rc hk_out=[$hk_out] ws_out=[$ws_out]"
+fi
+rm -f "$LS/L3-bad.md" "$LS/L4-broken.md"
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

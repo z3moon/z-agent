@@ -41,10 +41,10 @@ def git(repo, *args):
 
 
 def parse(path):
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
         text = f.read()
     fm, body = {}, text
-    m = re.match(r"---\n(.*?)\n---\n?", text, re.S)
+    m = re.match(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", text, re.S)
     if m:
         body = text[m.end():]
         key = None
@@ -122,7 +122,12 @@ def judge(fm, repo, ref, ref_ok, host=True):
 def load(lessons_dir, repo, ref, host=True):
     if not os.path.isdir(lessons_dir):
         return []
-    names = sorted(n for n in os.listdir(lessons_dir) if n.endswith(".md"))
+    try:
+        names = sorted(n for n in os.listdir(lessons_dir) if n.endswith(".md"))
+    except OSError as e:
+        base = os.path.basename(os.path.normpath(lessons_dir))
+        return [{"id": base, "title": base, "body": "", "verdict": "unknown",
+                 "why": "parse error: %s" % e, "source": "", "confirmed": "?"}]
     if not names:
         return []
     # Verify ref lazily so workspaces without tree conditions skip git rev-parse.
@@ -136,13 +141,18 @@ def load(lessons_dir, repo, ref, host=True):
 
     out = []
     for name in names:
-        fm, title, body = parse(os.path.join(lessons_dir, name))
-        verdict, why = judge(fm, repo, ref, ref_ok, host)
-        observed = fm.get("observed") or []
-        if not isinstance(observed, list):
-            observed = [observed]
-        out.append({"id": fm.get("id") or name[:-3], "title": title, "body": body, "verdict": verdict,
-                    "why": why, "source": ", ".join(observed), "confirmed": fm.get("confirmed") or "?"})
+        path = os.path.join(lessons_dir, name)
+        try:
+            fm, title, body = parse(path)
+            verdict, why = judge(fm, repo, ref, ref_ok, host)
+            observed = fm.get("observed") or []
+            if not isinstance(observed, list):
+                observed = [observed]
+            out.append({"id": fm.get("id") or name[:-3], "title": title, "body": body, "verdict": verdict,
+                        "why": why, "source": ", ".join(observed), "confirmed": fm.get("confirmed") or "?"})
+        except Exception as e:
+            out.append({"id": name[:-3], "title": name, "body": "", "verdict": "unknown",
+                        "why": "parse error: %s" % e, "source": "", "confirmed": "?"})
     return out
 
 
@@ -158,7 +168,10 @@ def render(lessons, label, ref, repo):
             head = "### %s %s · %s" % (l["id"], l["title"], tag)
             if verdict == "unknown":
                 head += " (%s)" % l["why"]
-            lines += [head, l["body"], "source %s · confirmed %s" % (l["source"] or "?", l["confirmed"]), ""]
+            lines.append(head)
+            if l["body"]:
+                lines.append(l["body"])
+            lines += ["source %s · confirmed %s" % (l["source"] or "?", l["confirmed"]), ""]
     no = [l for l in lessons if l["verdict"] == "no"]
     if no:
         lines.append("Not applicable (condition false, title only).")

@@ -256,5 +256,32 @@ if [ $rc -eq 0 ] && [ "$(last_msg)" = "dev-proj/wt-x: wt save" ] && ! grep -q 'o
    && grep -q 'workspaces/dev-proj/main/TODO.md' <<<"$(data_status)"; then
   ok "worktree ctx-save does not warn about dir-mode topics"; else bad "worktree ctx-save rc=$rc $out"; fi
 
+on "$P" --topic bom-topic
+HBOM="$W/dev-proj/bom-topic/HANDOFF.md"
+python3 - "$HBOM" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+s = s.replace("sessions: []\n", "sessions: # managed\n  - sid-bom-1\n", 1)
+with open(p, "wb") as f:
+    f.write(b"\xef\xbb\xbf" + s.encode("utf-8"))
+PY
+out=$(ag sid-bom-1 "$P" ctx-status); rc=$?
+sess_out=$(ag sid-bom-1 "$P" ctx-session --topic bom-topic sid-bom-2); sess_rc=$?
+out2=$(ag sid-bom-2 "$P" ctx-status); rc2=$?
+same_kind=$(
+  source "$BIN/_ctx-lib.sh" 2>/dev/null
+  ctx_same_name "$W/dev-proj/bom-topic" "$P"
+)
+if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = bom-topic ] && grep -qx 'tier      : lite' <<<"$out" \
+   && grep -qxF '[ ] sessions >= 3       : 1' <<<"$out" \
+   && [ $sess_rc -eq 0 ] && [ $rc2 -eq 0 ] && grep -qxF '[ ] sessions >= 3       : 2' <<<"$out2" \
+   && [ "$same_kind" = topic ]; then
+  ok "dir-mode BOM topic with commented sessions resolves across ctx_topic, ctx-status, ctx-session, and ctx_same_name"
+else
+  bad "dir-mode BOM topic rc=$rc/$sess_rc/$rc2 kind=[$same_kind] out=[$out] sess=[$sess_out]"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

@@ -137,7 +137,7 @@ def owner(name):
     d = os.path.join(ws_root, name)
     if os.path.islink(d) or not os.path.isfile(os.path.join(d, "workspace.json")):
         return None
-    with open(os.path.join(d, "workspace.json")) as f:
+    with open(os.path.join(d, "workspace.json"), encoding="utf-8-sig", errors="replace") as f:
         p = json.load(f).get("path", "")
     return os.path.realpath(os.path.expanduser(p)) if p else None
 
@@ -178,7 +178,7 @@ ctx_workspace_get() {
 import json, os, sys
 path, key = sys.argv[1:3]
 if os.path.isfile(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
         print(json.load(f).get(key, ""))
 PY
 }
@@ -186,6 +186,7 @@ PY
 _ctx_fm_read() {
   local line val trim first=1 prefix="$1:" ws=$' \t\r'
   while IFS= read -r line || [ -n "$line" ]; do
+    [ "$first" -eq 0 ] || line="${line#$'\xef\xbb\xbf'}"
     trim="${line#"${line%%[!$ws]*}"}"
     trim="${trim%"${trim##*[!$ws]}"}"
     if [ "$first" -eq 1 ]; then
@@ -217,8 +218,8 @@ sys.path.insert(0, bin_dir)
 import _ctx_handoff  # noqa: E402
 # Share ctx-session's lock so a stamp and a new session ID never overwrite each other.
 _ctx_handoff.lock(data)
-with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
-    lines = f.read().splitlines(True)
+bom, raw = _ctx_handoff.read_raw(path)
+lines = raw.splitlines(True)
 if not lines or lines[0].strip() != "---":
     sys.exit("ctx: missing frontmatter: " + path)
 for i, line in enumerate(lines[1:], start=1):
@@ -230,7 +231,7 @@ for i, line in enumerate(lines[1:], start=1):
         break
 else:
     sys.exit("ctx: unclosed frontmatter: " + path)
-_ctx_handoff.write(path, "".join(lines))
+_ctx_handoff.write(path, bom + "".join(lines))
 PY
 }
 
@@ -438,6 +439,7 @@ ctx_match_handoff() {
   CTX_MATCH_WT="" CTX_MATCH_BRANCH=""
   [ -f "$h" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
+    [ "$first" -eq 0 ] || line="${line#$'\xef\xbb\xbf'}"
     line="${line%$'\r'}"
     trim="${line#"${line%%[!$ws]*}"}"
     trim="${trim%"${trim##*[!$ws]}"}"
@@ -813,36 +815,32 @@ ctx_session_id() {
 # Query dir-mode topics (subdirectories whose HANDOFF frontmatter defines topic).
 # Modes are list, find, pick, and table.
 ctx_topic() {
-  python3 - "$@" <<'PY'
+  python3 - "$CTX_BIN" "$@" <<'PY'
 import os, re, sys
-mode, ws_dir = sys.argv[1:3]
+bin_dir, mode, ws_dir = sys.argv[1:4]
+sys.path.insert(0, bin_dir)
+import _ctx_handoff  # noqa: E402
 
 
 def front(path):
-    # Matches ctx-session's sessions parser.
-    with open(path) as f:
-        lines = f.read().split("\n")
-    topic, updated, sessions, inside, body = "", "", [], False, len(lines)
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        lines = f.read().splitlines()
+    topic, updated, sessions, body = "", "", [], len(lines)
     if not lines or lines[0].strip() != "---":
         return topic, sessions, updated, lines
-    clean = lambda x: x.split("#", 1)[0].strip().strip("'\"")
+    end = len(lines)
     for i, line in enumerate(lines[1:], start=1):
         if line.strip() == "---":
+            end = i
             body = i + 1
             break
-        if inside and re.match(r"\s*- ", line):
-            sessions.append(clean(line.split("-", 1)[1]))
-            continue
-        if line and not line[0].isspace():
-            inside = False
+    fm_lines = lines[1:end]
+    _, sessions, _, _ = _ctx_handoff.parse_sessions(fm_lines)
+    for line in fm_lines:
         if line.startswith("topic:"):
             topic = line[len("topic:"):].strip()
         elif line.startswith("updated:"):
             updated = line[len("updated:"):].strip()
-        elif line.startswith("sessions:"):
-            v = line.split(":", 1)[1].split("#", 1)[0].strip()
-            sessions += [clean(x) for x in v.strip("[]").split(",") if clean(x)]
-            inside = not v
     return topic, sessions, updated, lines[body:]
 
 
@@ -880,13 +878,13 @@ if mode == "list":
     sys.stdout.write("".join(n + "\n" for n in names))
     sys.exit(0)
 if mode == "table":
-    sid = sys.argv[3]
+    sid = sys.argv[4]
     # Stable sort preserves alphabetical order on ties.
     for name, sessions, updated, body in sorted(topics, key=lambda t: t[2], reverse=True):
         print("\t".join([name, updated or "?", "1" if sid and sid in sessions else "0", first_sentence(body)]))
     sys.exit(0)
 
-want, sid = sys.argv[3:5]
+want, sid = sys.argv[4:6]
 listing = "\n  topics: " + (", ".join(names) or "(none)")
 if want and want not in names:
     if os.path.isfile(os.path.join(ws_dir, want, "HANDOFF.md")):

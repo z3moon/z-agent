@@ -1,4 +1,4 @@
-"""Locked, atomic HANDOFF.md edits shared by ctx-session and ctx_fm_set.
+"""Locked, atomic HANDOFF.md edits and shared frontmatter sessions parsing.
 
 Writers hold <data>/.git/ctx-handoff.lock from the first read to the last replace, so parallel
 session starts and saves never drop each other's edits.
@@ -9,10 +9,50 @@ lock, all runs would then write from the same copy.
 """
 import fcntl
 import os
+import re
 import sys
 import time
 
 _held = []
+_SESSION_ITEM = re.compile(r"\s*- ")
+
+
+def read_raw(path):
+    """Read path preserving line endings and non-UTF-8 bytes, splitting any leading UTF-8 BOM."""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        raw = f.read()
+    if raw.startswith("\ufeff"):
+        return "\ufeff", raw[1:]
+    return "", raw
+
+
+def clean_session(val):
+    return val.split("#", 1)[0].strip().strip("'\"")
+
+
+def parse_sessions(fm_lines):
+    """Parse sessions from frontmatter lines without fences.
+
+    Returns (key_idx, items, row_idxs, inline) with 0-based indices into fm_lines.
+    """
+    key = next((i for i, line in enumerate(fm_lines) if line.startswith("sessions:")), None)
+    items, rows, inline = [], [], ""
+    if key is None:
+        return key, items, rows, inline
+    inline = fm_lines[key].split(":", 1)[1].split("#", 1)[0].strip()
+    if inline:
+        items = [clean_session(x) for x in inline.strip("[]").split(",") if clean_session(x)]
+    else:
+        for i in range(key + 1, len(fm_lines)):
+            line = fm_lines[i]
+            if _SESSION_ITEM.match(line):
+                val = clean_session(line.split("-", 1)[1])
+                if val:
+                    items.append(val)
+                rows.append(i)
+            elif line and not line[0].isspace() and not line.startswith("#"):
+                break
+    return key, items, rows, inline
 
 
 def lock(data):
