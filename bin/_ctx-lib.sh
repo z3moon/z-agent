@@ -254,6 +254,10 @@ ctx_hooks_path() {
 CTX_DATA_EXCLUDES='**/00_playground/*
 !**/00_playground/shared/'
 
+# A new worktree context holds this file with its checkout path until the bootstrap commit lands.
+# Playground files are never committed.
+CTX_PENDING=00_playground/.bootstrap-incomplete
+
 ctx_data_wired() {
   local line
   [ "$(git -C "$CTX_DATA" config core.hooksPath || true)" = "$(ctx_hooks_path)" ] || return 1
@@ -386,13 +390,16 @@ ctx_free_name() {
   printf '%s\n' "$name"
 }
 
-# Classify an existing entry occupying a new worktree's name as worktree, topic, or other.
+# Classify an existing entry occupying a new worktree's name as worktree, topic, or other,
+# or resume when it is an unfinished bootstrap of checkout $2.
 ctx_same_name() {
   [ -e "$1" ] || [ -L "$1" ] || return 0
   if [ ! -f "$1/HANDOFF.md" ]; then
     echo other
   elif [ -n "$(ctx_fm_get "$1/HANDOFF.md" topic)" ]; then
     echo topic
+  elif [ -f "$1/$CTX_PENDING" ] && [ "$(<"$1/$CTX_PENDING")" = "$2" ]; then
+    echo resume
   else
     echo worktree
   fi

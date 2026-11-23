@@ -194,6 +194,103 @@ if [ $rc -eq 0 ] && marked "$out" && grep -qx 'ctx-session: sid-c already presen
   ok "unwritable log does not affect hook output"; else bad "log failure rc=$rc $out"; fi
 rm -f "$HOME/.local/state/z-agent"; mv "$S/logdir" "$HOME/.local/state/z-agent"
 
+# First starts killed as the hook timeout kills them, by a signal to the ctx-start process group.
+# A stand-in ln on PATH and a pre-commit hook send it once each, when their trigger file exists.
+# One ctx-start afterwards, as the rule runs it, must finish the bootstrap.
+CK=$S/codek; mkcode "$CK"
+mv "$CK/.githooks/pre-commit" "$CK/.githooks/pre-commit.real"
+cat >"$CK/.githooks/pre-commit" <<EOF
+#!/bin/sh
+if [ -f "$S/kill.commit" ]; then rm -f "$S/kill.commit"; kill -TERM 0; fi
+exec "\$(dirname "\$0")/pre-commit.real" "\$@"
+EOF
+REAL_LN=$(command -v ln)
+mkdir -p "$S/shim"
+cat >"$S/shim/ln" <<EOF
+#!/bin/sh
+case "\$*" in *"/.agent-context")
+  if [ -f "$S/kill.ln" ]; then
+    read -r sig when <"$S/kill.ln"; rm -f "$S/kill.ln"
+    [ "\$when" = before ] || "$REAL_LN" "\$@"
+    kill -"\$sig" 0
+  fi ;;
+esac
+exec "$REAL_LN" "\$@"
+EOF
+chmod +x "$CK/.githooks/pre-commit" "$S/shim/ln"
+# kill_start <worktree> <sid> <signal> <before|after|commit>
+kill_start() {
+  if [ "$4" = commit ]; then : >"$S/kill.commit"; else echo "$3 $4" >"$S/kill.ln"; fi
+  out=$(agy "$2" "$1" | PATH="$S/shim:$PATH" "$CK/bin/ctx-hook" antigravity 2>"$S/hook.err"); rc=$?
+  [ $rc -eq 0 ] && [ "$out" = "{}" ] && [ ! -e "$S/kill.ln" ] && [ ! -e "$S/kill.commit" ] \
+    || echo "hook rc=$rc [$out] $(cat "$S/hook.err")"
+}
+# Run ctx-start again and print what is unfinished (resumed <worktree> <workspace> <name> <sid> <status scope>).
+# As after any first start, only the session ID added to the committed HANDOFF stays uncommitted.
+resumed() {
+  local d=$S/data/workspaces/$2/$3 o r st
+  o=$(cd "$1" && "$C/bin/ctx-start" --session "$4" 2>&1); r=$?
+  [ $r -eq 0 ] && [ "$(sed -n 1p <<<"$o")" = "ctx-start: $2/$3" ] || echo "rc=$r first=[$(sed -n 1p <<<"$o")]"
+  [ "$(readlink "$1/.agent-context")" = "$d" ] || echo "link=[$(readlink "$1/.agent-context")]"
+  grep -qx "  - $4" "$d/HANDOFF.md" 2>/dev/null || echo "session-not-added"
+  [ -z "$(grep -rlF '{{' "$S/data/workspaces/$2")" ] || echo "placeholders: $(grep -rlF '{{' "$S/data/workspaces/$2")"
+  st=$(git -C "$S/data" status --porcelain -- "$5" | grep -vxF " M workspaces/$2/$3/HANDOFF.md")
+  [ -z "$st" ] || echo "data: $(tr '\n' ' ' <<<"$st")"
+  [ -z "$(git -C "$1" status --porcelain)" ] || echo "checkout: $(git -C "$1" status --porcelain | tr '\n' ' ')"
+  [ ! -e "$d/00_playground/.bootstrap-incomplete" ] || echo "marker-left"
+}
+leftover_dirs() { find "$S/data/.git" -maxdepth 1 -name 'ctx-init.*' -type d; }
+
+# SIGTERM after the context moved in but before the link. The rerun must not offer the same-name choices.
+git -C "$HOME/repo" worktree add -q -b k-term "$HOME/k-term" main
+pre=$(kill_start "$HOME/k-term" sid-kt TERM before)
+lastlog | grep -q ' antigravity fail rc=-15 ' && [ -f "$S/data/workspaces/repo/k-term/HANDOFF.md" ] \
+  && [ ! -L "$HOME/k-term/.agent-context" ] || pre="$pre state: $(lastlog)"
+errs=$(resumed "$HOME/k-term" repo k-term sid-kt workspaces/repo/k-term)
+if [ -z "$pre$errs" ]; then
+  ok "SIGTERM between moving the context in and linking it is finished by the next ctx-start"
+else bad "kill before link: $pre $errs"; fi
+
+# The same with SIGKILL, which also skips ctx-init's cleanup trap. A later first start removes the
+# temp dir it left once that is an hour old, and keeps a recent one that may belong to a live run.
+git -C "$HOME/repo" worktree add -q -b k-kill "$HOME/k-kill" main
+pre=$(kill_start "$HOME/k-kill" sid-kk KILL before)
+left=$(leftover_dirs)
+lastlog | grep -q ' antigravity fail rc=-9 ' && [ -n "$left" ] || pre="$pre state: $(lastlog) left=[$left]"
+errs=$(resumed "$HOME/k-kill" repo k-kill sid-kk workspaces/repo/k-kill)
+[ -z "$left" ] || touch -t 200001010000 $left
+mkdir "$S/data/.git/ctx-init.recent"
+git -C "$HOME/repo" worktree add -q -b k-next "$HOME/k-next" main
+(cd "$HOME/k-next" && "$C/bin/ctx-start" --session sid-kn >/dev/null 2>&1) || errs="$errs next-start"
+[ ! -e "$S/data/workspaces/repo/k-next/00_playground/.bootstrap-incomplete" ] || errs="$errs next-marker-left"
+[ "$(leftover_dirs)" = "$S/data/.git/ctx-init.recent" ] || errs="$errs temp-dirs=[$(leftover_dirs)]"
+rmdir "$S/data/.git/ctx-init.recent"
+if [ -z "$pre$errs" ]; then
+  ok "SIGKILL before the link is finished by the next ctx-start, and its hour-old temp dir is removed later"
+else bad "sigkill before link: $pre $errs"; fi
+
+# SIGTERM right after the link in a new repository, before info/exclude, hook wiring, and the commit.
+git init -q -b main "$HOME/k-new" && git -C "$HOME/k-new" commit -q --allow-empty -m init
+git -C "$HOME/k-new" worktree add -q -b w "$HOME/wt-k/w"
+pre=$(kill_start "$HOME/wt-k/w" sid-ka TERM after)
+lastlog | grep -q ' antigravity fail rc=-15 ' && [ -L "$HOME/wt-k/w/.agent-context" ] \
+  && [ -n "$(git -C "$S/data" status --porcelain -- workspaces/k-new)" ] || pre="$pre state: $(lastlog)"
+errs=$(resumed "$HOME/wt-k/w" k-new w sid-ka workspaces/k-new)
+if [ -z "$pre$errs" ]; then
+  ok "SIGTERM after the link of a new workspace is finished by the next ctx-start (excludes, commit)"
+else bad "kill after link: $pre $errs"; fi
+
+# SIGTERM inside the bootstrap commit of a new workspace, after git add. Files are left staged.
+git init -q -b main "$HOME/k-com" && git -C "$HOME/k-com" commit -q --allow-empty -m init
+git -C "$HOME/k-com" worktree add -q -b c "$HOME/wt-kc/c"
+pre=$(kill_start "$HOME/wt-kc/c" sid-kc TERM commit)
+lastlog | grep -q ' antigravity fail rc=-15 ' && [ -L "$HOME/wt-kc/c/.agent-context" ] \
+  && git -C "$S/data" status --porcelain -- workspaces/k-com | grep -q '^A' || pre="$pre state: $(lastlog)"
+errs=$(resumed "$HOME/wt-kc/c" k-com c sid-kc workspaces/k-com)
+if [ -z "$pre$errs" ]; then
+  ok "SIGTERM in the bootstrap commit of a new workspace is finished by the next ctx-start"
+else bad "kill in commit: $pre $errs"; fi
+
 if grep -qF "\`$MARK\`" "$SRC/rules/agent_context.md"; then
   ok "rule documents the exact hook marker"; else bad "rules/agent_context.md missing marker $MARK"; fi
 

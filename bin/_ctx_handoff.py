@@ -3,8 +3,9 @@
 Writers hold <data>/.git/ctx-handoff.lock from the first read to the last replace, so parallel
 session starts and saves never drop each other's edits.
 
-Test hook. CTX_HANDOFF_BARRIER=<n>:<dir> records each lock() call in <dir> and holds every write
-until n runs have called lock(). Without the lock, all runs would then write from the same copy.
+Test hook. CTX_HANDOFF_BARRIER=<n>:<dir> records each lock() call in <dir> and holds every write,
+after its temp file is written and before the rename, until n runs have called lock(). Without the
+lock, all runs would then write from the same copy.
 """
 import fcntl
 import os
@@ -38,20 +39,25 @@ def lock(data):
 
 
 def write(path, text):
-    """Replace path through a temp file so readers never see a partial file."""
-    barrier = os.environ.get("CTX_HANDOFF_BARRIER")
-    if barrier:
-        n, d = barrier.split(":", 1)
-        for _ in range(600):
-            if len(os.listdir(d)) >= int(n):
-                break
-            time.sleep(0.05)
+    """Replace path through a temp file so readers never see a partial file. Call lock() first."""
+    d, base = os.path.split(path)
+    # Temp files exist only while their writer holds the lock, so one found now is from a killed run.
+    for name in os.listdir(d):
+        if name.startswith(base + ".") and name.endswith(".tmp") and name[len(base) + 1:-4].isdigit():
+            os.unlink(os.path.join(d, name))
     # The pid keeps the name unique among live writers without tempfile's import cost.
     tmp = "%s.%d.tmp" % (path, os.getpid())
     f = open(tmp, "w")
     try:
         with f:
             f.write(text)
+        barrier = os.environ.get("CTX_HANDOFF_BARRIER")
+        if barrier:
+            n, bd = barrier.split(":", 1)
+            for _ in range(600):
+                if len(os.listdir(bd)) >= int(n):
+                    break
+                time.sleep(0.05)
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)

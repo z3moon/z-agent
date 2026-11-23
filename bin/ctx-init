@@ -11,6 +11,8 @@
 #               or an archived context of this checkout (fresh).
 #   --on        Enable dir mode outside a worktree and create or join a topic (default main).
 #   --off       Remove the dir-mode .agent-context symlink while keeping all topics intact.
+#   A new worktree context keeps 00_playground/.bootstrap-incomplete until its bootstrap commit lands.
+#   A later run from that checkout finishes the link, info/exclude, hook wiring, and commit.
 #   CTX_INIT_BARRIER  Test hook that makes concurrent runs meet before the lock (see below).
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
@@ -68,10 +70,11 @@ if [ -z "$MODE" ]; then
   STATE=""
   # Refuse to attach silently when an unlinked worktree meets a same-name context (B5).
   if [ ! -e "$CTX_WORKTREE/.agent-context" ] && [ ! -L "$CTX_WORKTREE/.agent-context" ]; then
-    case "$(ctx_same_name "$CTX_DIR")" in
+    case "$(ctx_same_name "$CTX_DIR" "$CTX_WORKTREE")" in
       topic) die "$CTX_DIR is a dir-mode topic. Cannot use the same name for a worktree context.
   Notify the user (rename the worktree or archive the topic)." ;;
       other) die "$CTX_DIR is not a context (missing HANDOFF.md). Cannot use the same name for a worktree context. Notify the user." ;;
+      resume) STATE="finishing an interrupted bootstrap" ;;
       worktree)
         KEEP_NAME="$(ctx_free_name "$CTX_WS_DIR" "$NAME")"
         case "$EXISTING" in
@@ -97,6 +100,8 @@ $(sed 's/^/  /' <<<"$ARCH")
           STATE="new context, keeping $KEPT"
         fi ;;
     esac
+  elif [ -e "$CTX_DIR/$CTX_PENDING" ]; then
+    STATE="finishing an interrupted bootstrap"
   fi
   case "$EXISTING" in
     ""|fresh) ;;
@@ -155,6 +160,8 @@ fi
 [ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
 CREATED=""
 if [ ! -d "$CTX_DIR" ]; then
+  # SIGKILL skips the cleanup trap below, so drop temp dirs that killed runs left over an hour ago.
+  find "$CTX_DATA/.git" -maxdepth 1 -type d -name 'ctx-init.*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
   # Build in a private temp dir and move it in under the lock below, so concurrent first starts
   # never see or substitute each other's files. Inside .git it stays out of git status, and the move is a rename.
   TMP="$(mktemp -d "$CTX_DATA/.git/ctx-init.XXXXXX")"
@@ -229,6 +236,9 @@ if "topic: " + topic not in out:
 with open(path, "w") as f:
     f.write("\n".join(out + lines[end:]))
 PY
+  else
+    # Written before the move, so the context never appears without it.
+    printf '%s\n' "$CTX_WORKTREE" >"$NEW/$CTX_PENDING"
   fi
   CREATED=1
 fi
@@ -292,6 +302,7 @@ ctx_unlock
 if [ -z "$MODE" ]; then
   # Always invoke ctx-save so a previous interrupted bootstrap finishes committing (no-op if clean).
   "$(dirname "$(readlink -f "$0")")/ctx-save" --workspace "bootstrap" >/dev/null
+  rm -f "$CTX_DIR/$CTX_PENDING"
   printf 'ctx-init: %s%s\n' "$CTX_DIR" "${STATE:+ ($STATE)}"
   printf '          link: %s/.agent-context\n' "$CTX_WORKTREE"
 else

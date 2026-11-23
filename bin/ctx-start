@@ -46,22 +46,29 @@ MODE=""
 if ctx_is_linked_worktree; then
   [ -z "$TOPIC" ] || die "worktrees do not use topics (--topic $TOPIC): $PWD"
   WLINK="$(ctx_worktree_root)/.agent-context"
+  INIT=""
   if [ ! -e "$WLINK" ]; then
     # Ask the user on a same-name worktree context (B5) or an archived context of this checkout.
-    # Let ctx-init fail on topic or non-context collisions.
+    # Let ctx-init fail on topic or non-context collisions, or finish this checkout's interrupted bootstrap.
     KIND="" ARCH=""
     if [ -z "$EXISTING" ] && [ ! -L "$WLINK" ]; then
-      KIND="$( (ctx_resolve && ctx_same_name "$CTX_DIR") 2>/dev/null)"
+      KIND="$( (ctx_resolve && ctx_same_name "$CTX_DIR" "$CTX_WORKTREE") 2>/dev/null)"
       [ -n "$KIND" ] || ARCH="$( (ctx_resolve && ctx_archived "$CTX_WS_DIR" "$CTX_BRANCH_DIR" "$CTX_WORKTREE") 2>/dev/null)"
     fi
     if [ "$KIND" = worktree ]; then
       MODE=existing
     elif [ -n "$ARCH" ]; then
       MODE=archived
-    elif ! INIT_OUT="$("$CTX_BIN/ctx-init" ${EXISTING:+--existing "$EXISTING"} 2>&1)"; then
-      printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
-      exit 1
+    else
+      INIT=1
     fi
+  elif [ -e "$WLINK/$CTX_PENDING" ]; then
+    # The first start was killed before its bootstrap commit, for example by the hook timeout.
+    INIT=1
+  fi
+  if [ -n "$INIT" ] && ! INIT_OUT="$("$CTX_BIN/ctx-init" ${EXISTING:+--existing "$EXISTING"} 2>&1)"; then
+    printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
+    exit 1
   fi
   ctx_resolve
   if [ "$MODE" = existing ]; then

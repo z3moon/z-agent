@@ -241,5 +241,24 @@ else
   bad "dir-mode moves rc=$(rcs mx my) arrived=$(arrived dm) $(cat "$S/out.mx" "$S/out.my") a: $(sed -n '/^sessions:/,/^---$/p' "$HA") b: $(sed -n '/^sessions:/,/^---$/p' "$HB") $(tmps)"
 fi
 
+# A ctx-session killed between writing its temp file and the rename, as the hook timeout can, leaves
+# HANDOFF.md.<pid>.tmp. The next locked write removes it before any ctx-save could commit it.
+hbarrier 2 kill
+bg k1 "$HOME/wt-ses/s" ctx-session k1
+for _ in $(seq 600); do [ -z "$(tmps)" ] || break; sleep 0.05; done
+held=$(tmps)
+pid=$(ls "$S/bar.kill")
+[ -z "$pid" ] || kill -TERM "$pid"
+wait
+unset CTX_HANDOFF_BARRIER
+(cd "$HOME/wt-ses/s" && "$BIN/ctx-session" k2 && "$BIN/ctx-save" after-kill) >"$S/out.k2" 2>&1; rk=$?
+if [ -n "$held" ] && [ -n "$pid" ] && [ "$(cat "$S/rc.k1")" != 0 ] && [ $rk -eq 0 ] && [ -z "$(tmps)" ] \
+   && grep -qx '  - k2' "$H" && ! grep -qx '  - k1' "$H" \
+   && [ -z "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/ses)" ]; then
+  ok "a temp file left by a HANDOFF writer killed before its rename is removed by the next write"
+else
+  bad "killed writer held=[$held] pid=$pid rc=$(cat "$S/rc.k1") rc2=$rk $(cat "$S/out.k2") left=[$(tmps)] $(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/ses)"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
