@@ -444,6 +444,114 @@ if [ $rc -eq 0 ] && [ -L "$H/.codex/AGENTS.md" ] && [ "$(cat "$H/elsewhere/AGENT
    && grep -q '^WARN Codex: ~/.codex/AGENTS.md' <<<"$out"; then
   ok "--uninstall leaves symlinked AGENTS.md untouched"; else bad "--uninstall symlink rc=$rc $out"; fi
 
+# Uninstall removes only our handler from mixed hook entries and preserves user commands/events
+H=$S/unmixed; tools3 "$H"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+jset "$H/.claude/settings.json" 'd["hooks"]["SessionStart"][0]["matcher"] = "startup"; d["hooks"]["SessionStart"][0]["hooks"].append({"type": "command", "command": "echo mine"})'
+jset "$H/.codex/hooks.json" 'd["hooks"]["SessionStart"][0]["hooks"].append({"type": "command", "command": "echo codex-mine"})'
+jset "$H/.gemini/config/hooks.json" 'd["z-agent"]["Stop"] = [{"type": "command", "command": "echo user-added"}]'
+out=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ ! -L "$H/.config/z-agent/.code" ] && [ ! -e "$H/.config/z-agent/created-hooks" ] \
+   && ! grep -q 'ctx-hook' "$H/.claude/settings.json" "$H/.codex/hooks.json" "$H/.gemini/config/hooks.json" \
+   && python3 - "$H/.claude/settings.json" "$H/.codex/hooks.json" "$H/.gemini/config/hooks.json" <<'EOF'
+import json, sys
+cl, co, ag = [json.load(open(p)) for p in sys.argv[1:4]]
+assert cl == {"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "echo mine"}]}]}}
+assert co == {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo codex-mine"}]}]}}
+assert ag == {"z-agent": {"Stop": [{"type": "command", "command": "echo user-added"}]}}
+EOF
+then ok "--uninstall removes only our handler from mixed hook entries"; else bad "mixed hook uninstall rc=$rc $out"; fi
+
+H=$S/unmixedag; mkdir -p "$H/.gemini/antigravity"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+jset "$H/.gemini/config/hooks.json" 'd["z-agent"]["SessionStart"].append({"type": "command", "command": "echo ag-mine"})'
+out=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ ! -L "$H/.config/z-agent/.code" ] && ! grep -q 'ctx-hook' "$H/.gemini/config/hooks.json" \
+   && python3 -c 'import json, sys; assert json.load(open(sys.argv[1])) == {"z-agent": {"SessionStart": [{"type": "command", "command": "echo ag-mine"}]}}' "$H/.gemini/config/hooks.json"; then
+  ok "--uninstall removes only our handler from mixed Antigravity SessionStart"; else bad "mixed ag SessionStart rc=$rc $out"; fi
+
+# Unremovable hook references warn, keep .code, and exit 1 until cleaned up
+H=$S/unkept; tools3 "$H"; mkdir -p "$H/elsewhere"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+mv "$H/.claude/settings.json" "$H/elsewhere/settings.json"
+ln -s ../elsewhere/settings.json "$H/.claude/settings.json"
+printf '{ not json %s\n' "$hcmd" >"$H/.codex/hooks.json"
+jset "$H/.gemini/config/hooks.json" 'd["other"] = d.pop("z-agent")'
+out=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc=$?
+out2=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc2=$?
+if [ $rc -eq 1 ] && [ $rc2 -eq 1 ] && [ -L "$H/.config/z-agent/.code" ] \
+   && grep -q '^WARN did not remove Antigravity: ~/.gemini/config/hooks.json' <<<"$out" \
+   && grep -q '^WARN did not remove Claude: ~/.claude/settings.json' <<<"$out" \
+   && grep -q '^WARN did not remove Codex: ~/.codex/hooks.json' <<<"$out" \
+   && grep -q '^WARN kept code: ~/.config/z-agent/.code' <<<"$out" \
+   && ! grep -q '^OK   no installed z-agent items to remove$' <<<"$out2"; then
+  ok "--uninstall warns, keeps .code, and exits 1 when hooks cannot be removed"; else bad "kept .code rc=$rc/$rc2 $out"; fi
+rm -f "$H/.claude/settings.json" "$H/.codex/hooks.json" "$H/.gemini/config/hooks.json"
+out=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ ! -L "$H/.config/z-agent/.code" ] \
+   && grep -q '^FIX  removed code: ~/.config/z-agent/.code$' <<<"$out"; then
+  ok "--uninstall removes .code once remaining hooks are gone"; else bad "cleanup after manual hook removal rc=$rc $out"; fi
+
+# Partial removal still warns and keeps .code when an unmanaged reference remains
+H=$S/unpartref; mkdir -p "$H/.gemini/antigravity"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+jset "$H/.gemini/config/hooks.json" 'd["other"] = {"SessionStart": list(d["z-agent"]["SessionStart"])}'
+out=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc=$?
+if [ $rc -eq 1 ] && [ -L "$H/.config/z-agent/.code" ] \
+   && grep -q '^FIX  removed Antigravity: ~/.gemini/config/hooks.json SessionStart hook$' <<<"$out" \
+   && grep -q '^WARN did not remove Antigravity: ~/.gemini/config/hooks.json' <<<"$out" \
+   && grep -q '^WARN kept code: ~/.config/z-agent/.code' <<<"$out" \
+   && python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); assert "z-agent" not in d and "other" in d' "$H/.gemini/config/hooks.json"; then
+  ok "--uninstall removes managed entry but keeps .code if another reference remains"; else bad "partial ref rc=$rc $out"; fi
+
+# Pre-existing empty hook config files are preserved instead of deleted
+H=$S/unempty; tools3 "$H"; mkdir -p "$H/.gemini/config"
+good=1
+for orig in '{}' '{}\n'; do
+  printf "$orig" >"$H/.claude/settings.json"; cp "$H/.claude/settings.json" "$S/emp.0"
+  printf "$orig" >"$H/.gemini/config/hooks.json"; cp "$H/.gemini/config/hooks.json" "$S/emp.ag0"
+  rm -f "$H/.codex/hooks.json"
+  HOME=$H "$BIN/ctx-install" >/dev/null 2>&1 || good=0
+  HOME=$H "$BIN/ctx-install" --uninstall >/dev/null 2>&1 || good=0
+  [ -f "$H/.claude/settings.json" ] && cmp -s "$S/emp.0" "$H/.claude/settings.json" || good=0
+  [ -f "$H/.gemini/config/hooks.json" ] && cmp -s "$S/emp.ag0" "$H/.gemini/config/hooks.json" || good=0
+  [ ! -e "$H/.codex/hooks.json" ] || good=0
+done
+printf '%s' '{ }' >"$H/.claude/settings.json"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1 || good=0
+HOME=$H "$BIN/ctx-install" --uninstall >/dev/null 2>&1 || good=0
+[ -f "$H/.claude/settings.json" ] \
+  && python3 -c 'import json, sys; assert json.load(open(sys.argv[1])) == {}' "$H/.claude/settings.json" || good=0
+printf '%s\n' '{"\u0068ooks": {"SessionStart": []}}' >"$H/.claude/settings.json"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1 || good=0
+HOME=$H "$BIN/ctx-install" --uninstall >/dev/null 2>&1 || good=0
+[ -f "$H/.claude/settings.json" ] \
+  && python3 -c 'import json, sys; assert json.load(open(sys.argv[1])) == {}' "$H/.claude/settings.json" || good=0
+# File created by install then replaced by user with {} is not deleted on uninstall
+rm -f "$H/.claude/settings.json"
+HOME=$H "$BIN/ctx-install" --tools claude >/dev/null 2>&1 || good=0
+printf '{}\n' >"$H/.claude/settings.json"
+HOME=$H "$BIN/ctx-install" --tools claude >/dev/null 2>&1 || good=0
+HOME=$H "$BIN/ctx-install" --uninstall --tools claude >/dev/null 2>&1 || good=0
+[ -f "$H/.claude/settings.json" ] && [ "$(cat "$H/.claude/settings.json")" = "{}" ] || good=0
+if [ $good -eq 1 ]; then ok "--uninstall preserves pre-existing empty hook configs and deletes created ones"; else bad "empty hook config preserve"; fi
+
+# CRLF hook config keeps CRLF line endings and restores original bytes on uninstall
+H=$S/crlf; mkdir -p "$H/.claude"
+python3 - "$H/.claude/settings.json" <<'EOF'
+import sys
+open(sys.argv[1], "wb").write(
+    b'{\r\n  "a": 1,\r\n  "hooks": {\r\n    "SessionStart": [\r\n'
+    b'      {"hooks": [{"type": "command", "command": "x"}]}\r\n    ]\r\n  }\r\n}\r\n'
+)
+EOF
+cp "$H/.claude/settings.json" "$S/crlf.0"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1; rc1=$?
+mixed=$(python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); print(1 if b"\n" in b.replace(b"\r\n", b"") else 0)' "$H/.claude/settings.json")
+HOME=$H "$BIN/ctx-install" --uninstall >/dev/null 2>&1; rc2=$?
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ "$mixed" = 0 ] && cmp -s "$S/crlf.0" "$H/.claude/settings.json"; then
+  ok "preserves CRLF line endings and restores original bytes on uninstall"; else bad "crlf rc=$rc1/$rc2 mixed=$mixed"; fi
+
 # Skill frontmatter and model-invocation policy
 fm() { awk 'NR == 1 && $0 == "---" { f = 1; next } f && $0 == "---" { exit } f' "$SKILLS/$1/SKILL.md"; }
 good=1

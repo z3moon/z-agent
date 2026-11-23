@@ -9,6 +9,8 @@ Usage
   --uninstall  Remove only links, Codex block, SessionStart hook entries, and ~/.config/z-agent/.code
                managed by this clone. Keeps .context/.strategy and data files untouched.
                Refuses to modify anything and exits 1 if .code points to another clone.
+               Deletes a hook config file only if install created it, and keeps .code with exit 1
+               if any hook config still references ctx-hook after removal.
   --tools      Comma-separated subset of antigravity, claude, codex (skips auto-detection).
                With --uninstall, removes only the listed tools and keeps .code.
   --with       Comma-separated optional modules to enable. --without disables them.
@@ -52,6 +54,8 @@ RULES = os.path.join(ROOT, "rules")
 SKILLS = os.path.join(ROOT, "skills")
 HOME = os.path.expanduser("~")
 CODE_LINK = os.path.join(HOME, ".config", "z-agent", ".code")
+# Track hook files created by install so uninstall never deletes pre-existing empty files.
+CREATED_HOOKS = os.path.join(HOME, ".config", "z-agent", "created-hooks")
 CORE = "agent_context.md"
 MODULES = {
     "strategy": "agent_strategy.md",
@@ -352,6 +356,44 @@ def write_text(path, text):
         raise
 
 
+def load_created():
+    if os.path.islink(CREATED_HOOKS) or not os.path.isfile(CREATED_HOOKS):
+        return set()
+    try:
+        with open(CREATED_HOOKS, encoding="utf-8") as f:
+            return {line.strip() for line in f if line.strip() in HOOK_FILES}
+    except OSError:
+        return set()
+
+
+def mark_created(tool, created):
+    if os.path.islink(CREATED_HOOKS):
+        return
+    cur = load_created()
+    nxt = (cur | {tool}) if created else (cur - {tool})
+    if nxt == cur:
+        return
+    if nxt:
+        write_text(CREATED_HOOKS, "\n".join(sorted(nxt)) + "\n")
+    elif os.path.isfile(CREATED_HOOKS):
+        os.remove(CREATED_HOOKS)
+
+
+def is_our_handler(h):
+    c = h.get("command") if isinstance(h, dict) else None
+    return isinstance(c, str) and (c == HOOK_CMD or c.startswith(HOOK_CMD + " "))
+
+
+def contains_hook_cmd(v):
+    if isinstance(v, str):
+        return HOOK_CMD in v
+    if isinstance(v, list):
+        return any(contains_hook_cmd(x) for x in v)
+    if isinstance(v, dict):
+        return any(contains_hook_cmd(x) for x in v.values())
+    return False
+
+
 def hook_entry(tool):
     """Build our SessionStart hook config entry for tool."""
     h = {"type": "command", "command": "%s %s" % (HOOK_CMD, tool), "timeout": HOOK_TIMEOUT}
@@ -366,8 +408,7 @@ def hook_entry(tool):
 def hook_kind(tool, item):
     """Classify a hook entry as 'ours', 'mixed', or None."""
     handlers = item.get("SessionStart" if tool == "antigravity" else "hooks") if isinstance(item, dict) else None
-    cmds = [h.get("command") if isinstance(h, dict) else None for h in handlers] if isinstance(handlers, list) else []
-    mine = [isinstance(c, str) and (c == HOOK_CMD or c.startswith(HOOK_CMD + " ")) for c in cmds]
+    mine = [is_our_handler(h) for h in handlers] if isinstance(handlers, list) else []
     if not any(mine):
         return None
     if all(mine) and (tool != "antigravity" or set(item) <= {"SessionStart", "enabled"}):
@@ -437,7 +478,8 @@ def install_hook(tool):
                "and add the hook manually" % shown)
         return
     try:
-        new, kind = hook_plan(tool, read_text(path))
+        before = read_text(path)
+        new, kind = hook_plan(tool, before)
     except ValueError as e:
         report("WARN", "skipping %s. %s. Fix the file and run again" % (shown, e))
         return
@@ -447,6 +489,10 @@ def install_hook(tool):
         report("TODO", "%s %s" % (shown, "not installed" if kind == "add" else "needs update"))
     else:
         write_text(path, new)
+        if before is None:
+            mark_created(tool, True)
+        elif kind == "add":
+            mark_created(tool, False)
         report("FIX", "%s %s" % (shown, "added" if kind == "add" else "updated"))
         if tool == "codex":
             report("INFO", "Codex: approve added or updated hooks once in Codex via /hooks")
@@ -494,50 +540,79 @@ def uninstall_codex_md():
 
 
 def hook_without(tool, text):
-    """Remove all of our hook entries and any empty containers we created. Returns None if file becomes empty."""
+    """Remove our SessionStart hook handlers and empty containers we created."""
     while True:
         root, doc = jsonspan.parse(text), json.loads(text)
         if root.kind != "obj":
             return text
         if tool == "antigravity":
             i = root.index(ANTIGRAVITY_GROUP)
-            if i < 0 or hook_kind(tool, doc[ANTIGRAVITY_GROUP]) != "ours":
+            if i < 0 or root.kids[i].kind != "obj":
                 return text
-            if len(root.kids) == 1:
-                return None
-            new = jsonspan.remove(text, root, i)
-            del doc[ANTIGRAVITY_GROUP]
+            grp_node, grp = root.kids[i], doc[ANTIGRAVITY_GROUP]
+            ss_i = grp_node.index("SessionStart")
+            if ss_i < 0 or grp_node.kids[ss_i].kind != "arr":
+                return text
+            ss_node, ss = grp_node.kids[ss_i], grp["SessionStart"]
+            mine = [j for j, h in enumerate(ss) if is_our_handler(h)]
+            if not mine:
+                return text
+            if len(ss_node.kids) > 1:
+                new = jsonspan.remove(text, ss_node, mine[0])
+                del ss[mine[0]]
+            elif set(grp) <= {"SessionStart", "enabled"}:
+                new = jsonspan.remove(text, root, i)
+                del doc[ANTIGRAVITY_GROUP]
+            else:
+                new = jsonspan.remove(text, grp_node, ss_i)
+                del grp["SessionStart"]
         else:
             hooks = root.get("hooks")
             arr = hooks.get("SessionStart") if hooks is not None and hooks.kind == "obj" else None
             if arr is None or arr.kind != "arr":
                 return text
             items = doc["hooks"]["SessionStart"]
-            mine = [i for i, it in enumerate(items) if hook_kind(tool, it) == "ours"]
-            if not mine:
+            found = None
+            for i, it in enumerate(items):
+                if arr.kids[i].kind != "obj":
+                    continue
+                h_node = arr.kids[i].get("hooks")
+                if h_node is None or h_node.kind != "arr":
+                    continue
+                hs = it["hooks"]
+                mine = [j for j, h in enumerate(hs) if is_our_handler(h)]
+                if mine:
+                    found = (i, h_node, hs, mine[0])
+                    break
+            if found is None:
                 return text
-            del items[mine[0]]
-            # Drop empty SessionStart/hooks containers so uninstall restores pre-install bytes.
-            if len(arr.kids) > 1:
-                new = jsonspan.remove(text, arr, mine[0])
-            elif len(hooks.kids) > 1:
-                new = jsonspan.remove(text, hooks, hooks.index("SessionStart"))
-                del doc["hooks"]["SessionStart"]
-            elif len(root.kids) > 1:
-                new = jsonspan.remove(text, root, root.index("hooks"))
-                del doc["hooks"]
+            i, h_node, hs, j = found
+            if len(h_node.kids) > 1:
+                new = jsonspan.remove(text, h_node, j)
+                del hs[j]
             else:
-                return None
+                del items[i]
+                # Drop empty SessionStart/hooks containers so uninstall restores pre-install bytes.
+                if len(arr.kids) > 1:
+                    new = jsonspan.remove(text, arr, i)
+                elif len(hooks.kids) > 1:
+                    new = jsonspan.remove(text, hooks, hooks.index("SessionStart"))
+                    del doc["hooks"]["SessionStart"]
+                else:
+                    new = jsonspan.remove(text, root, root.index("hooks"))
+                    del doc["hooks"]
         if json.loads(new) != doc:
             raise ValueError("edited JSON did not match expected structure")
         text = new
 
 
 def uninstall_hook(tool):
+    """Remove our hook handlers for tool. Returns True if a ctx-hook reference remains."""
     path = os.path.expanduser(HOOK_FILES[tool])
     shown = "%s: %s SessionStart hook" % (TOOLS[tool][0], HOOK_FILES[tool])
     if not os.path.lexists(path):
-        return
+        mark_created(tool, False)
+        return False
     text = ""
     try:
         text = read_text(path) if os.path.isfile(path) else ""
@@ -545,17 +620,35 @@ def uninstall_hook(tool):
             raise ValueError("config path is a symlink or not a regular file")
         new = hook_without(tool, text)
     except ValueError as e:
-        if HOOK_CMD in text:
+        has_ref = HOOK_CMD in text
+        if not has_ref and os.path.isfile(path):
+            try:
+                with open(path, "rb") as f:
+                    has_ref = HOOK_CMD.encode("ascii") in f.read()
+            except OSError:
+                pass
+        if has_ref:
             report("WARN", "did not remove %s. %s. Confirm with the user and remove it manually" % (shown, e))
-        return
-    if new == text:
-        return
-    if new is None:
-        os.remove(path)
-        report("FIX", "removed %s (deleted file containing only this hook)" % shown)
-    else:
-        write_text(path, new)
-        report("FIX", "removed %s" % shown)
+            return True
+        return False
+    doc = json.loads(new)
+    still = HOOK_CMD in new or contains_hook_cmd(doc)
+    if new != text:
+        if tool in load_created() and doc == {} and not still:
+            os.remove(path)
+            mark_created(tool, False)
+            report("FIX", "removed %s (deleted file containing only this hook)" % shown)
+        else:
+            write_text(path, new)
+            mark_created(tool, False)
+            report("FIX", "removed %s" % shown)
+    elif not still:
+        mark_created(tool, False)
+    if still:
+        report("WARN", "did not remove %s. Our hook command still appears outside the managed entry. "
+               "Confirm with the user and remove it manually" % shown)
+        return True
+    return False
 
 
 def uninstall(chosen):
@@ -574,20 +667,27 @@ def uninstall(chosen):
         uninstall_dir(TOOLS[t][0], TOOLS[t][2], "rules")
     if "codex" in tools:
         uninstall_codex_md()
-    for t in tools:
-        uninstall_hook(t)
+    kept_hooks = [t for t in tools if uninstall_hook(t)]
     for t in tools:
         uninstall_dir(TOOLS[t][0], TOOLS[t][3], "skills")
     if chosen:
         if os.path.lexists(CODE_LINK):
             report("INFO", "kept %s (removed only tools selected by --tools)" % shown)
-    elif os.path.islink(CODE_LINK):
-        os.remove(CODE_LINK)
-        report("FIX", "removed %s" % shown)
-    if not changed:
+    elif kept_hooks:
+        if os.path.lexists(CODE_LINK):
+            names = ", ".join(TOOLS[t][0] for t in kept_hooks)
+            report("WARN", "kept %s (hook config still references ctx-hook: %s). Remove the remaining hook "
+                   "manually and run --uninstall again" % (shown, names))
+    else:
+        if os.path.isfile(CREATED_HOOKS) and not os.path.islink(CREATED_HOOKS):
+            os.remove(CREATED_HOOKS)
+        if os.path.islink(CODE_LINK):
+            os.remove(CODE_LINK)
+            report("FIX", "removed %s" % shown)
+    if not changed and not kept_hooks:
         report("OK", "no installed z-agent items to remove")
     report("INFO", "data (.context and .strategy symlinks and their targets) left untouched")
-    return 0
+    return 1 if kept_hooks else 0
 
 
 def main():

@@ -93,20 +93,25 @@ def _line_indent(t, i):
     return t[s:e]
 
 
-def _dump(value, indent):
+def _eol(t):
+    return "\r\n" if "\r\n" in t else "\n"
+
+
+def _dump(value, indent, eol="\n"):
     if indent is None:
         return json.dumps(value, ensure_ascii=False)
-    return json.dumps(value, ensure_ascii=False, indent=2).replace("\n", "\n" + indent)
+    return json.dumps(value, ensure_ascii=False, indent=2).replace("\n", eol + indent)
 
 
 def add(t, node, value, name=None):
     """Insert value into an object (with name) or array, matching existing indentation."""
     key = "" if name is None else json.dumps(name, ensure_ascii=False) + ": "
+    eol = _eol(t)
     n = len(node.kids)
     if n == 0:
         outer = _line_indent(t, node.start)
         inner = outer + "  "
-        return t[:node.start + 1] + "\n" + inner + key + _dump(value, inner) + "\n" + outer + t[node.end - 1:]
+        return t[:node.start + 1] + eol + inner + key + _dump(value, inner, eol) + eol + outer + t[node.end - 1:]
     start, end = node.span(n - 1)
     if n > 1:
         sep = t[node.span(n - 2)[1]:start]
@@ -114,7 +119,7 @@ def add(t, node, value, name=None):
         gap = t[node.start + 1:start]
         sep = "," + (gap if "\n" in gap else " ")
     indent = sep[sep.rfind("\n") + 1:] if "\n" in sep else None
-    return t[:end] + sep + key + _dump(value, indent) + t[end:]
+    return t[:end] + sep + key + _dump(value, indent, eol) + t[end:]
 
 
 def remove(t, node, i):
@@ -132,4 +137,4 @@ def replace(t, node, i, value):
     """Replace value i while preserving single-line vs multi-line layout."""
     v = node.kids[i]
     indent = _line_indent(t, v.start) if "\n" in t[v.start:v.end] else None
-    return t[:v.start] + _dump(value, indent) + t[v.end:]
+    return t[:v.start] + _dump(value, indent, _eol(t)) + t[v.end:]
