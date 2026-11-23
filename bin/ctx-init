@@ -11,6 +11,7 @@
 #               or an archived context of this checkout (fresh).
 #   --on        Enable dir mode outside a worktree and create or join a topic (default main).
 #   --off       Remove the dir-mode .agent-context symlink while keeping all topics intact.
+#   CTX_INIT_BARRIER  Test hook that makes concurrent runs meet before the lock (see below).
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -123,7 +124,7 @@ else
 fi
 
 # Resolve main_branch before creating any workspace files.
-SUBST_DIR=""
+NEWWS=""
 if [ ! -d "$CTX_WS_DIR" ]; then
   if [ -n "$IS_GIT" ]; then
     # Refs are shared across worktrees, so querying the current checkout works everywhere.
@@ -137,32 +138,9 @@ if [ ! -d "$CTX_WS_DIR" ]; then
   Ask the user for the main branch name and retry.
     $RERUN --main-branch <main-branch>"
   fi
-  mkdir -p "$CTX_WS_ROOT"
-  cp -r "$CTX_CODE/_template_workspace" "$CTX_WS_DIR"
-  mkdir -p "$CTX_WS_DIR/_archive"
   WS_PATH="$ROOT"
   [ -z "$IS_GIT" ] || WS_PATH="$(ctx_main_repo "$ROOT")"
-  # Store paths relative to ~ so other machines with different home directories match the same workspace.
-  python3 - "$CTX_WS_DIR/workspace.json" "$WS_PATH" "$MAIN" <<'PY'
-import json, os, sys
-out, repo, main = sys.argv[1:4]
-repo = os.path.realpath(repo)
-home = os.path.join(os.path.realpath(os.path.expanduser("~")), "")
-if repo.startswith(home):
-    repo = "~/" + repo[len(home):]
-with open(out, "w") as f:
-    json.dump({"path": repo, "main_branch": main}, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-PY
-  SUBST_DIR="$CTX_WS_DIR"
-fi
-
-CREATED=""
-if [ ! -d "$CTX_DIR" ]; then
-  cp -r "$CTX_CODE/_template_branch_lite" "$CTX_DIR"
-  # SUBST_DIR already includes CTX_DIR when the workspace was created above.
-  SUBST_DIR="${SUBST_DIR:-$CTX_DIR}"
-  CREATED=1
+  NEWWS=1
 fi
 
 BRANCH=""
@@ -174,14 +152,39 @@ if [ -z "$BUG" ]; then
   ISSUE="$(printf '%s' "$NAME" | tr '-' '\n' | grep -xE '[0-9]{1,5}' | head -1 || true)"
 fi
 
-# Substitute placeholders only inside newly created directories so sibling branches stay untouched (P3, P7).
-while IFS= read -r f; do
-  grep -q '{{' "$f" || continue
-  python3 - "$f" "$CTX_WS" "$(basename "$CTX_DIR")" "$BRANCH" "$BUG" "$ISSUE" \
+[ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
+CREATED=""
+if [ ! -d "$CTX_DIR" ]; then
+  # Build in a private temp dir and move it in under the lock below, so concurrent first starts
+  # never see or substitute each other's files. Inside .git it stays out of git status, and the move is a rename.
+  TMP="$(mktemp -d "$CTX_DATA/.git/ctx-init.XXXXXX")"
+  trap 'rm -rf "$TMP"' EXIT
+  NEW="$TMP/ws/${CTX_DIR##*/}"
+  if [ -n "$NEWWS" ]; then
+    cp -r "$CTX_CODE/_template_workspace" "$TMP/ws"
+    mkdir "$TMP/ws/_archive"
+    # Store paths relative to ~ so other machines with different home directories match the same workspace.
+    python3 - "$TMP/ws/workspace.json" "$WS_PATH" "$MAIN" <<'PY'
+import json, os, sys
+out, repo, main = sys.argv[1:4]
+repo = os.path.realpath(repo)
+home = os.path.join(os.path.realpath(os.path.expanduser("~")), "")
+if repo.startswith(home):
+    repo = "~/" + repo[len(home):]
+with open(out, "w") as f:
+    json.dump({"path": repo, "main_branch": main}, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+PY
+  else
+    mkdir "$TMP/ws"
+  fi
+  cp -r "$CTX_CODE/_template_branch_lite" "$NEW"
+  # Every file under TMP is this run's own copy, so substitution cannot reach a sibling context (P3, P7).
+  python3 - "$TMP" "$CTX_WS" "${CTX_DIR##*/}" "$BRANCH" "$BUG" "$ISSUE" \
       "$(date +%F)" "$(hostname)" "$ROOT" <<'PY'
-import sys
-path, ws, bdir, branch, bug, issue, created, host, worktree = sys.argv[1:10]
-home = __import__("os").path.expanduser("~")
+import os, sys
+root, ws, bdir, branch, bug, issue, created, host, worktree = sys.argv[1:10]
+home = os.path.expanduser("~")
 if worktree.startswith(home):
     worktree = "~" + worktree[len(home):]
 repl = {
@@ -189,18 +192,23 @@ repl = {
     "{{BUG}}": bug, "{{ISSUE}}": issue, "{{CREATED}}": created, "{{HOST}}": host,
     "{{WORKTREE}}": worktree,
 }
-with open(path) as f:
-    s = f.read()
-for k, v in repl.items():
-    s = s.replace(k, v)
-with open(path, "w") as f:
-    f.write(s)
+for d, _, names in os.walk(root):
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        path = os.path.join(d, name)
+        with open(path) as f:
+            s = f.read()
+        if "{{" not in s:
+            continue
+        for k, v in repl.items():
+            s = s.replace(k, v)
+        with open(path, "w") as f:
+            f.write(s)
 PY
-done < <([ -z "$SUBST_DIR" ] || find "$SUBST_DIR" -type f -name '*.md')
-
-if [ -n "$MODE" ] && [ -n "$CREATED" ]; then
-  # Dir-mode topics have no branch or worktree and are identified by the topic frontmatter key.
-  python3 - "$CTX_DIR/HANDOFF.md" "$TOPIC" <<'PY'
+  if [ -n "$MODE" ]; then
+    # Dir-mode topics have no branch or worktree and are identified by the topic frontmatter key.
+    python3 - "$NEW/HANDOFF.md" "$TOPIC" <<'PY'
 import sys
 path, topic = sys.argv[1:3]
 with open(path) as f:
@@ -221,6 +229,45 @@ if "topic: " + topic not in out:
 with open(path, "w") as f:
     f.write("\n".join(out + lines[end:]))
 PY
+  fi
+  CREATED=1
+fi
+
+# Test hook. CTX_INIT_BARRIER=<n>:<dir> holds each run here until n runs arrive, so tests can force a race.
+if [ -n "${CTX_INIT_BARRIER-}" ]; then
+  : >"${CTX_INIT_BARRIER#*:}/$$"
+  for _ in $(seq 600); do
+    set -- "${CTX_INIT_BARRIER#*:}"/*
+    [ $# -lt "${CTX_INIT_BARRIER%%:*}" ] || break
+    sleep 0.05
+  done
+fi
+
+# Serialize the move, the link, and repo wiring with other ctx-init runs.
+ctx_lock "$CTX_DATA/.git/ctx-init.lock"
+if [ -n "$CREATED" ]; then
+  if [ -n "$NEWWS" ] && [ -e "$CTX_WS_DIR" ]; then
+    # Another run created the workspace first. Join it only if it was made for the same path.
+    [ "$(ctx_ws_real "$(ctx_path_workspace "$WS_PATH")")" = "$CTX_WS" ] \
+      || die "workspace $CTX_WS was created for another path while this run was starting, so nothing was written.
+  Run $RERUN again."
+    NEWWS=""
+  fi
+  if [ -n "$NEWWS" ]; then
+    mkdir -p "$CTX_WS_ROOT"
+    mv "$TMP/ws" "$CTX_WS_DIR"
+  elif [ ! -e "$CTX_DIR" ] && [ ! -L "$CTX_DIR" ]; then
+    mv "$NEW" "$CTX_DIR"
+  elif [ -n "$MODE" ] && [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic 2>/dev/null)" ]; then
+    # Another run created the same topic first, so join it.
+    CREATED=""
+  elif [ -z "$MODE" ] && [ "$(readlink "$CTX_WORKTREE/.agent-context")" = "$CTX_DIR" ]; then
+    # Another run in this checkout created and linked it first.
+    CREATED=""
+  else
+    die "$CTX_DIR was created by another session while this run was starting, so nothing was written.
+  Run $RERUN again to see how to proceed."
+  fi
 fi
 
 if [ -z "$MODE" ]; then
@@ -240,6 +287,7 @@ fi
 
 # Wire hooks and playground excludes before the bootstrap commit so the 5MB guard applies immediately.
 ctx_wire_data_repo
+ctx_unlock
 
 if [ -z "$MODE" ]; then
   # Always invoke ctx-save so a previous interrupted bootstrap finishes committing (no-op if clean).

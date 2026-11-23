@@ -379,6 +379,10 @@ Each session may write freely only inside **its own branch directory** (P7).
 Workspace-level files (`AGENTS.md`, `TODO.md`) are shared across sessions and excluded from default saves; only `ctx-init` commits them via `--workspace` (which still excludes sibling branches).
 `ctx-archive` commits only the source and destination paths of the move.
 
+`ctx-init` builds a new workspace or context in a temporary directory under the data repo's `.git/`, fills in its placeholders there, and moves it into place while holding `.git/ctx-init.lock` (the link and hook wiring happen under the same lock).
+Parallel first starts in a new repository therefore never see or edit each other's files.
+When another session creates the same name first, a run from the same checkout links to it, a dir-mode run joins the topic, and any other run stops without writing so that a rerun shows the same-name choices.
+
 ---
 
 ## Scripts
@@ -396,7 +400,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-session` | Appends a session ID to `HANDOFF.md` `sessions:` in block format (deduplicated; defaults to `YYYY-MM-DD-N`). In dir mode, requires `--topic` and removes the session ID from any other topic (never removes date IDs) |
 | `ctx-workspace` | Prints workspace `AGENTS.md` and evaluated lessons for the current worktree. Invoked by `ctx-start`. Read-only |
 | `ctx-lessons` | Evaluates and prints workspace lessons for the current worktree (`--ref REV` to evaluate against another commit). Read-only |
-| `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>]` / `--off` for dir mode |
+| `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. New directories are built in a temp dir and moved in under `.git/ctx-init.lock`, so parallel first starts are safe. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>]` / `--off` for dir mode |
 | `ctx-status` | Reports focus goals, tier, promotion triggers, HANDOFF health (line count, one-line rule, freshness), decision counts, recent history H1s, active branches, cleanup candidates, and lesson expiration candidates. In dir mode, skips changed file counts and cleanup candidates |
 | `str-status` | Prints compact standalone strategy summary (focus, deadlines with upcoming/overdue warnings, non-goals, missing layer files, principles paths, and rubric gap count). Works in any directory, with or without context. Read-only |
 | `ctx-decide` | Counts decisions in this context's history (new vs. legacy format, complete fields, decider breakdown, superseded, active outside HANDOFF) and prints the next ID. Validates today's history and `HANDOFF.md`; exits 1 on issues. Read-only |
@@ -416,6 +420,7 @@ Linked worktrees reject `--topic` and ignore session IDs for resolution.
 
 - `ctx-archive` / `ctx-save`: `tests/test_archive_save.sh`
 - `ctx-init` / `_ctx-lib.sh`: `tests/test_init_resolve.sh`
+- Concurrent bootstraps (`ctx-init` lock and move, `CTX_INIT_BARRIER` test hook): `tests/test_concurrency.sh`
 - Dir mode (`ctx-init --on` / `--off`): `tests/test_dir_mode.sh`
 - Dir-mode resolution (`--topic`, session ID, reduced features, sibling alerts): `tests/test_dir_resolve.sh`
 - Path resolution / `ctx-setup`: `tests/test_paths.sh`

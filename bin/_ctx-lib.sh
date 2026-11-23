@@ -316,6 +316,30 @@ with open(root + "/.git/ctx.lock", "w") as lock:
 PY
 }
 
+# Hold an exclusive lock on file $1 until ctx_unlock or exit.
+# flock belongs to the open file, so fd 9 keeps it after python exits and the kernel drops it if this process dies.
+ctx_lock() {
+  exec 9>"$1"
+  python3 - "$1" <<'PY' || exit 1
+import fcntl, sys, time
+
+deadline = time.time() + 30
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.time() > deadline:
+            sys.exit("ctx: another ctx command has held %s for over 30s.\n"
+                     "  Another session may be starting. Retry shortly, and report to the user if it persists." % sys.argv[1])
+        time.sleep(0.05)
+PY
+}
+
+ctx_unlock() {
+  exec 9>&-
+}
+
 # Populate CTX_WS, CTX_BRANCH_DIR, CTX_WS_DIR, CTX_DIR, CTX_WORKTREE, and CTX_MAIN_REPO for a linked worktree.
 ctx_resolve() {
   local out gitdir rest common t n wsr
