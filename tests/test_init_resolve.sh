@@ -63,7 +63,7 @@ out=$(cd "$S/wt/wt-a" && Z_AGENT_STRATEGY=$S/strategy "$BIN/ctx-status" 2>&1); r
 if [ $rc -eq 0 ] && grep -q 'KR1 test' <<<"$out" && grep -q 'metrics is empty' <<<"$out"; then
   ok "ctx-status reads strategy layer and flags empty metrics"; else bad "with strategy rc=$rc $out"; fi
 
-printf '\n## ★ Impact: x\n' >> "$S/repo/.claude/worktrees/wt-b/.agent-context/history/2026-01-01-x.md"
+printf '\n## ★ Impact: x\n\n- KR: hygiene\n- Change: Measured — done\n- Evidence: PR #1\n' >> "$S/repo/.claude/worktrees/wt-b/.agent-context/history/2026-01-01-x.md"
 out=$(cd /tmp && "$BIN/ctx-archive" -w repo wt-b --merged 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ -d "$Z_AGENT_CONTEXT/workspaces/repo/_archive/wt-b" ] \
    && [ ! -e "$S/repo/.claude/worktrees/wt-b/.git" ] && [ ! -L "$S/repo/.claude/worktrees/wt-b/.agent-context" ]; then

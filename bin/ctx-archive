@@ -73,10 +73,8 @@ DST="$CTX_WS_ROOT/$WS/_archive/$DST_NAME"
 ctx_require_git_identity
 
 # Check impact before mutating anything because detaching removes the worktree's ctx-save path.
-if [ "$NEW_STATUS" = merged ] && [ -z "$NO_IMPACT" ] \
-    && ! grep -iqsE '^## ★ (impact|성과)([:[:space:]]|$)' "$SRC"/history/*.md; then
-  die "missing ★ Impact entry. Record it in $SRC/history and run ctx-save, then retry.
-  If there is no impact to record, confirm with the user and pass --no-impact."
+if [ "$NEW_STATUS" = merged ] && [ -z "$NO_IMPACT" ]; then
+  python3 "$CTX_BIN/_ctx_impact.py" check "$SRC" "$(date +%F)" || exit 1
 fi
 
 BRANCH="$(ctx_fm_get "$SRC/HANDOFF.md" branch)"

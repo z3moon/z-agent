@@ -20,6 +20,8 @@ import re
 import sys
 from urllib.parse import unquote
 
+import _ctx_impact
+
 REQUIRED = ("decider", "context", "rationale", "alternatives", "cost")
 FIELD_LABEL = {
     "decider": "Decider",
@@ -218,6 +220,7 @@ def analyze(ctx_dir, today):
                 problems.append("%s broken link %s" % (at, t.strip()))
     found, linked, ids = handoff(ctx_dir, count, by)
     problems += found
+    problems += _ctx_impact.lint_dir(hist, since=today)
     who = [decider(d["fields"].get("decider", "")) for d in new]
     s = {
         "all": len(ds), "new": len(new), "old": len(ds) - len(new),
@@ -260,7 +263,7 @@ def main():
     print("  superseded %d · active outside HANDOFF %d (D<n> lines match that decision; lines without ID match their linked history file)"
           % (s["replaced"], s["outside"]))
     print("  next ID: %s" % s["next"])
-    head = "Check (today %s history decisions, HANDOFF)" % args[2]
+    head = "Check (today %s history decisions & impacts, HANDOFF)" % args[2]
     if not problems:
         print(head + ": ok")
         return

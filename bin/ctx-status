@@ -30,6 +30,7 @@ import sys
 
 sys.path.insert(0, bin_dir)
 import _ctx_decisions  # noqa: E402
+import _ctx_impact  # noqa: E402
 import _ctx_lessons  # noqa: E402
 import _ctx_strategy  # noqa: E402
 
@@ -193,11 +194,7 @@ else:
     for p in okr_files:
         with open(p, encoding="utf-8", errors="replace") as f:
             known |= set(re.findall(r"\b(?:KR|O|G|KPI)\d+\b", f.read()))
-    star_re = re.compile(r"## ★ (?:(?i:impact)|성과)(?=[:\s]|$)")
-    stars = 0
-    for p in glob.glob(os.path.join(histdir, "*.md")):
-        with open(p, encoding="utf-8", errors="replace") as f:
-            stars += sum(1 for line in f if star_re.match(line))
+    stars = len(_ctx_impact.scan_dir(histdir)[0])
     print("Branch metrics: %s · ★ Impact %d" % (", ".join(ids) or "(none)", stars))
     if okr_active and not ids:
         print("  ⚠ metrics is empty. Confirm the target goal ID with the user and add it to HANDOFF (or hygiene).")

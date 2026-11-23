@@ -260,12 +260,16 @@ git -C "$S/repo" worktree add -q -b wt-ar "$WT_AR" main
 (cd "$WT_AR" && "$BIN/ctx-init" >/dev/null 2>&1)
 CAR="$WS/wt-ar"
 out_ar1=$(cd "$WT_AR" && "$BIN/ctx-archive" wt-ar --merged 2>&1); rc_ar1=$?
-printf '# day\n\n## ★ Impact: landed fix\n\n- KR: hygiene\n- Change: Measured — done\n' > "$CAR/history/$today-ar.md"
+printf '# day\n\n## ★ Impact no colon\n\n- KR: hygiene\n- Change: Measured — done\n- Evidence: PR #103\n' > "$CAR/history/$today-ar.md"
+out_st_nc=$(cd "$WT_AR" && "$BIN/ctx-status" 2>&1)
+out_ar_nc=$(cd "$WT_AR" && "$BIN/ctx-archive" wt-ar --merged 2>&1); rc_ar_nc=$?
+printf '# day\n\n## ★ Impact: landed fix\n\n- KR: hygiene\n- Change: Measured — done\n- Evidence: PR #103\n' > "$CAR/history/$today-ar.md"
 out_ar2=$(cd "$WT_AR" && "$BIN/ctx-archive" wt-ar --merged --keep-worktree 2>&1); rc_ar2=$?
-if [ $rc_ar1 -ne 0 ] && [ $rc_ar2 -eq 0 ] && [ -d "$WS/_archive/wt-ar" ]; then
-  ok "ctx-archive --merged accepts English ## ★ Impact heading"
+if [ $rc_ar1 -ne 0 ] && [ $rc_ar_nc -ne 0 ] && has '★ Impact 0' "$out_st_nc" \
+   && [ $rc_ar2 -eq 0 ] && [ -d "$WS/_archive/wt-ar" ]; then
+  ok "ctx-archive --merged and ctx-status require colon on English ## ★ Impact heading"
 else
-  bad "ctx-archive English impact rc=$rc_ar1/$rc_ar2 out1=[$out_ar1] out2=[$out_ar2]"
+  bad "ctx-archive English impact rc=$rc_ar1/$rc_ar_nc/$rc_ar2 out1=[$out_ar1] nc=[$out_ar_nc] st=[$out_st_nc] out2=[$out_ar2]"
 fi
 
 # 4. Mixed Korean + English context (existing Korean HANDOFF + new English decision)
@@ -376,6 +380,44 @@ if [ $rc_dc -eq 0 ] && has '2 decisions · new format 2 (complete 2)' "$out_dc" 
   ok "mixed Korean and English history/HANDOFF/STRATEGY/impacts parse cleanly"
 else
   bad "mixed context rc=$rc_dc/$rc_st/$rc_im dc=[$out_dc] st=[$out_st] im=[$out_im]"
+fi
+
+# 4b. Korean colonless heading rejected, Korean estimated/measured accepted, and missing Change reported as unknown with lint warning
+cat >> "$CMIX/history/$today-mix.md" <<'EOF'
+
+## ★ 성과: 한국어 추정 성과
+
+- KR: KR1001
+- 변화: 추정 — 크기 5% 감소 예상
+- 증거: 설계 문서
+- 날짜: 2026-02-16
+EOF
+out_dc_ko=$(cd "$WT_MIX" && "$BIN/ctx-decide" 2>&1); rc_dc_ko=$?
+cat > "$CMIX/history/2026-02-17-legacy-ko.md" <<'EOF'
+# 2026-02-17 — Legacy shape without KR or Change
+
+## ★ 성과 콜론 없음
+
+- KR: hygiene
+- 변화: 실측 — 무시됨
+- 증거: PR #51
+
+## ★ 성과: hygiene — 옛 형식 (실측)
+
+- 증거: 표 참조
+EOF
+out_st_ko=$(cd "$WT_MIX" && "$BIN/ctx-status" 2>&1)
+out_im_ko=$("$BIN/ctx-impact" --since 2026-02-01 --until 2026-02-28 2>&1); rc_im_ko=$?
+if [ $rc_dc_ko -eq 0 ] && has '★ Impact 3' "$out_st_ko" \
+   && [ $rc_im_ko -eq 0 ] && has '★ Impact 6 (measured 3 · estimated 2 · unknown 1)' "$out_im_ko" \
+   && has '2026-02-16 estimated 한국어 추정 성과' "$out_im_ko" \
+   && has '2026-02-17 unknown hygiene — 옛 형식 (실측)' "$out_im_ko" \
+   && ! has '콜론 없음' "$out_im_ko" \
+   && has '⚠ Impact lint' "$out_im_ko" && has 'missing KR field' "$out_im_ko" \
+   && has 'missing Change field' "$out_im_ko" && has 'missing a colon' "$out_im_ko"; then
+  ok "Korean impact colonless skipped, 추정 accepted, and missing Change reports unknown with lint warning"
+else
+  bad "Korean impact lint rc=$rc_dc_ko/$rc_im_ko dc=[$out_dc_ko] st=[$out_st_ko] im=[$out_im_ko]"
 fi
 
 # 5. Dir mode topic table extracts first sentence from both English and Korean Current Status

@@ -81,7 +81,7 @@ if [ $rc -ne 0 ] && grep -q 'cannot determine topic' <<<"$out" && [ $rc2 -ne 0 ]
 out=$(ar - "$N" --topic d --merged); rc=$?
 if [ $rc -ne 0 ] && grep -q '★ Impact' <<<"$out" && [ "$(fm "$W/notes/d/HANDOFF.md" status)" = active ] && [ -z "$(data_status)" ]; then
   ok "merged topic also checks for ★ Impact"; else bad "missing impact rc=$rc $out"; fi
-printf '# d\n\n## ★ Impact: d\n' > "$W/notes/d/history/2026-01-01-d.md"
+printf '# d\n\n## ★ Impact: d\n\n- KR: hygiene\n- Change: Measured — done\n- Evidence: PR #1\n' > "$W/notes/d/history/2026-01-01-d.md"
 out=$(ar - "$N" --topic d --merged); rc=$?
 if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/d: archive (merged)" ] && [ "$(fm "$W/notes/_archive/d/HANDOFF.md" status)" = merged ]; then
   ok "archives merged topic when ★ Impact exists"; else bad "with impact rc=$rc $out"; fi

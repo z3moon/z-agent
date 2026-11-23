@@ -124,6 +124,10 @@ cat > "$C/history/2026-01-03-past.md" <<'EOF'
 
 - Decider: agent
 - Context: test
+
+## ★ Impact: Past incomplete impact is skipped by ctx-decide
+
+- Evidence: old commit
 EOF
 out=$(decide); rc=$?
 if [ $rc -eq 0 ] && has '6 decisions · new format 3 (complete 2) · legacy 3' "$out" \
@@ -278,6 +282,55 @@ if [ $rc -eq 0 ] && [ -n "$cl" ] && [ -n "$wl" ] && [ "$cl" -lt "$wl" ] \
    && [ "$(git -C "$Z_AGENT_CONTEXT" log -1 --format=%s)" = "repo/wt-a: decisions warn" ] \
    && [ -z "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/wt-a)" ]; then
   ok "ctx-save commits first, prints decision warning, and exits 0"; else bad "ctx-save warn rc=$rc $out"; fi
+cp "$S/today.good" "$T"
+
+# Impact lint in today's history (ctx-decide, ctx-save warning, ctx-status)
+cat >> "$T" <<'EOF'
+
+## ★ Impact: Valid impact entry
+
+- KR: KR1001, G2, hygiene
+- Change: Measured — reduced latency by 20%
+- Evidence: PR #10
+
+```markdown
+## ★ Impact Fenced heading without colon is ignored
+
+## ★ Impact: Fenced incomplete entry is ignored
+```
+EOF
+out=$(decide); rc=$?
+out_sv=$(save "valid impact"); rc_sv=$?
+if [ $rc -eq 0 ] && has ': ok' "$out" && [ $rc_sv -eq 0 ] && ! has 'decision check found' "$out_sv"; then
+  ok "valid impact entry and fenced examples pass ctx-decide and ctx-save"
+else bad "valid impact rc=$rc/$rc_sv dc=[$out] sv=[$out_sv]"; fi
+
+cat >> "$T" <<'EOF'
+
+## ★ Impact Missing colon heading
+
+- KR: hygiene
+- Change: Measured — ok
+- Evidence: PR #11
+
+## ★ Impact: Broken fields
+
+- KR: hygiene (no matching KR)
+- Change: faster startup
+
+## ★ Impact: Missing all fields
+EOF
+out=$(decide); rc=$?
+out_sv=$(save "bad impact"); rc_sv=$?
+out_st=$(status); rc_st=$?
+if [ $rc -eq 1 ] && has 'impact heading is missing a colon' "$out" \
+   && has 'impact invalid KR' "$out" && has 'impact Change must start with Measured or Estimated' "$out" \
+   && has 'impact missing Evidence field' "$out" && has 'impact missing KR field' "$out" \
+   && has 'impact missing Change field' "$out" \
+   && [ $rc_sv -eq 0 ] && has 'decision check found 7 issue(s)' "$out_sv" \
+   && [ $rc_st -eq 0 ] && has '⚠ Decision check found 7 issue(s)' "$out_st"; then
+  ok "catches colonless impact heading and malformed impact fields in decide, save, and status"
+else bad "bad impact rc=$rc/$rc_sv/$rc_st dc=[$out] sv=[$out_sv] st=[$out_st]"; fi
 cp "$S/today.good" "$T"
 
 # ctx-promote adds 05_decision

@@ -37,13 +37,55 @@ if [ $rc -ne 0 ] && [ -d "$DATA/workspaces/demo/b1" ] && [ -e "$S/wt/b1/.git" ] 
    && [ -z "$(git -C "$DATA" status --porcelain)" ]; then
   ok "archive stops when --merged has no impact entry"; else bad "archive impact gate rc=$rc $out"; fi
 
-# Recording impact allows archiving.
-printf '\n## ★ Impact: x\n' >> "$DATA/workspaces/demo/b1/history/2026-01-01-x.md"
+# --merged rejects colonless headings, fenced headings, and incomplete impact entries without mutating.
+before_b1=$(git -C "$DATA" rev-parse HEAD)
+cat >> "$DATA/workspaces/demo/b1/history/2026-01-01-x.md" <<'EOF'
+
+```markdown
+## ★ Impact: fenced example
+- KR: hygiene
+- Change: Measured — fenced
+- Evidence: PR #0
+```
+
+## ★ Impact Missing colon
+
+- KR: hygiene
+- Change: Measured — no colon
+- Evidence: PR #1
+EOF
+out=$("$BIN/ctx-archive" -w demo b1 --merged 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ -d "$DATA/workspaces/demo/b1" ] && [ -e "$S/wt/b1/.git" ] \
+   && grep -q 'missing a colon' <<<"$out" && [ "$(git -C "$DATA" rev-parse HEAD)" = "$before_b1" ]; then
+  ok "archive rejects colonless and fenced impact headings without mutating"; else bad "archive colonless rc=$rc $out"; fi
+
+printf '# day\n\n## ★ Impact: x\n' > "$DATA/workspaces/demo/b1/history/2026-01-01-x.md"
+out=$("$BIN/ctx-archive" -w demo b1 --merged 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ -d "$DATA/workspaces/demo/b1" ] && [ -e "$S/wt/b1/.git" ] \
+   && grep -q 'missing KR field' <<<"$out" && grep -q 'missing Change field' <<<"$out" \
+   && grep -q 'missing Evidence field' <<<"$out" && [ "$(git -C "$DATA" rev-parse HEAD)" = "$before_b1" ]; then
+  ok "archive rejects incomplete impact entry without mutating"; else bad "archive incomplete impact rc=$rc $out"; fi
+
+# Recording a valid impact entry allows archiving.
+printf '# day\n\n## ★ Impact: x\n\n- KR: hygiene\n- Change: Measured — done\n- Evidence: PR #1\n' > "$DATA/workspaces/demo/b1/history/2026-01-01-x.md"
+today=$(date +%F)
+# A broken impact written today still blocks even when an earlier valid entry exists.
+printf '# today\n\n## ★ Impact: broken today\n\n- KR: bad-kr\n- Change: nope\n' > "$DATA/workspaces/demo/b1/history/$today-bad.md"
+out=$("$BIN/ctx-archive" -w demo b1 --merged 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ -d "$DATA/workspaces/demo/b1" ] && grep -q 'invalid KR' <<<"$out" \
+   && grep -q 'Measured or Estimated' <<<"$out" && grep -q 'missing Evidence field' <<<"$out"; then
+  ok "archive rejects malformed impact entry written today even with an older valid entry"
+else bad "archive today broken rc=$rc $out"; fi
+rm -f "$DATA/workspaces/demo/b1/history/$today-bad.md"
+
+# A broken legacy entry from a past day warns but does not block when today has a valid entry.
+printf '# old\n\n## ★ Impact: legacy\n\n- Evidence: old\n' > "$DATA/workspaces/demo/b1/history/2026-01-01-x.md"
+printf '# today\n\n## ★ Impact: valid\n\n- KR: hygiene\n- Change: Measured — done\n- Evidence: PR #1\n' > "$DATA/workspaces/demo/b1/history/$today-good.md"
 out=$("$BIN/ctx-archive" -w demo b1 --merged 2>&1); rc=$?
 msg=$(git -C "$DATA" log -1 --format=%s)
 if [ $rc -eq 0 ] && [ -d "$DATA/workspaces/demo/_archive/b1" ] && [ ! -e "$S/wt/b1/.git" ] \
-   && [ "$msg" = "demo/b1: archive (merged)" ]; then
-  ok "archive succeeds when impact entry exists"; else bad "archive with impact rc=$rc msg=$msg $out"; fi
+   && [ "$msg" = "demo/b1: archive (merged)" ] && grep -q 'warning:' <<<"$out"; then
+  ok "archive succeeds with valid impact and warns about past malformed entry"; else bad "archive with impact rc=$rc msg=$msg $out"; fi
 
 # --no-impact bypasses the gate and marks the commit message.
 out=$("$BIN/ctx-archive" -w demo b2 --merged --no-impact 2>&1); rc=$?

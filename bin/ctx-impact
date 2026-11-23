@@ -9,10 +9,11 @@ set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
 python3 - "$CTX_BIN" "$CTX_WS_ROOT" "$CTX_STRATEGY" "$@" <<'PY'
-import argparse, collections, glob, os, re, sys
+import argparse, collections, glob, os, sys
 
 bin_dir, ws_root, strategy_dir = sys.argv[1:4]
 sys.path.insert(0, bin_dir)
+import _ctx_impact  # noqa: E402
 import _ctx_strategy  # noqa: E402
 
 promo_dir = os.path.join(strategy_dir, "promo")
@@ -22,21 +23,6 @@ ap.add_argument("--until", default="9999")
 ap.add_argument("--by", choices=("kr", "rp", "branch"), default="kr")
 ap.add_argument("--gaps", action="store_true")
 opt = ap.parse_args(sys.argv[4:])
-
-FIELDS = {
-    "kr": "kr",
-    "change": "change", "변화": "change",
-    "evidence": "evidence", "증거": "evidence",
-    "rp": "rp",
-    "beneficiary": "who", "수혜자·증언": "who",
-    "date": "date", "날짜": "date",
-}
-IMPACT_HEAD = re.compile(r"## ★ (?:(?i:impact)|성과)\s*:\s*(.*)$")
-MEASURED_EN = re.compile(r"(?i)measured(?=$|[\s—–:-])")
-
-
-def is_measured(change):
-    return change.startswith("실측") or bool(MEASURED_EN.match(change))
 
 
 def find_checklist(strategy, promo):
@@ -53,41 +39,19 @@ def find_checklist(strategy, promo):
     return matches[0] if matches else p
 
 
-def split_ids(s):
-    return [x for x in re.split(r"[\s,]+", s) if x]
-
-entries = []
+entries, no_colons = [], []
 for path in sorted(glob.glob(os.path.join(ws_root, "*", "**", "history", "*.md"), recursive=True)):
     # Skip compatibility symlinks so the same workspace is not counted twice.
     if os.path.islink(os.path.join(ws_root, os.path.relpath(path, ws_root).split(os.sep)[0])):
         continue
-    name = os.path.basename(path)
-    date = name[:10]
     rel = os.path.relpath(os.path.dirname(os.path.dirname(path)), ws_root)
-    cur, fenced = None, False
-    with open(path) as f:
-        for line in f:
-            if line.startswith("```"):
-                fenced = not fenced
-            if fenced:
-                continue
-            hm = IMPACT_HEAD.match(line)
-            if hm:
-                cur = {"date": date, "branch": rel, "title": hm.group(1).strip(),
-                       "kr": [], "rp": [], "change": "", "evidence": "", "who": ""}
-                entries.append(cur)
-            elif line.startswith("#"):
-                cur = None
-            elif cur is not None:
-                m = re.match(r"- ([^:]+):\s*(.*)", line.strip())
-                if m:
-                    key = FIELDS.get(m.group(1).strip().lower())
-                    if key:
-                        val = m.group(2).strip()
-                        cur[key] = split_ids(val) if key in ("kr", "rp") else val
+    e, nc = _ctx_impact.scan_file(path, branch=rel)
+    entries.extend(e)
+    no_colons.extend(nc)
 
 # Backfilled entries carry a Date field so date-range filtering uses the landing date.
 entries = [e for e in entries if opt.since <= e["date"] <= opt.until]
+no_colons = [nc for nc in no_colons if opt.since <= nc["date"] <= opt.until]
 
 if opt.gaps:
     checklist = find_checklist(strategy_dir, promo_dir)
@@ -108,14 +72,34 @@ for e in entries:
     for k in keys:
         groups[k].append(e)
 
-measured = sum(1 for e in entries if is_measured(e["change"]))
-print("★ Impact %d (measured %d · estimated %d) · %s ~ %s · by %s"
-      % (len(entries), measured, len(entries) - measured, opt.since or "start", opt.until, opt.by))
+kinds = [_ctx_impact.classify_change(e["change"]) for e in entries]
+measured = kinds.count("measured")
+estimated = kinds.count("estimated")
+unknown = kinds.count("unknown")
+counts = "measured %d · estimated %d" % (measured, estimated)
+if unknown:
+    counts += " · unknown %d" % unknown
+print("★ Impact %d (%s) · %s ~ %s · by %s"
+      % (len(entries), counts, opt.since or "start", opt.until, opt.by))
 for k in sorted(groups, key=lambda k: (-len(groups[k]), k)):
     print()
     print("[%s] %d" % (k, len(groups[k])))
     for e in sorted(groups[k], key=lambda e: e["date"]):
-        tag = "measured" if is_measured(e["change"]) else "estimated"
+        tag = _ctx_impact.classify_change(e["change"])
         print("  %s %s %s" % (e["date"], tag, e["title"]))
         print("      %s · evidence: %s" % (e["branch"], e["evidence"] or "(none)"))
+
+lint = []
+for nc in no_colons:
+    lint.append((nc["branch"], nc["file"], nc["line"], _ctx_impact.lint_no_colon(nc, nc["branch"] + "/history/")))
+for e in entries:
+    prefix = e["branch"] + "/history/"
+    for msg in _ctx_impact.lint_entry(e, prefix):
+        lint.append((e["branch"], e["file"], e["line"], msg))
+if lint:
+    lint.sort(key=lambda x: (x[0], x[1], x[2]))
+    print()
+    print("⚠ Impact lint found %d issue(s):" % len(lint))
+    for _, _, _, msg in lint:
+        print("  " + msg)
 PY

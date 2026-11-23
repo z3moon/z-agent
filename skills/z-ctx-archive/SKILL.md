@@ -36,7 +36,7 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
    ~/.config/z-agent/.code/bin/ctx-save "<summary>"
    ```
 
-2. When archiving as `--merged`, the context's `history/` must contain a `## ★ Impact:` entry; otherwise `ctx-archive` stops before moving anything.
+2. When archiving as `--merged`, the context's `history/` must contain a valid `## ★ Impact:` entry (colon required, with valid `KR`, `Change`, and `Evidence` fields); otherwise `ctx-archive` stops before moving anything.
    If the contribution happened in this session, add it following the history format in `AGENTS.md` and run `ctx-save`. Never write an impact entry without evidence.
    If it is missing on another context, inform the user and let them decide. If there is no contribution to record, confirm with the user and pass `--no-impact`.
 3. Run `ctx-archive`. Pass `--keep-worktree` (worktree only) if there is a reason to keep the checkout attached.
