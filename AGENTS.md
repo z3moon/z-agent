@@ -372,7 +372,7 @@ Even though each session edits a separate branch directory, they share **one git
 
 `ctx-save` and `ctx-archive` prevent corruption in two ways:
 
-1. **Pathspec scoping**: passes the branch path to both `git add` and `git commit`, preventing other sessions' staged or in-progress edits from leaking into a commit.
+1. **Pathspec scoping**: passes the branch path to both `git add` and `git commit` as a literal pathspec (`:(literal)`), preventing other sessions' staged or in-progress edits from leaking into a commit, even when a worktree name contains `*` or `?`.
 2. **flock serialization**: serializes git operations on `.git/ctx.lock` (30-second timeout). If acquisition times out, wait briefly and retry; report to the user if it persists.
 
 If the commit fails (for example the 5MB hook rejects it), the same locked step unstages those paths, so the shared index is left as it was.
@@ -380,7 +380,8 @@ If the commit fails (for example the 5MB hook rejects it), the same locked step 
 Never run raw `git add` or `git commit` on the data repo: doing so bypasses the lock, sweeps in other sessions' work, or triggers `index.lock` failures. Always use `ctx-save`.
 
 Each session may write freely only inside **its own branch directory** (P7).
-Workspace-level files (`AGENTS.md`, `TODO.md`) are shared across sessions and excluded from default saves; only `ctx-init` commits them via `--workspace` (which still excludes sibling branches).
+Workspace-level files (`AGENTS.md`, `TODO.md`, `workspace.json`) are shared across sessions and excluded from default saves.
+Only the bootstrap commit of the `ctx-init` run that created the workspace, or of a later run finishing an interrupted bootstrap, adds them, and only files never committed, so other sessions' pending edits to them stay out.
 `ctx-archive` commits only the source and destination paths of the move.
 
 `ctx-init` builds a new workspace or context in a temporary directory under the data repo's `.git/`, fills in its placeholders there, and moves it into place while holding `.git/ctx-init.lock` (the link and hook wiring happen under the same lock).
@@ -419,7 +420,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-promote` | Promotes a context from `lite` to `full` |
 | `ctx-impact` | Aggregates `## ★ Impact:` entries across all workspaces (including `_archive/`) by goal ID, `rp:`, and branch. Supports `--since` and `--gaps` (resolves `promo_file` from `STRATEGY.md`, then `promo/checklist.md`, then `promo/*checklist*.md`). Read-only |
 | `ctx-archive` | Marks a context `merged` or `abandoned` and moves it to `_archive/` (suffixing `-2`, `-3` on collision). Detaches the linked checkout and cleans up branch/tracking refs by default (`--keep-worktree` to keep attached), first keeping a backup ref under `refs/z-agent/archived/` for any commit that would become unreachable. Requires a `## ★ Impact:` entry for `--merged` (`--no-impact` to bypass). Checks everything before changing anything and undoes the move if the commit fails |
-| `ctx-save` | Stages and commits only the current branch or topic scope (flock + pathspec isolation). Updates `updated:` when `HANDOFF.md` changed. Runs `ctx-decide` after committing and prints warnings without blocking. Supports `--archived <ws>/<name>` and `--lesson <file>` |
+| `ctx-save` | Stages and commits only the current branch or topic scope (flock + literal pathspecs). Updates `updated:` when `HANDOFF.md` changed. Runs `ctx-decide` after committing and prints warnings without blocking. Supports `--archived <ws>/<name>` and `--lesson <file>` (one file name; glob characters are refused) |
 
 In dir mode, `ctx-status`, `ctx-decide`, `ctx-save`, `ctx-workspace`, `ctx-lessons`, `ctx-promote`, and `ctx-archive` accept `--topic <topic>`.
 If a session ID (`ANTIGRAVITY_CONVERSATION_ID`, `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`) is bound to a topic, it is cross-checked against `--topic` and stops on mismatch (or if multiple non-empty env IDs disagree).

@@ -291,6 +291,28 @@ if [ -z "$pre$errs" ]; then
   ok "SIGTERM in the bootstrap commit of a new workspace is finished by the next ctx-start"
 else bad "kill in commit: $pre $errs"; fi
 
+# SIGTERM before the link of a new workspace. The rerun finishes from the marker and commits the workspace files.
+git init -q -b main "$HOME/k-nb" && git -C "$HOME/k-nb" commit -q --allow-empty -m init
+git -C "$HOME/k-nb" worktree add -q -b b "$HOME/wt-kb/b"
+pre=$(kill_start "$HOME/wt-kb/b" sid-kb TERM before)
+lastlog | grep -q ' antigravity fail rc=-15 ' && [ -f "$S/data/workspaces/k-nb/b/HANDOFF.md" ] \
+  && [ ! -L "$HOME/wt-kb/b/.agent-context" ] || pre="$pre state: $(lastlog)"
+errs=$(resumed "$HOME/wt-kb/b" k-nb b sid-kb workspaces/k-nb)
+if [ -z "$pre$errs" ]; then
+  ok "SIGTERM before the link of a new workspace is finished by the next ctx-start"
+else bad "kill before link, new workspace: $pre $errs"; fi
+
+# Finishing in an existing workspace commits no workspace-level file, so another session's pending edit stays out.
+echo "other session" >> "$S/data/workspaces/repo/AGENTS.md"
+git -C "$HOME/repo" worktree add -q -b k-ws "$HOME/k-ws" main
+pre=$(kill_start "$HOME/k-ws" sid-kw TERM before)
+errs=$(resumed "$HOME/k-ws" repo k-ws sid-kw workspaces/repo/k-ws)
+st=$(git -C "$S/data" status --porcelain -- workspaces/repo/AGENTS.md)
+[ "$st" = " M workspaces/repo/AGENTS.md" ] || errs="$errs agents=[$st]"
+if [ -z "$pre$errs" ]; then
+  ok "a finished bootstrap in an existing workspace leaves another session's workspace edit out"
+else bad "finish in existing workspace: $pre $errs"; fi
+
 if grep -qF "\`$MARK\`" "$SRC/rules/agent_context.md"; then
   ok "rule documents the exact hook marker"; else bad "rules/agent_context.md missing marker $MARK"; fi
 

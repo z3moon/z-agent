@@ -123,7 +123,7 @@ ctx_fm_set "$TMP/try" status "$NEW_STATUS" && ctx_fm_set "$TMP/try" updated "$(d
 BIG="$(python3 - "$CTX_DATA" "$SRC_REL" <<'PY'
 import os, subprocess, sys
 root, rel = sys.argv[1:3]
-p = subprocess.run(["git", "-C", root, "--no-optional-locks", "status", "--porcelain", "-z", "-uall", "--", rel],
+p = subprocess.run(["git", "-C", root, "--no-optional-locks", "status", "--porcelain", "-z", "-uall", "--", ":(literal)" + rel],
                    stdout=subprocess.PIPE)
 if p.returncode:
     sys.exit(p.returncode)
@@ -234,7 +234,7 @@ MSG="$WS/$BRANCH_DIR: archive ($NEW_STATUS)"
 if [ "$NEW_STATUS" = merged ] && [ -n "$NO_IMPACT" ]; then
   MSG="$WS/$BRANCH_DIR: archive ($NEW_STATUS, no-impact)"
 fi
-if [ -n "$(git -C "$CTX_DATA" ls-files -- "$SRC_REL")" ]; then
+if [ -n "$(git -C "$CTX_DATA" ls-files -- ":(literal)$SRC_REL")" ]; then
   ctx_git_commit_scoped "$DST_REL" "$MSG" "$SRC_REL"
 else
   ctx_git_commit_scoped "$DST_REL" "$MSG"

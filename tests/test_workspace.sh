@@ -66,5 +66,18 @@ if [ $rc -eq 0 ] && [ "$files" = "workspaces/repo/lessons/L1-x.md" ] && [ "$othe
    && [ $bad_rc -ne 0 ]; then
   ok "ctx-save --lesson isolates scope"; else bad "ctx-save --lesson rc=$rc files=[$files] other=[$other] bad=$bad_rc $out"; fi
 
+# Glob characters are refused, so approving one lesson cannot commit others.
+echo draft >> "$LS/L1-x.md"
+head=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
+good=1
+for g in 'L*' 'L?-x.md' 'L[12]-x.md' 'L1-x.m\d'; do
+  o=$(cd "$WT" && "$BIN/ctx-save" --lesson "$g" "glob" 2>&1) && { good=0; echo "  accepted $g: $o"; }
+  grep -q 'glob characters' <<<"$o" || { good=0; echo "  $g refused without naming glob characters: $o"; }
+done
+st=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/lessons)
+if [ $good -eq 1 ] && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$head" ] \
+   && [ "$st" = " M workspaces/repo/lessons/L1-x.md"$'\n'"?? workspaces/repo/lessons/L2-y.md" ]; then
+  ok "ctx-save --lesson refuses glob characters"; else bad "ctx-save --lesson glob st=[$st]"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

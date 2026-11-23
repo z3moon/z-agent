@@ -278,6 +278,7 @@ ctx_wire_data_repo() {
 # Scoped commit (ctx_git_commit_scoped <repo-rel-path> <message> [extra-paths...]).
 # Multiple worktree sessions share one data repo and index, so both add and commit take pathspecs
 # and serialize via fcntl.flock (flock(1) is missing on macOS; kernel releases on crash).
+# Paths go to git as literal pathspecs, so a name with * or ? cannot match another context's files.
 # Acquire this lock only here so nested script calls cannot deadlock.
 ctx_git_commit_scoped() {
   [ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
@@ -287,7 +288,7 @@ ctx_git_commit_scoped() {
 import fcntl, subprocess, sys, time
 
 root, scope, msg = sys.argv[1:4]
-scopes = [scope] + sys.argv[4:]
+scopes = [":(literal)" + p for p in [scope] + sys.argv[4:]]
 git = ["git", "-C", root]
 
 with open(root + "/.git/ctx.lock", "w") as lock:

@@ -103,5 +103,34 @@ out=$(cd "$S/wt/noid" && env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMI
 if [ $rc -ne 0 ] && grep -q 'user.email' <<<"$out" && [ ! -e "$Z_AGENT_CONTEXT/workspaces/repo/noid" ]; then
   ok "rejects missing git identity before creating files"; else bad "missing identity rc=$rc $out"; fi
 
+# * in a worktree name stays literal in pathspecs, so a sibling's unsaved edit stays out of its commits.
+R=$Z_AGENT_CONTEXT/workspaces/repo
+echo "unsaved-a" >> "$R/wt-a/HANDOFF.md"
+git -C "$S/repo" worktree add -q -b wt-star "$S/wt/wt-*" main
+out=$(cd "$S/wt/wt-*" && "$BIN/ctx-init" 2>&1); rc=$?
+boot=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
+# An old updated date makes a stamp prompted by the sibling's HANDOFF change show up in the save.
+sed 's/^updated: .*/updated: 2000-01-01/' "$R/wt-*/HANDOFF.md" > "$S/h.tmp" && mv "$S/h.tmp" "$R/wt-*/HANDOFF.md" \
+  && git -C "$Z_AGENT_CONTEXT" commit -q -m old -- ":(literal)workspaces/repo/wt-*/HANDOFF.md"
+echo x >> "$R/wt-*/TODO.md"
+out2=$(cd "$S/wt/wt-*" && "$BIN/ctx-save" "star save" 2>&1); rc2=$?
+save=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && grep -qxF 'workspaces/repo/wt-*/HANDOFF.md' <<<"$boot" && ! grep -q 'wt-a/' <<<"$boot" \
+   && [ "$save" = "workspaces/repo/wt-*/TODO.md" ] \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/wt-a/HANDOFF.md)" = " M workspaces/repo/wt-a/HANDOFF.md" ]; then
+  ok "* in a worktree name keeps a sibling's unsaved edit out of its commits"
+else bad "glob name rc=$rc/$rc2 boot=[$boot] save=[$save] $out $out2"; fi
+git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/repo/wt-a/HANDOFF.md
+
+# A bootstrap in an existing workspace leaves another session's workspace-level edits and new files uncommitted.
+echo "other session" >> "$R/AGENTS.md" && echo "- [ ] other session" >> "$R/TODO.md" && echo draft > "$R/NOTES.md"
+git -C "$S/repo" worktree add -q -b wt-e "$S/wt/wt-e" main
+out=$(cd "$S/wt/wt-e" && "$BIN/ctx-init" 2>&1); rc=$?
+files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
+st=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/AGENTS.md workspaces/repo/TODO.md workspaces/repo/NOTES.md)
+if [ $rc -eq 0 ] && grep -qx 'workspaces/repo/wt-e/HANDOFF.md' <<<"$files" && ! grep -qv '^workspaces/repo/wt-e/' <<<"$files" \
+   && [ "$st" = " M workspaces/repo/AGENTS.md"$'\n'" M workspaces/repo/TODO.md"$'\n'"?? workspaces/repo/NOTES.md" ]; then
+  ok "bootstrap leaves other sessions' workspace-level files uncommitted"; else bad "bootstrap sweep rc=$rc files=[$files] st=[$st] $out"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

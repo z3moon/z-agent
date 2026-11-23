@@ -61,6 +61,7 @@ fi
 # Verify git identity before writing any files so failed commits never leave partial state.
 ctx_require_git_identity
 
+FINISH=""
 if [ -z "$MODE" ]; then
   ctx_resolve
   ROOT="$CTX_WORKTREE"
@@ -74,7 +75,7 @@ if [ -z "$MODE" ]; then
       topic) die "$CTX_DIR is a dir-mode topic. Cannot use the same name for a worktree context.
   Notify the user (rename the worktree or archive the topic)." ;;
       other) die "$CTX_DIR is not a context (missing HANDOFF.md). Cannot use the same name for a worktree context. Notify the user." ;;
-      resume) STATE="finishing an interrupted bootstrap" ;;
+      resume) STATE="finishing an interrupted bootstrap" FINISH=1 ;;
       worktree)
         KEEP_NAME="$(ctx_free_name "$CTX_WS_DIR" "$NAME")"
         case "$EXISTING" in
@@ -101,7 +102,7 @@ $(sed 's/^/  /' <<<"$ARCH")
         fi ;;
     esac
   elif [ -e "$CTX_DIR/$CTX_PENDING" ]; then
-    STATE="finishing an interrupted bootstrap"
+    STATE="finishing an interrupted bootstrap" FINISH=1
   fi
   case "$EXISTING" in
     ""|fresh) ;;
@@ -299,17 +300,31 @@ fi
 ctx_wire_data_repo
 ctx_unlock
 
+# A worktree run always commits so an interrupted bootstrap finishes (no-op if clean). A dir-mode run
+# commits a topic it joined only if the topic was never committed, so others' unsaved edits stay out.
+COMMIT=1
+if [ -n "$MODE" ] && [ -z "$CREATED" ]; then
+  if [ -z "$(git -C "$CTX_DATA" ls-files -- "workspaces/$CTX_WS/$TOPIC")" ]; then FINISH=1; else COMMIT=""; fi
+fi
+if [ -n "$COMMIT" ]; then
+  # Workspace-level files go in only from the run that made the workspace or one finishing a bootstrap,
+  # and only the ones HEAD lacks, so a pending AGENTS.md or TODO.md edit by another session is not swept in.
+  WS_FILES=()
+  if [ -n "$NEWWS$FINISH" ]; then
+    for f in "$CTX_WS_DIR"/*; do
+      rel="workspaces/$CTX_WS/${f##*/}"
+      [ ! -f "$f" ] || git -C "$CTX_DATA" cat-file -e "HEAD:$rel" 2>/dev/null || WS_FILES+=("$rel")
+    done
+  fi
+  ctx_git_commit_scoped "workspaces/$CTX_WS/${CTX_DIR##*/}" "$CTX_WS/${CTX_DIR##*/}: bootstrap" \
+    ${WS_FILES[@]+"${WS_FILES[@]}"} >/dev/null
+fi
+
 if [ -z "$MODE" ]; then
-  # Always invoke ctx-save so a previous interrupted bootstrap finishes committing (no-op if clean).
-  "$(dirname "$(readlink -f "$0")")/ctx-save" --workspace "bootstrap" >/dev/null
   rm -f "$CTX_DIR/$CTX_PENDING"
   printf 'ctx-init: %s%s\n' "$CTX_DIR" "${STATE:+ ($STATE)}"
   printf '          link: %s/.agent-context\n' "$CTX_WORKTREE"
 else
-  # Skip committing when joining an existing topic so another session's unsaved edits are not swept in.
-  if [ -n "$CREATED" ] || [ -z "$(git -C "$CTX_DATA" ls-files -- "workspaces/$CTX_WS/$TOPIC")" ]; then
-    ctx_git_commit_scoped "workspaces/$CTX_WS/$TOPIC" "$CTX_WS/$TOPIC: bootstrap" ":(glob)workspaces/$CTX_WS/*" >/dev/null
-  fi
   STATE="joined existing topic"
   [ -z "$CREATED" ] || STATE="new topic"
   printf 'ctx-init: %s (%s)\n' "$CTX_DIR" "$STATE"

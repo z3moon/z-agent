@@ -64,12 +64,21 @@ if [ $rc -eq 0 ] && grep -q 'joined existing topic' <<<"$out" && [ "$(data_head)
    && [ "$(data_status)" = " M workspaces/notes/b/HANDOFF.md" ]; then
   ok "existing topic joins without committing dirty edits"; else bad "join rc=$rc $out [$(data_status)]"; fi
 
+echo "- [ ] other session" >> "$W/notes/TODO.md"
 out=$(on "$N" --topic c); rc=$?
 files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
 if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/c: bootstrap" ] && grep -q '^workspaces/notes/c/' <<<"$files" \
-   && ! grep -q 'notes/b/' <<<"$files" && [ "$(data_status)" = " M workspaces/notes/b/HANDOFF.md" ]; then
-  ok "new topic commit excludes sibling topic dirty changes"; else bad "topic isolation rc=$rc files=[$files] [$(data_status)]"; fi
-git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/notes/b/HANDOFF.md
+   && ! grep -qv '^workspaces/notes/c/' <<<"$files" \
+   && [ "$(data_status)" = " M workspaces/notes/TODO.md"$'\n'" M workspaces/notes/b/HANDOFF.md" ]; then
+  ok "new topic commit excludes sibling topic and workspace file edits"; else bad "topic isolation rc=$rc files=[$files] [$(data_status)]"; fi
+git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/notes/b/HANDOFF.md workspaces/notes/TODO.md
+
+# A rerun commits a topic whose bootstrap commit never landed, together with its new workspace files.
+mkdir -p "$HOME/redo" && on "$HOME/redo" >/dev/null && git -C "$Z_AGENT_CONTEXT" reset -q HEAD~1
+out=$(on "$HOME/redo"); rc=$?
+if [ $rc -eq 0 ] && [ -z "$(data_status)" ] && [ "$(last_msg)" = "redo/main: bootstrap" ] \
+   && git -C "$Z_AGENT_CONTEXT" cat-file -e HEAD:workspaces/redo/workspace.json; then
+  ok "rerun commits an uncommitted topic with its workspace files"; else bad "uncommitted topic rc=$rc $out [$(data_status)]"; fi
 
 mkdir -p "$N/sub"
 out=$(on "$N/sub"); rc=$?

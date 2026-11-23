@@ -188,6 +188,27 @@ git -C "$DATA" config --unset core.hooksPath
 if [ $rc -ne 0 ] && [ "$(snap d4)" = "$before" ] && grep -q 'test hook rejects' <<<"$out" && grep -q 'undone' <<<"$out"; then
   ok "archive undoes the move when the commit fails"; else bad "archive rollback rc=$rc $out"; fi
 
+# * in a context name stays literal. Archiving a never committed d* passes the size check and commits
+# only itself, though sibling d4 has a big file and its unsaved HANDOFF note from above.
+D=$DATA/workspaces/demo
+mkdir -p "$D/d*/history" && printf -- '---\nbranch: dstar\nstatus: active\nupdated: 2000-01-01\n---\n' > "$D/d*/HANDOFF.md" \
+  && git -C "$S/repo" worktree add -q -b dstar "$S/wt/d*" main && ln -s "$D/d*" "$S/wt/d*/.agent-context"
+head -c 6000000 /dev/zero > "$D/d4/big.bin"
+out=$("$BIN/ctx-archive" -w demo 'd*' --abandoned 2>&1); rc=$?
+files=$(git -C "$DATA" show --name-only --format= HEAD)
+if [ $rc -eq 0 ] && [ "$files" = "workspaces/demo/_archive/d*/HANDOFF.md" ] && [ ! -e "$S/wt/d*/.git" ] \
+   && [ "$(git -C "$DATA" status --porcelain -- workspaces/demo/d4)" = " M workspaces/demo/d4/HANDOFF.md"$'\n'"?? workspaces/demo/d4/big.bin" ]; then
+  ok "archive of a context named with * leaves its siblings alone"; else bad "archive glob name rc=$rc files=[$files] $out"; fi
+rm -f "$D/d4/big.bin"
+
+echo extra >> "$D/_archive/d*/HANDOFF.md" && echo other >> "$D/_archive/d1/HANDOFF.md"
+out=$(cd /tmp && "$BIN/ctx-save" --archived 'demo/d*' "backfill" 2>&1); rc=$?
+files=$(git -C "$DATA" show --name-only --format= HEAD)
+if [ $rc -eq 0 ] && [ "$files" = "workspaces/demo/_archive/d*/HANDOFF.md" ] \
+   && [ "$(git -C "$DATA" status --porcelain -- workspaces/demo/_archive/d1)" = " M workspaces/demo/_archive/d1/HANDOFF.md" ]; then
+  ok "save --archived treats * in the name literally"; else bad "save --archived glob name rc=$rc files=[$files] $out"; fi
+git -C "$DATA" checkout -q -- workspaces/demo/_archive/d1
+
 # --archived commits only the targeted archive and leaves other dirty archives alone.
 echo extra >> "$DATA/workspaces/demo/_archive/b1/history/2026-01-01-x.md"
 echo other >> "$DATA/workspaces/demo/_archive/b2/history/2026-01-01-x.md"
