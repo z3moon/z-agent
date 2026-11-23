@@ -132,7 +132,8 @@ It works standalone in **any session** (even where context is not active) via `r
 | `promo/checklist.md` | Optional growth rubric (`rp:` IDs and `Δ` markers), referenced by `promo_file` or `*checklist*.md` |
 | `raw/` | Optional unmodified source snapshots (excluded from default session reads) |
 
-- **Two-tier loading.** Sessions read only `STRATEGY.md` and principles at startup; detailed OKR and rubric files load on demand. Remove unused layers from `active_layers` to turn them off cleanly.
+- **Two-tier loading.** Sessions read only `STRATEGY.md` and principles at startup; detailed OKR and rubric files load on demand. Remove unused layers from `active_layers` to turn them off cleanly (`[]` turns every layer off; without the key every layer is on).
+- **One frontmatter reader.** `str-status`, `ctx-status`, and `ctx-impact` share `bin/_ctx_strategy.py`, which accepts bare or quoted values, trailing `# comments`, flow or block lists, any key case, a BOM, and CRLF. `str-status` warns when `review_by` has passed or is not `YYYY-MM-DD`, `okr_file`/`promo_file` is missing, a layer listed in `active_layers` has no section (`deadlines` needs `## Deadlines & Gates`, `non_goals` needs `## Non-Goals`), or the file exceeds 60 lines.
 - **Read-only during regular work.** Initialize with `/z-str-init` and update with `/z-str-update` (both user-invoked only; accept plain text or `.md`/`.csv` files). Read-only strategy skills (`/z-str-next`, `/z-str-review`, `/z-str-check`) work in any session.
 - **Write IDs only in context repos.** Context repos may be pushed to shared or public remotes. `HANDOFF.md` and `history/` may include `KR00000001`, `G1`, or `rp:EXAMPLE`, never goal descriptions or private promotion details.
 - Record verified contributions in `history/` under `## ★ Impact:` (see the history section below).
@@ -413,7 +414,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-lessons` | Evaluates and prints workspace lessons for the current worktree (`--ref REV` to evaluate against another commit). Read-only |
 | `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. New directories are built in a temp dir and moved in under `.git/ctx-init.lock`, so parallel first starts are safe. A new worktree context holds `00_playground/.bootstrap-incomplete` until its bootstrap commit lands, and a later run from that checkout finishes an interrupted bootstrap. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>]` / `--off` for dir mode |
 | `ctx-status` | Reports focus goals, tier, promotion triggers, HANDOFF health (line count, one-line rule, freshness), decision counts, recent history H1s, active branches, cleanup candidates, and lesson expiration candidates. In dir mode, skips changed file counts and cleanup candidates |
-| `str-status` | Prints compact standalone strategy summary (focus, deadlines with upcoming/overdue warnings, non-goals, missing layer files, principles paths, and rubric gap count). Works in any directory, with or without context. Read-only |
+| `str-status` | Prints compact standalone strategy summary (focus, deadlines with upcoming/overdue warnings, non-goals, missing layer files, principles paths, and rubric gap count). Warns about a passed or malformed `review_by`, active layers without a section, and more than 60 lines. Works in any directory, with or without context. Read-only |
 | `ctx-decide` | Counts decisions in this context's history (new vs. legacy format, complete fields, decider breakdown, superseded, active outside HANDOFF) and prints the next ID. Validates today's history and `HANDOFF.md`; exits 1 on issues. Read-only |
 | `ctx-promote` | Promotes a context from `lite` to `full` |
 | `ctx-impact` | Aggregates `## ★ Impact:` entries across all workspaces (including `_archive/`) by goal ID, `rp:`, and branch. Supports `--since` and `--gaps` (resolves `promo_file` from `STRATEGY.md`, then `promo/checklist.md`, then `promo/*checklist*.md`). Read-only |
@@ -436,7 +437,7 @@ Linked worktrees reject `--topic` and ignore session IDs for resolution.
 - Dir-mode resolution (`--topic`, session ID, reduced features, sibling alerts): `tests/test_dir_resolve.sh`
 - Path resolution / `ctx-setup`: `tests/test_paths.sh`
 - `ctx-status`: `tests/test_status.sh`
-- Strategy layer (`str-status`, `ctx-setup --strategy`, `active_layers`, `z-str-*` skills): `tests/test_strategy.sh`
+- Strategy layer (`str-status`, `_ctx_strategy.py` with the `ctx-status` and `ctx-impact` strategy reads, `ctx-setup --strategy`, `active_layers`, `z-str-*` skills): `tests/test_strategy.sh`
 - `ctx-decide` / `_ctx_decisions.py` / `ctx-save` warnings / `ctx-promote`: `tests/test_decide.sh`
 - `ctx-install` / `_ctx_jsonspan.py` / `rules/` / `skills/`: `tests/test_install.sh`
 - `ctx-hook`, and first starts killed at its timeout: `tests/test_hook.sh`

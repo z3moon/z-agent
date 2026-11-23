@@ -31,6 +31,7 @@ import sys
 sys.path.insert(0, bin_dir)
 import _ctx_decisions  # noqa: E402
 import _ctx_lessons  # noqa: E402
+import _ctx_strategy  # noqa: E402
 
 
 def read_main_branch():
@@ -138,30 +139,20 @@ print("--- Strategy (%s) ---" % strategy_path)
 if not os.path.isfile(strategy_path):
     print("  (none) No strategy layer on this machine. Proceeding without goal checks.")
 else:
-    with open(strategy_path, encoding="utf-8", errors="replace") as f:
-        text = f.read()
-    sfm = {}
-    m = re.match(r"---\n(.*?)\n---\n", text, re.S)
-    if m:
-        for line in m.group(1).splitlines():
-            k, _, v = line.partition(":")
-            sfm[k.strip()] = v.strip()
-    sbody = re.sub(r"<!--.*?-->", "", text[m.end() if m else 0:], flags=re.S)
-    print("as_of %s · review_by %s" % (sfm.get("as_of", "?"), sfm.get("review_by", "?")))
-    sec = re.search(r"^## (?:(?i:Focus This Quarter)|이번 분기 집중)[ \t]*\n(.*?)(?=^## |\Z)", sbody, re.S | re.M)
-    for line in (sec.group(1).strip().splitlines() if sec else []):
+    st = _ctx_strategy.Strategy(strategy_path)
+    print("as_of %s · review_by %s" % (st.get("as_of") or "?", st.get("review_by") or "?"))
+    for line in st.section("focus") or []:
         print("  " + line)
-    if sfm.get("review_by", "9999") < today:
+    review_date = st.date("review_by")
+    if review_date and review_date.isoformat() < today:
         print("  ⚠ review_by has passed. KPIs may be outdated; notify the user.")
 
     ids = [x for x in re.split(r"[\s,\[\]]+", metrics) if x]
-    layers_raw = sfm.get("active_layers", "")
-    layers = [x.strip() for x in re.split(r"[\s,\[\]]+", layers_raw) if x.strip()] if layers_raw else []
-    okr_active = not layers or "okr" in layers
+    okr_active = st.layer_on("okr")
     known = set()
-    okr_files = set(glob.glob(os.path.join(os.path.dirname(strategy_path), "okr", "*.md")))
-    if sfm.get("okr_file"):
-        cand = os.path.join(os.path.dirname(strategy_path), sfm["okr_file"])
+    okr_files = set(glob.glob(os.path.join(strategy_dir, "okr", "*.md")))
+    if st.get("okr_file"):
+        cand = os.path.join(strategy_dir, st.get("okr_file"))
         if os.path.isfile(cand):
             okr_files.add(cand)
     for p in okr_files:

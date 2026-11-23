@@ -31,8 +31,10 @@ The user may invoke this command in any of three ways (in Claude Code, arguments
    - `deadlines`: Hard milestones and gate dates (`## Deadlines & Gates` in `STRATEGY.md`).
    - `non_goals`: Explicit out-of-scope or deferral rules (`## Non-Goals` in `STRATEGY.md`).
    - If the user did not supply inputs yet, ask which layers to enable and collect the details concisely.
+   - Write the chosen layers as a list, e.g. `active_layers: [okr, deadlines]`. An empty list `[]` turns every layer off.
 3. Normalize inputs into the standard files inside `.strategy`:
    - `STRATEGY.md` (**under 60 lines**): frontmatter (`as_of`, `review_by`, `active_layers`, `okr_file`, `promo_file`) plus concise summary sections (`## Goal`, `## Focus This Quarter`, `## Deadlines & Gates`, `## Non-Goals`, `## Growth Focus`). Follow `~/.config/z-agent/.code/_template_strategy/STRATEGY.md`.
+     Write frontmatter values without quotes (`review_by: 2027-01-05`, `okr_file: okr/2026-q4.md`), and keep the section of every listed layer (`deadlines` needs `## Deadlines & Gates`, `non_goals` needs `## Non-Goals`).
    - `okr/YYYY-qN.md` (if `okr` active): standardize each item with `ID | Priority (P0/P1/P2) | Owner | Deadline | Success Signal`.
    - `promo/checklist.md` (if `promo` active): standardize as a Markdown table `| ID | Criterion | Delta (Δ) |` using `rp:<ID>` so `ctx-impact --gaps` parses it automatically.
    - `principles.local.md` (optional): add only organization- or user-specific rules (e.g., internal tracker link formats). Universal principles live in `~/.config/z-agent/.code/_template_strategy/principles.md`.

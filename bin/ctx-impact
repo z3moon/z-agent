@@ -8,17 +8,20 @@
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
-python3 - "$CTX_WS_ROOT" "$CTX_STRATEGY" "$@" <<'PY'
+python3 - "$CTX_BIN" "$CTX_WS_ROOT" "$CTX_STRATEGY" "$@" <<'PY'
 import argparse, collections, glob, os, re, sys
 
-ws_root, strategy_dir = sys.argv[1:3]
+bin_dir, ws_root, strategy_dir = sys.argv[1:4]
+sys.path.insert(0, bin_dir)
+import _ctx_strategy  # noqa: E402
+
 promo_dir = os.path.join(strategy_dir, "promo")
 ap = argparse.ArgumentParser(prog="ctx-impact")
 ap.add_argument("--since", default="")
 ap.add_argument("--until", default="9999")
 ap.add_argument("--by", choices=("kr", "rp", "branch"), default="kr")
 ap.add_argument("--gaps", action="store_true")
-opt = ap.parse_args(sys.argv[3:])
+opt = ap.parse_args(sys.argv[4:])
 
 FIELDS = {
     "kr": "kr",
@@ -39,15 +42,10 @@ def is_measured(change):
 def find_checklist(strategy, promo):
     sp = os.path.join(strategy, "STRATEGY.md")
     if os.path.isfile(sp):
-        with open(sp, encoding="utf-8", errors="replace") as f:
-            m = re.match(r"---\n(.*?)\n---\n", f.read(), re.S)
-        if m:
-            for line in m.group(1).splitlines():
-                if line.startswith("promo_file:"):
-                    rel = line.split(":", 1)[1].strip()
-                    p = os.path.join(strategy, rel)
-                    if rel and os.path.isfile(p):
-                        return p
+        rel = _ctx_strategy.Strategy(sp).get("promo_file")
+        p = os.path.join(strategy, rel)
+        if rel and os.path.isfile(p):
+            return p
     p = os.path.join(promo, "checklist.md")
     if os.path.isfile(p):
         return p

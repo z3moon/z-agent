@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Test standalone strategy layer: str-status, ctx-setup --strategy, active_layers, promo_file, and z-str-* skills.
+# Test standalone strategy layer: str-status, ctx-setup --strategy, active_layers, promo_file, and z-str-* skills,
+# plus the STRATEGY.md reader (_ctx_strategy.py) shared with ctx-status and ctx-impact.
 #
 # Usage  tests/test_strategy.sh
 set -u
@@ -142,6 +143,177 @@ if grep -q 'disable-model-invocation: true' "$SRC/skills/z-str-init/SKILL.md" \
   ok "z-str-* skills enforce write-gate on init/update and keep read skills model-invocable"
 else
   bad "z-str-* skill invocation flags mismatch"
+fi
+
+# 8-15. STRATEGY.md frontmatter and layer edge cases (audit E9), shared by str-status, ctx-status, and ctx-impact
+has() { grep -qF -- "$1" <<<"$2"; }
+sst() { (cd "$S" && Z_AGENT_CONTEXT=${2:-$S/no-ctx} Z_AGENT_STRATEGY=$1 "$BIN/str-status" 2>&1); }
+mkstrat() { mkdir -p "$1" && cat > "$1/STRATEGY.md"; }
+
+# 8. An empty active_layers list turns every layer off (E9a)
+mkstrat "$S/e9a" <<'MD'
+---
+as_of: 2026-11-01
+review_by: 2099-01-05
+active_layers: []
+---
+## Focus This Quarter
+1. F-a
+## Deadlines & Gates
+- 2020-11-30 — gate-a
+## Non-Goals
+- NG-a
+MD
+out=$(sst "$S/e9a" "$CTX"); rc=$?
+if [ $rc -eq 0 ] && has 'F-a' "$out" && has 'layers: none' "$out" && ! has 'gate-a' "$out" \
+   && ! has 'NG-a' "$out" && ! has 'role-profile' "$out" && ! has '⚠' "$out"; then
+  ok "str-status treats active_layers: [] as every layer off"
+else
+  bad "str-status [] rc=$rc $out"
+fi
+
+# 9. Double-quoted, single-quoted, and bare values with trailing comments read the same (E9b, custom promo_file)
+qstrat() {
+  printf -- '---\nas_of: %s2026-11-01%s\nreview_by: %s%s%s  # next review\nokr_file: %sokr/2026-q4.md%s # current\npromo_file: %spromo/rubric.md%s\nactive_layers: [okr, promo]\n---\n## Focus This Quarter\n1. F-q\n' \
+    "$2" "$2" "$2" "$3" "$2" "$2" "$2" "$2" "$2" > "$1/STRATEGY.md"
+}
+n=0
+for q in '"' "'" ''; do
+  n=$((n+1)); D=$S/q$n
+  mkdir -p "$D/okr" "$D/promo"
+  printf -- '- KR1 x\n' > "$D/okr/2026-q4.md"
+  printf -- '| ID | Criterion | Scope | Delta |\n|---|---|---|---|\n| rp:Q%s | Lead | team | Δ |\n' "$n" > "$D/promo/rubric.md"
+  qstrat "$D" "$q" 2099-12-31
+  out=$(sst "$D" "$CTX"); rc=$?
+  gaps=$(cd "$S" && Z_AGENT_CONTEXT=$CTX Z_AGENT_STRATEGY=$D "$BIN/ctx-impact" --gaps 2>&1); rc2=$?
+  qstrat "$D" "$q" 2020-01-01
+  old=$(sst "$D")
+  if [ $rc -eq 0 ] && has 'as_of 2026-11-01 · review_by 2099-12-31 · layers: okr, promo' "$out" \
+     && ! has '⚠' "$out" && has '1 role-profile delta item' "$out" \
+     && [ $rc2 -eq 0 ] && has "rp:Q$n" "$gaps" && has 'review_by (2020-01-01) has passed' "$old"; then
+    ok "str-status and ctx-impact --gaps read ${q:-bare} values with trailing comments"
+  else
+    bad "quote style [$q] rc=$rc/$rc2 out=$out gaps=$gaps old=$old"
+  fi
+done
+
+# 10. CRLF line endings (E9c)
+mkdir -p "$S/e9c"
+printf -- '---\r\nas_of: 2026-11-01\r\nreview_by: 2020-01-01\r\nactive_layers: [okr]\r\n---\r\n## Focus This Quarter\r\n1. F-c\r\n## Non-Goals\r\n- NG-c\r\n' > "$S/e9c/STRATEGY.md"
+out=$(sst "$S/e9c"); rc=$?
+if [ $rc -eq 0 ] && has 'F-c' "$out" && has 'layers: okr' "$out" \
+   && has 'review_by (2020-01-01) has passed' "$out" && ! has 'NG-c' "$out"; then
+  ok "str-status reads CRLF frontmatter"
+else
+  bad "str-status CRLF rc=$rc $out"
+fi
+
+# 11. A UTF-8 BOM, uppercase keys, and mixed-case layer names
+mkdir -p "$S/e9u"
+printf '\357\273\277---\nReview_By: 2020-01-01\nACTIVE_LAYERS: [OKR, Deadlines]\n---\n## focus this quarter\n1. F-u\n## Deadlines & Gates\n- 2020-01-02 — gate-u\n## Non-Goals\n- NG-u\n' > "$S/e9u/STRATEGY.md"
+out=$(sst "$S/e9u"); rc=$?
+if [ $rc -eq 0 ] && has 'F-u' "$out" && has 'layers: okr, deadlines' "$out" && has 'gate-u  ⚠ overdue' "$out" \
+   && has 'review_by (2020-01-01) has passed' "$out" && ! has 'NG-u' "$out"; then
+  ok "str-status reads frontmatter after a BOM with uppercase keys and layer names"
+else
+  bad "str-status BOM/case rc=$rc $out"
+fi
+
+# 12. Listed layers without their section warn; Korean Focus alias; missing promo_file (E9d)
+mkstrat "$S/e9d" <<'MD'
+---
+as_of: 2026-11-06
+review_by: 2099-01-05
+active_layers: [okr, promo, deadlines, non_goals]
+okr_file: okr/q.md
+promo_file: promo/missing.md
+---
+# STRATEGY
+## 목표
+x
+## 이번 분기 집중
+1. F-d
+## KPI 계층
+- KPI due 2026-11-25
+MD
+mkdir -p "$S/e9d/okr" && : > "$S/e9d/okr/q.md"
+out=$(sst "$S/e9d"); rc=$?
+if [ $rc -eq 0 ] && has 'F-d' "$out" \
+   && has 'Active layers without a section: deadlines (## Deadlines & Gates), non_goals (## Non-Goals)' "$out" \
+   && has 'Missing referenced files: promo_file (promo/missing.md)' "$out" && ! has 'okr_file (' "$out"; then
+  ok "str-status warns about active layers without a section"
+else
+  bad "str-status missing sections rc=$rc $out"
+fi
+
+# 13. More than 60 lines warns, exactly 60 does not (E9e). Without active_layers, missing sections stay quiet.
+mkdir -p "$S/e9e"
+{ printf -- '---\nas_of: 2026-11-01\nreview_by: 2099-01-05\n---\n## Focus This Quarter\n'
+  i=0; while [ $i -lt 55 ]; do i=$((i+1)); echo "$i. item"; done; } > "$S/e9e/STRATEGY.md"
+out60=$(sst "$S/e9e"); rc=$?
+echo "56. item" >> "$S/e9e/STRATEGY.md"
+out61=$(sst "$S/e9e")
+if [ $rc -eq 0 ] && ! has '⚠' "$out60" && has 'STRATEGY.md has 61 lines (limit 60)' "$out61"; then
+  ok "str-status warns when STRATEGY.md exceeds 60 lines"
+else
+  bad "str-status line limit rc=$rc out60=$out60 out61=$out61"
+fi
+
+# 14. Block list active_layers with a quoted, commented item (E9f)
+mkstrat "$S/e9f" <<'MD'
+---
+as_of: 2026-11-01
+review_by: 2099-01-05
+active_layers:
+  - okr
+  - "deadlines"  # gates only
+---
+## Focus This Quarter
+1. F-f
+## Deadlines & Gates
+- 2099-01-01 — gate-f
+## Non-Goals
+- NG-f
+MD
+out=$(sst "$S/e9f"); rc=$?
+if [ $rc -eq 0 ] && has 'layers: okr, deadlines' "$out" && has 'gate-f' "$out" && ! has 'NG-f' "$out" \
+   && ! has '⚠' "$out"; then
+  ok "str-status reads block list active_layers"
+else
+  bad "str-status block list rc=$rc $out"
+fi
+
+# 15. ctx-status shares the reader for quoted review_by and okr_file, ## Focus, and an empty active_layers
+CTX2=$S/ctx2
+git init -q -b main "$CTX2" && git -C "$CTX2" commit -q --allow-empty -m seed
+git init -q -b main "$S/repo" && git -C "$S/repo" commit -q --allow-empty -m init
+WT=$S/wt/wt-s
+git -C "$S/repo" worktree add -q -b wt-s "$WT" main
+(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/no-strat "$BIN/ctx-init" >/dev/null 2>&1)
+python3 - "$WT/.agent-context/HANDOFF.md" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+open(p, "w").write(s.replace("metrics: []", "metrics: [KR9]", 1))
+PY
+D=$S/cs
+mkdir -p "$D/okr" "$D/goals"
+printf -- '- KR1 other\n' > "$D/okr/2026-q4.md"
+printf -- '- KR9 target\n' > "$D/goals/q.md"
+cst() {
+  printf -- '---\nreview_by: %s\nokr_file: %s\nactive_layers: %s\n---\n## Focus\n1. F-s\n' "$1" "$2" "$3" > "$D/STRATEGY.md"
+  (cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$D "$BIN/ctx-status" 2>&1)
+}
+out=$(cst '"2099-12-31"' '"goals/q.md"' '["okr"]'); rc=$?
+old=$(cst "'2020-01-01'" missing.md '[okr]')
+off=$(cst 2099-12-31 missing.md '[]')
+if [ $rc -eq 0 ] && has 'review_by 2099-12-31' "$out" && has '  1. F-s' "$out" \
+   && ! has 'review_by has passed' "$out" && ! has 'IDs not found' "$out" \
+   && has 'review_by has passed' "$old" && has 'IDs not found in OKR files: KR9' "$old" \
+   && ! has 'IDs not found' "$off"; then
+  ok "ctx-status reads quoted review_by and okr_file, ## Focus, and active_layers: []"
+else
+  bad "ctx-status strategy rc=$rc out=$out old=$old off=$off"
 fi
 
 echo "pass=$pass fail=$fail"
