@@ -302,5 +302,56 @@ out=$(cd "$WT" && "$BIN/ctx-start" --session s-a 2>/dev/null); rc=$?
 if [ $rc -eq 0 ] && ! grep -q 'backlog item' <<<"$out"; then
   ok "ctx-start lists no item files when the context has none"; else bad "start none rc=$rc $out"; fi
 
+# A BOM and CRLF line endings parse like a plain file.
+printf '\357\273\277---\r\nid: B20\r\nstatus: hold\r\npriority: P0\r\ngoal: hygiene\r\nchecked: 2026-11-24\r\n---\r\n# bom crlf\r\n\r\nsee ../x.md\r\n' > "$BL2/B20-bom.md"
+out=$(backlog); rc=$?
+if [ $rc -eq 0 ] && grep -q 'P0  *B20  *hold  *hygiene  *2026-11-24  *bom crlf$' <<<"$out" \
+   && grep -qx '  _backlog/B20-bom.md:10: forbidden link (relative path): ../x.md' <<<"$out" \
+   && ! grep -q 'B20-bom.md: ' <<<"$out" && ! grep -q $'\r' <<<"$out"; then
+  ok "ctx-backlog reads items with a BOM and CRLF line endings"; else bad "bom rc=$rc $out"; fi
+rm "$BL2/B20-bom.md"
+
+# A number reused only in _archive/ is a duplicate, but archived content is not checked.
+mkdir -p "$R2/_archive/gone"
+pitem B21 open P1 "live" > "$BL2/B21-live.md"
+printf -- '---\nid: B21\n---\nSee ../wt-b/HANDOFF.md\n' > "$R2/_archive/gone/B21-old.md"
+out=$(backlog); rc=$?
+if [ $rc -eq 0 ] && grep -qx '  B21 is used more than once: _archive/gone/B21-old.md, _backlog/B21-live.md' <<<"$out" \
+   && ! grep -q '_archive/gone/B21-old.md:' <<<"$out" && grep -q 'next B22$' <<<"$out"; then
+  ok "ctx-backlog flags a number reused in _archive/ without checking archived content"; else bad "archive dup rc=$rc $out"; fi
+rm -r "$R2/_archive/gone" "$BL2/B21-live.md"
+
+# --all shows a workspace whose only finding is a warning on a taken item.
+mkdir -p "$Z_AGENT_CONTEXT/workspaces/wonly/t1"
+printf -- '---\nid: B1\nstatus: open\npriority: P1\ngoal: hygiene\nchecked: 2026-01-01\n---\nno heading\n' > "$Z_AGENT_CONTEXT/workspaces/wonly/t1/B1-x.md"
+out=$(cd "$S" && "$BIN/ctx-backlog" --all 2>&1); rc=$?
+blk=$(sed -n '/^--- Backlog (wonly) ---/,/^--- Backlog (/p' <<<"$out")
+if [ $rc -eq 0 ] && grep -qx '0 open, 0 hold · next B2' <<<"$blk" \
+   && grep -qx '  t1/B1-x.md: missing H1 title' <<<"$blk" && ! grep -q '(no items in' <<<"$blk"; then
+  ok "ctx-backlog --all lists a workspace that only has warnings"; else bad "all warn-only rc=$rc $out"; fi
+rm -r "$Z_AGENT_CONTEXT/workspaces/wonly"
+
+# ctx-status shows a placeholder for a taken item without an H1.
+printf -- '---\nid: B23\nstatus: open\npriority: P1\ngoal: hygiene\nchecked: 2026-01-01\n---\nno heading\n' > "$R2/wt-b/B23-notitle.md"
+out=$(cd "$WT2" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qx ' \{22\}B23 (no title)' <<<"$out"; then
+  ok "ctx-status shows (no title) for a taken item without an H1"; else bad "status no title rc=$rc $out"; fi
+rm "$R2/wt-b/B23-notitle.md"
+
+# Archiving a context moves its items along. Their numbers still count and their links stop being checked.
+WT3="$S/wt/wt-c"
+git -C "$HOME/repo2" worktree add -q -b wt-c "$WT3" main
+(cd "$WT3" && "$BIN/ctx-init" >/dev/null 2>&1)
+printf -- '---\nid: B30\nstatus: open\npriority: P1\ngoal: hygiene\nchecked: 2026-01-01\n---\n# derived\n\nSee [h](history/x.md) and file:///tmp/x.md\n' > "$BL2/B30-derived.md"
+(cd "$WT3" && "$BIN/ctx-save" --backlog B30-derived.md "add B30" >/dev/null 2>&1)
+(cd "$WT3" && "$BIN/ctx-backlog" take B30 >/dev/null 2>&1)
+before=$(backlog)
+out=$("$BIN/ctx-archive" -w repo2 wt-c --abandoned 2>&1); rc=$?
+after=$(backlog); rc2=$?
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ -f "$R2/_archive/wt-c/B30-derived.md" ] && [ ! -e "$R2/wt-c" ] \
+   && [ "$(grep -c 'wt-c/B30-derived.md:[0-9]*: forbidden link' <<<"$before")" -eq 2 ] \
+   && ! grep -q 'B30-derived' <<<"$after" && grep -q 'next B31$' <<<"$after"; then
+  ok "archived items keep their number and leave content checks"; else bad "archive rc=$rc rc2=$rc2 $out | $before | $after"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
