@@ -47,7 +47,7 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
    ```
 
 4. The script handles branch and tracking-ref cleanup, uncommitted-change guards, and protection of the main checkout and main branches. If it stops, it has changed nothing (a failed commit is undone too). Relay the reason to the user, rerun once it is fixed, and never bypass it.
-5. Report the output to the user. If a line reports that a branch was not deleted, let the user decide whether to delete it, unless it is a main branch, which always stays.
+5. Report the output to the user. If a line reports that a branch or tracking ref was kept, let the user decide whether to delete it, unless it is a main branch, which always stays.
    If it reports a backup ref (`refs/z-agent/archived/...`), pass on the ref and the restore command it printed.
 
 ## After Archiving

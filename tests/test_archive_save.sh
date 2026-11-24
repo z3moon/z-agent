@@ -399,5 +399,97 @@ if [ $rc -eq 0 ] && [ ! -e "$S/wt/e6/.git" ] && ref refs/heads/e6 >/dev/null \
   ok "archive reports branch -D failure with git error and keeps tracking refs"
 else bad "archive branch -D failure rc=$rc $out"; fi
 
+# Diverged tracking refs stay intact so their commits remain reachable.
+fresh t1 && c1=$(work t1) && git -C "$S/repo" update-ref refs/heads/main "$c1"
+echo extra > "$S/wt/t1/extra.txt" && git -C "$S/wt/t1" add extra.txt && git -C "$S/wt/t1" commit -q -m extra
+c2=$(git -C "$S/wt/t1" rev-parse HEAD)
+git -C "$S/repo" update-ref refs/remotes/origin/t1 "$c2"
+git -C "$S/wt/t1" reset -q --hard "$c1"
+out=$("$BIN/ctx-archive" -w demo t1 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/t1 >/dev/null && ! ref "$AR/t1" >/dev/null \
+   && [ "$(ref refs/remotes/origin/t1)" = "$c2" ] \
+   && grep -q "kept tracking ref origin/t1" <<<"$out" \
+   && grep -q "$c2" <<<"$out" \
+   && grep -q "branch -dr origin/t1" <<<"$out" \
+   && ! grep -q '^ctx-archive: deleted tracking ref origin/t1$' <<<"$out"; then
+  ok "archive --abandoned keeps a tracking ref ahead of a merged local branch"
+else bad "archive diverged tracking abandoned rc=$rc $out"; fi
+
+fresh t2 && c1=$(work t2) && git -C "$S/repo" update-ref refs/heads/main "$c1"
+echo extra > "$S/wt/t2/extra.txt" && git -C "$S/wt/t2" add extra.txt && git -C "$S/wt/t2" commit -q -m extra
+c2=$(git -C "$S/wt/t2" rev-parse HEAD)
+git -C "$S/repo" update-ref refs/remotes/origin/t2 "$c2"
+git -C "$S/wt/t2" reset -q --hard "$c1"
+out=$("$BIN/ctx-archive" -w demo t2 --merged --no-impact 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/t2 >/dev/null && ! ref "$AR/t2" >/dev/null \
+   && [ "$(ref refs/remotes/origin/t2)" = "$c2" ] \
+   && grep -q "kept tracking ref origin/t2" <<<"$out"; then
+  ok "archive --merged keeps a tracking ref ahead of a merged local branch"
+else bad "archive diverged tracking merged rc=$rc $out"; fi
+
+# Tracking refs behind local HEAD or already in main are deleted.
+fresh t3 && c1=$(work t3) && git -C "$S/repo" update-ref refs/remotes/origin/t3 "$c1"
+echo more > "$S/wt/t3/more.txt" && git -C "$S/wt/t3" add more.txt && git -C "$S/wt/t3" commit -q -m more
+c2=$(git -C "$S/wt/t3" rev-parse HEAD) && git -C "$S/repo" update-ref refs/heads/main "$c2"
+out=$("$BIN/ctx-archive" -w demo t3 --merged --no-impact 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/t3 >/dev/null && ! ref refs/remotes/origin/t3 >/dev/null \
+   && ! ref "$AR/t3" >/dev/null \
+   && grep -qxF 'ctx-archive: deleted tracking ref origin/t3' <<<"$out" \
+   && ! grep -q 'kept tracking ref' <<<"$out"; then
+  ok "archive deletes a tracking ref behind the local tip without extra refs or noise"
+else bad "archive behind tracking ref rc=$rc $out"; fi
+
+fresh t4 && base=$(ref refs/heads/t4)
+c2=$(work t4) && git -C "$S/repo" update-ref refs/heads/main "$c2"
+git -C "$S/repo" update-ref refs/remotes/origin/t4 "$c2"
+git -C "$S/wt/t4" reset -q --hard "$base"
+out=$("$BIN/ctx-archive" -w demo t4 --merged --no-impact 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/t4 >/dev/null && ! ref refs/remotes/origin/t4 >/dev/null \
+   && ! ref "$AR/t4" >/dev/null \
+   && grep -qxF 'ctx-archive: deleted tracking ref origin/t4' <<<"$out" \
+   && ! grep -q 'kept tracking ref' <<<"$out"; then
+  ok "archive deletes a tracking ref ahead of local when main already contains it"
+else bad "archive ahead-but-in-main tracking ref rc=$rc $out"; fi
+
+# Across multiple remotes, keep diverged refs even when two remotes share the same commit.
+fresh t5 && base=$(ref refs/heads/t5)
+remote_tip=$(work t5) && git -C "$S/repo" update-ref refs/remotes/origin/t5 "$remote_tip"
+git -C "$S/wt/t5" reset -q --hard "$base"
+echo local > "$S/wt/t5/local.txt" && git -C "$S/wt/t5" add local.txt && git -C "$S/wt/t5" commit -q -m local
+local_tip=$(git -C "$S/wt/t5" rev-parse HEAD)
+git -C "$S/repo" update-ref refs/remotes/fork/t5 "$base"
+out=$("$BIN/ctx-archive" -w demo t5 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/t5 >/dev/null \
+   && [ "$(ref "$AR/t5")" = "$local_tip" ] \
+   && ! ref refs/remotes/fork/t5 >/dev/null \
+   && [ "$(ref refs/remotes/origin/t5)" = "$remote_tip" ] \
+   && grep -qxF 'ctx-archive: deleted tracking ref fork/t5' <<<"$out" \
+   && grep -q 'kept tracking ref origin/t5' <<<"$out"; then
+  ok "archive keeps diverged origin tracking ref, deletes ancestor fork ref, and backs up diverged local tip"
+else bad "archive multi-remote diverged rc=$rc $out"; fi
+
+fresh t6 && base=$(ref refs/heads/t6)
+remote_tip=$(work t6)
+git -C "$S/repo" update-ref refs/remotes/origin/t6 "$remote_tip"
+git -C "$S/repo" update-ref refs/remotes/upstream/t6 "$remote_tip"
+git -C "$S/wt/t6" reset -q --hard "$base"
+out=$("$BIN/ctx-archive" -w demo t6 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/t6 >/dev/null \
+   && [ "$(ref refs/remotes/origin/t6)" = "$remote_tip" ] \
+   && [ "$(ref refs/remotes/upstream/t6)" = "$remote_tip" ] \
+   && grep -q 'kept tracking ref origin/t6' <<<"$out" \
+   && grep -q 'kept tracking ref upstream/t6' <<<"$out"; then
+  ok "archive keeps all tracking refs when multiple remotes share a diverged commit"
+else bad "archive multi-remote shared diverged rc=$rc $out"; fi
+
+fresh t7 && git -C "$S/repo" update-ref refs/remotes/origin/sym-target "$(ref refs/heads/main)"
+git -C "$S/repo" symbolic-ref refs/remotes/origin/t7 refs/remotes/origin/sym-target
+out=$("$BIN/ctx-archive" -w demo t7 --abandoned 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! ref refs/heads/t7 >/dev/null \
+   && [ "$(git -C "$S/repo" symbolic-ref -q refs/remotes/origin/t7)" = "refs/remotes/origin/sym-target" ] \
+   && grep -q 'kept symbolic tracking ref origin/t7' <<<"$out"; then
+  ok "archive keeps a symbolic tracking ref"
+else bad "archive symbolic tracking ref rc=$rc $out"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

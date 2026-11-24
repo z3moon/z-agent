@@ -143,7 +143,7 @@ PY
 $(sed 's/^/  /' <<<"$BIG")"
 
 # Plan the detach now so its checks come before any change.
-WT_BRANCH="" DEL="" TIP="" BACKUP=""
+WT_BRANCH="" DEL="" TIP="" MAIN="" MAIN_TIP="" BACKUP=""
 if [ -z "$IS_TOPIC$KEEP_WORKTREE" ] && [ -n "$WT" ] && [ -d "$WT" ] && [ -e "$WT/.git" ] && [ ! -d "$WT/.git" ]; then
   # Refuse to detach with dirty tracked files because git will no longer work there afterward.
   # Untracked files remain safely on disk.
@@ -170,7 +170,6 @@ if [ -z "$IS_TOPIC$KEEP_WORKTREE" ] && [ -n "$WT" ] && [ -d "$WT" ] && [ -e "$WT
     TIP="$(git -C "$WT" rev-parse -q --verify HEAD || true)"
   fi
   if [ -n "$TIP" ]; then
-    MAIN_TIP=""
     [ -z "$MAIN" ] || MAIN_TIP="$(ctx_git_repo "$REPO" rev-parse -q --verify "refs/heads/$MAIN" || true)"
     # Skip BRANCH's tracking refs because they go with it below. --exclude patterns omit refs/remotes/.
     ORPHAN="$(ctx_git_repo "$REPO" rev-list -n 1 "$TIP" --not $MAIN_TIP ${WT_BRANCH:+"--exclude=*/$WT_BRANCH"} --remotes)" \
@@ -294,9 +293,20 @@ elif [ -n "$DEL" ]; then
   if OUT="$(ctx_git_repo "$REPO" branch -D "$BRANCH" 2>&1)"; then
     [ -z "$OUT" ] || printf '%s\n' "$OUT"
     printf 'ctx-archive: deleted branch %s\n' "$BRANCH"
-    ctx_git_repo "$REPO" for-each-ref --format='%(refname:short)' "refs/remotes/*/$BRANCH" \
-      | while IFS= read -r ref; do
-          if RERR="$(ctx_git_repo "$REPO" branch -dr "$ref" 2>&1)"; then
+    ctx_git_repo "$REPO" for-each-ref --format='%(if)%(symref)%(then)1%(else)0%(end) %(objectname) %(refname:short)' "refs/remotes/*/$BRANCH" \
+      | while IFS=' ' read -r is_sym rsha ref; do
+          [ -n "$ref" ] || continue
+          if [ "$is_sym" = 1 ]; then
+            printf 'ctx-archive: kept symbolic tracking ref %s\n' "$ref"
+            continue
+          fi
+          # Keep tracking refs whose commits would become unreachable if this branch's tracking refs are deleted.
+          REF_ORPHAN="$(ctx_git_repo "$REPO" rev-list -n 1 "$rsha" --not ${TIP:+"$TIP"} ${MAIN_TIP:+"$MAIN_TIP"} --exclude="*/$BRANCH" --remotes)" \
+            || REF_ORPHAN="$rsha"
+          if [ -n "$REF_ORPHAN" ]; then
+            printf 'ctx-archive: kept tracking ref %s (commit %s is not in local branch %s or %s)\n' "$ref" "$rsha" "$BRANCH" "${MAIN:-main}"
+            printf 'ctx-archive: delete after inspecting with: git -C %s branch -dr %s\n' "$REPO" "$ref"
+          elif RERR="$(ctx_git_repo "$REPO" branch -dr "$ref" 2>&1)"; then
             printf 'ctx-archive: deleted tracking ref %s\n' "$ref"
           else
             printf 'ctx-archive: could not delete tracking ref %s:\n' "$ref" >&2
