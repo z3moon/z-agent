@@ -346,6 +346,14 @@ handoff_size = "missing"
 if handoff and os.path.isfile(handoff):
     with open(handoff, encoding="utf-8", errors="replace") as f:
         handoff_size = "%d lines" % sum(1 for _ in f)
+items = []
+if handoff:
+    try:
+        sys.path.insert(0, bin_dir)
+        import _ctx_backlog
+        items = [os.path.join(base, i.name) for i in sorted(_ctx_backlog.items_in(ctx_dir), key=lambda i: i.num)]
+    except Exception:
+        items = []
 
 
 def nbytes(s):
@@ -355,6 +363,8 @@ def nbytes(s):
 def render(moved):
     out = list(head)
     read = ["1. %s (%s). Read this first\n" % (handoff, handoff_size)] if handoff else []
+    for path in items:
+        read.append("%d. %s (backlog item taken by this context)\n" % (len(read) + 1, path))
     for label, text, path in blocks:
         if label in moved:
             read.append("%d. %s (%s output %d bytes, moved over budget)\n" % (len(read) + 1, path, label, nbytes(text)))

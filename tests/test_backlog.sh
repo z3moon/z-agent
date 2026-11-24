@@ -254,5 +254,53 @@ out=$(cd "$N" && "$BIN/ctx-backlog" --topic main take B1 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/main: take B1" ] && [ -f "$Z_AGENT_CONTEXT/workspaces/notes/main/B1-note.md" ]; then
   ok "take works in dir mode"; else bad "dir take rc=$rc $out"; fi
 
+# ctx-status summarizes the backlog and lists this context's items by number.
+pitem B10 open P0 "tenth" > "$R2/wt-b/B10-tenth.md"
+out=$(cd "$WT2" && "$BIN/ctx-status" 2>&1); rc=$?
+items=$(sed -n "/^This context's items: /,/^[^ T]/p" <<<"$out" | sed -e "s/^This context's items: //" -e 's/^ *//' | grep '^B')
+want=$(printf 'B2 urgent two\nB3 held three\nB7 in progress\nB10 tenth')
+if [ $rc -eq 0 ] && grep -qx 'Workspace backlog   : 1 open, 0 hold' <<<"$out" && [ "$items" = "$want" ] \
+   && ! grep -q 'Backlog checks' <<<"$out" && ! grep -q 'low one' <<<"$out"; then
+  ok "ctx-status prints backlog counts and this context's items"; else bad "status rc=$rc items=[$items] $out"; fi
+
+# Check problems become one warning that points to ctx-backlog.
+printf -- '---\nid: B11\n---\n# bad\n' > "$BL2/B11-bad.md"
+out=$(cd "$WT2" && "$BIN/ctx-status" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qx '  ⚠ Backlog checks found 4 issue(s). Run ctx-backlog for details.' <<<"$out" \
+   && ! grep -q 'missing status' <<<"$out"; then
+  ok "ctx-status reports a backlog check count without listing warnings"; else bad "status warn rc=$rc $out"; fi
+rm "$BL2/B11-bad.md"
+
+# An unreadable item leaves ctx-status running.
+chmod 000 "$BL2/B1-low.md"
+out=$(cd "$WT2" && "$BIN/ctx-status" 2>&1); rc=$?
+chmod 644 "$BL2/B1-low.md"
+if [ $rc -eq 0 ] && grep -qx 'Workspace backlog   : ? (run ctx-backlog to check)' <<<"$out" \
+   && grep -q '^--- Branches in this workspace ---' <<<"$out"; then
+  ok "ctx-status survives a backlog read error"; else bad "status error rc=$rc $out"; fi
+
+# Dir mode with a topic shows an empty backlog and the topic's item.
+out=$(cd "$N" && "$BIN/ctx-status" --topic main 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qx 'Workspace backlog   : 0 open, 0 hold' <<<"$out" \
+   && grep -qx "This context's items: B1 note" <<<"$out"; then
+  ok "ctx-status shows backlog summary and topic items in dir mode"; else bad "dir status rc=$rc $out"; fi
+
+# ctx-start lists this context's item files right after HANDOFF.
+out=$(cd "$WT2" && "$BIN/ctx-start" --session s-b 2>/dev/null); rc=$?
+L=$WT2/.agent-context
+reads=$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')
+want=$(printf '1. %s/HANDOFF.md (%s\n2. %s/B2-urgent.md (backlog item taken by this context)\n3. %s/B3-held.md (backlog item taken by this context)\n4. %s/B7-wip.md (backlog item taken by this context)\n5. %s/B10-tenth.md (backlog item taken by this context)' \
+  "$L" "$(wc -l <"$R2/wt-b/HANDOFF.md" | tr -d ' ') lines). Read this first" "$L" "$L" "$L" "$L")
+nb=$(sed -n 's/^--- ctx-start output \([0-9]*\) bytes.*/\1/p' <<<"$out")
+if [ $rc -eq 0 ] && [ "$reads" = "$want" ] && [ "$nb" = "$(printf '%s\n' "$out" | wc -c | tr -d ' ')" ]; then
+  ok "ctx-start lists item files after HANDOFF within the output budget"; else bad "start rc=$rc reads=[$reads] want=[$want]"; fi
+
+out=$(cd "$N" && "$BIN/ctx-start" --session s-n --topic main 2>/dev/null); rc=$?
+if [ $rc -eq 0 ] && grep -qxF "2. $N/.agent-context/main/B1-note.md (backlog item taken by this context)" <<<"$out"; then
+  ok "ctx-start lists topic item files in dir mode"; else bad "dir start rc=$rc $out"; fi
+out=$(cd "$WT" && "$BIN/ctx-start" --session s-a 2>/dev/null); rc=$?
+if [ $rc -eq 0 ] && ! grep -q 'backlog item' <<<"$out"; then
+  ok "ctx-start lists no item files when the context has none"; else bad "start none rc=$rc $out"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

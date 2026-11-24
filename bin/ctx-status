@@ -38,6 +38,7 @@ import sys
  topic, root, worktree, checkout, repo, wired, standalone_remote) = sys.argv[1:16]
 
 sys.path.insert(0, bin_dir)
+import _ctx_backlog  # noqa: E402
 import _ctx_decisions  # noqa: E402
 import _ctx_handoff  # noqa: E402
 import _ctx_impact  # noqa: E402
@@ -309,6 +310,19 @@ latest = hist[-1][:10] if hist else ""
 print("updated             : %s (latest history: %s)" % (updated or "?", latest or "none"))
 if updated and latest > updated:
     warn.append("HANDOFF (updated %s) is behind history (%s). Update it." % (updated, latest))
+
+# Counts only, so the full list stays behind ctx-backlog.
+try:
+    backlog_line = _ctx_backlog.summary(_ctx_backlog.load_backlog(ws_dir))
+    taken = sorted(_ctx_backlog.items_in(ctx_dir), key=lambda i: i.num)
+    backlog_issues = len(_ctx_backlog.checks(ws_dir))
+except Exception:
+    backlog_line, taken, backlog_issues = "? (run ctx-backlog to check)", [], 0
+print("Workspace backlog   : %s" % backlog_line)
+for i, item in enumerate(taken):
+    print("%s B%d %s" % ("This context's items:" if i == 0 else " " * 21, item.num, item.title or "(no title)"))
+if backlog_issues:
+    warn.append("Backlog checks found %d issue(s). Run ctx-backlog for details." % backlog_issues)
 
 if wired == "custom":
     warn.append("core.hooksPath is set to a custom path, so the 5MB pre-commit guard may not run. Run ctx-setup for details.")
