@@ -46,6 +46,7 @@ if [ $rc -eq 0 ] && [ "$(readlink "$N/.agent-context")" = "$W/notes" ] && [ -f "
    && grep -qx 'topic: main' "$H" && grep -qx 'workspace: notes' "$H" \
    && ! grep -qE '^(branch|branch_dir|worktrees):' "$H" && ! grep -rqF '{{' "$W/notes" \
    && grep -qx '# TODO — main' "$W/notes/main/TODO.md" && grep -qx '# notes' "$W/notes/AGENTS.md" \
+   && [ ! -e "$W/notes/TODO.md" ] \
    && ws_json_is "$W/notes/workspace.json" '~/notes' '' \
    && [ -z "$(data_status)" ] && [ "$(last_msg)" = "notes/main: bootstrap" ]; then
   ok "--on in non-git directory links workspace and creates topic main"; else bad "--on rc=$rc $out"; fi
@@ -64,14 +65,14 @@ if [ $rc -eq 0 ] && grep -q 'joined existing topic' <<<"$out" && [ "$(data_head)
    && [ "$(data_status)" = " M workspaces/notes/b/HANDOFF.md" ]; then
   ok "existing topic joins without committing dirty edits"; else bad "join rc=$rc $out [$(data_status)]"; fi
 
-echo "- [ ] other session" >> "$W/notes/TODO.md"
+echo "other session" >> "$W/notes/AGENTS.md"
 out=$(on "$N" --topic c); rc=$?
 files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
 if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/c: bootstrap" ] && grep -q '^workspaces/notes/c/' <<<"$files" \
    && ! grep -qv '^workspaces/notes/c/' <<<"$files" \
-   && [ "$(data_status)" = " M workspaces/notes/TODO.md"$'\n'" M workspaces/notes/b/HANDOFF.md" ]; then
+   && [ "$(data_status)" = " M workspaces/notes/AGENTS.md"$'\n'" M workspaces/notes/b/HANDOFF.md" ]; then
   ok "new topic commit excludes sibling topic and workspace file edits"; else bad "topic isolation rc=$rc files=[$files] [$(data_status)]"; fi
-git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/notes/b/HANDOFF.md workspaces/notes/TODO.md
+git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/notes/b/HANDOFF.md workspaces/notes/AGENTS.md
 
 # A rerun commits a topic whose bootstrap commit never landed, together with its new workspace files.
 mkdir -p "$HOME/redo" && on "$HOME/redo" >/dev/null && git -C "$Z_AGENT_CONTEXT" reset -q HEAD~1

@@ -108,5 +108,13 @@ else
   bad "internal strings remain in tracked files:"$'\n'"$out"
 fi
 
+# Users copy this template into context data, which may be pushed to a public remote.
+out=$(scan "$SRC/_template_backlog.md" 2>&1); rc=$?
+if [ $rc -eq 0 ]; then
+  ok "backlog template has no internal strings"
+else
+  bad "backlog template scan rc=$rc out=[$out]"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

@@ -132,13 +132,13 @@ else bad "glob name rc=$rc/$rc2 boot=[$boot] save=[$save] $out $out2"; fi
 git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/repo/wt-a/HANDOFF.md
 
 # A bootstrap in an existing workspace leaves another session's workspace-level edits and new files uncommitted.
-echo "other session" >> "$R/AGENTS.md" && echo "- [ ] other session" >> "$R/TODO.md" && echo draft > "$R/NOTES.md"
+echo "other session" >> "$R/AGENTS.md" && echo draft > "$R/NOTES.md"
 git -C "$S/repo" worktree add -q -b wt-e "$S/wt/wt-e" main
 out=$(cd "$S/wt/wt-e" && "$BIN/ctx-init" 2>&1); rc=$?
 files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
-st=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/AGENTS.md workspaces/repo/TODO.md workspaces/repo/NOTES.md)
+st=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/AGENTS.md workspaces/repo/NOTES.md)
 if [ $rc -eq 0 ] && grep -qx 'workspaces/repo/wt-e/HANDOFF.md' <<<"$files" && ! grep -qv '^workspaces/repo/wt-e/' <<<"$files" \
-   && [ "$st" = " M workspaces/repo/AGENTS.md"$'\n'" M workspaces/repo/TODO.md"$'\n'"?? workspaces/repo/NOTES.md" ]; then
+   && [ "$st" = " M workspaces/repo/AGENTS.md"$'\n'"?? workspaces/repo/NOTES.md" ]; then
   ok "bootstrap leaves other sessions' workspace-level files uncommitted"; else bad "bootstrap sweep rc=$rc files=[$files] st=[$st] $out"; fi
 
 # {{WORKTREE}} HOME prefix boundary and symlinked HOME

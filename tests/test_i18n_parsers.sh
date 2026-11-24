@@ -36,12 +36,29 @@ if has '## Goals & Metrics' "$(cat "$H")" && has '## Current Status' "$(cat "$H"
    && has '## Next Steps' "$(cat "$H")" && has '## Confirmed Decisions' "$(cat "$H")" \
    && has '## Dead Ends / Do Not Do' "$(cat "$H")" && has '## Key Files & Symbols' "$(cat "$H")" \
    && has '## Repro & Verify Commands' "$(cat "$H")" \
-   && ! grep -q '{{' "$H" "$C/TODO.md" "$WS/AGENTS.md" "$WS/TODO.md" \
+   && [ -f "$SRC/_template_backlog.md" ] \
+   && ! grep -q '{{' "$H" "$C/TODO.md" "$WS/AGENTS.md" "$SRC/_template_backlog.md" \
    && ! python3 -c 'import sys; sys.exit(0 if any(0xac00 <= ord(ch) <= 0xd7a3 for p in sys.argv[1:] for ch in open(p, encoding="utf-8").read()) else 1)' \
-      "$H" "$C/TODO.md" "$WS/AGENTS.md" "$WS/TODO.md" "$SRC/_template_lesson.md"; then
+      "$H" "$C/TODO.md" "$WS/AGENTS.md" "$SRC/_template_lesson.md" "$SRC/_template_backlog.md"; then
   ok "templates are English with placeholders substituted"
 else
   bad "templates check failed"
+fi
+
+# The backlog lives in per-item files, so a new workspace gets no TODO.md.
+if [ -f "$WS/AGENTS.md" ] && [ ! -e "$WS/TODO.md" ]; then
+  ok "new workspace has no TODO.md"
+else
+  bad "workspace TODO.md exists: $(ls "$WS")"
+fi
+
+fm=$(sed -n '2,/^---$/p' "$SRC/_template_backlog.md" | sed 's/:.*//')
+if [ "$(head -1 "$SRC/_template_backlog.md")" = "---" ] \
+   && [ "$(printf '%s\n' $fm | tr '\n' ' ')" = "id status priority goal refs checked --- " ] \
+   && grep -qx 'id: B<n>' "$SRC/_template_backlog.md" && grep -q '^# ' "$SRC/_template_backlog.md"; then
+  ok "backlog template has the item frontmatter and an H1"
+else
+  bad "backlog template fields [$fm]"
 fi
 
 cat > "$Z_AGENT_STRATEGY/STRATEGY.md" <<'EOF'
