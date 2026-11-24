@@ -163,12 +163,14 @@ fi
 printf -- '---\nid: L6\napplies_if:\n  - tree_grep: slow-2 in tools/check.txt\n---\n# grep-two\n\nbody\n' > "$LS/L6-grep2.md"
 rm -f "$S/start-grep.log"
 t0=$(date +%s)
-out=$(cd "$WT" && PATH="$S/gbin:$PATH" FAKE_GREP_SLEEP=2 CTX_LESSON_TIMEOUT=0.25 CTX_LESSON_BUDGET=0.25 \
+out=$(cd "$WT" && PATH="$S/gbin:$PATH" FAKE_GREP_SLEEP=3 CTX_LESSON_TIMEOUT=1.0 CTX_LESSON_BUDGET=1.0 \
       "$BIN/ctx-start" --session s-grep-3 2>&1); rc=$?
 t1=$(date +%s)
-gcnt=$(wc -l < "$S/start-grep.log" 2>/dev/null | tr -d ' ')
-if [ $rc -eq 0 ] && [ $((t1 - t0)) -le 2 ] && [ "${gcnt:-0}" -le 1 ] \
-   && grep -q 'L5 grep-once · unverified (git grep timed out)' <<<"$out"; then
+gcnt=0
+[ -f "$S/start-grep.log" ] && gcnt=$(wc -l < "$S/start-grep.log" | tr -d ' ')
+if [ $rc -eq 0 ] && [ $((t1 - t0)) -le 3 ] && [ "$gcnt" = "1" ] \
+   && grep -q 'L5 grep-once · unverified (git grep timed out)' <<<"$out" \
+   && grep -q 'L6 grep-two · unverified (lesson evaluation timed out)' <<<"$out"; then
   ok "ctx-start shares lesson time budget across workspace and status (${gcnt} grep call)"
 else
   bad "ctx-start slow grep budget rc=$rc dt=$((t1 - t0))s gcnt=[$gcnt] $out"
