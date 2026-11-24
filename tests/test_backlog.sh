@@ -102,5 +102,157 @@ if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/backlog: add B1" ] \
    && [ "$st" = " M workspaces/notes/main/TODO.md" ]; then
   ok "--backlog works in dir mode"; else bad "dir mode rc=$rc st=[$st] $out"; fi
 
+# ctx-backlog runs against a second repo so the items above stay out of its counts.
+pitem() { printf -- '---\nid: %s\nstatus: %s\npriority: %s\ngoal: hygiene\nchecked: 2026-01-01\n---\n# %s\n' "$1" "$2" "$3" "$4"; }
+git init -q -b main "$HOME/repo2" && git -C "$HOME/repo2" commit -q --allow-empty -m init
+WT2="$S/wt/wt-b"
+git -C "$HOME/repo2" worktree add -q -b wt-b "$WT2" main
+(cd "$WT2" && "$BIN/ctx-init" >/dev/null 2>&1)
+R2=$Z_AGENT_CONTEXT/workspaces/repo2
+BL2=$R2/_backlog
+backlog() { (cd "$WT2" && "$BIN/ctx-backlog" "$@" 2>&1); }
+renames() { git -C "$Z_AGENT_CONTEXT" log -1 --no-renames --name-status --format=; }
+
+# Empty workspace
+out=$(backlog); rc=$?
+if [ $rc -eq 0 ] && grep -qx '0 open, 0 hold · next B1' <<<"$out" && grep -q '(no items in ' <<<"$out"; then
+  ok "ctx-backlog reports an empty backlog with next B1"; else bad "empty rc=$rc $out"; fi
+
+# Sorting, counts, next ID across _backlog/, context dirs, and _archive/, with a trailing frontmatter comment.
+mkdir -p "$BL2" "$R2/_archive/old"
+pitem B1 open P2 "low one" > "$BL2/B1-low.md"
+printf -- '---\nid: B2\nstatus: open     # open | hold\npriority: P0     # urgent\ngoal: KR1\nrefs: b/123\nchecked: 2026-02-02\n---\n# urgent two\n' > "$BL2/B2-urgent.md"
+pitem B3 hold P1 "held three" > "$BL2/B3-held.md"
+pitem B7 open P1 "in progress" > "$R2/wt-b/B7-wip.md"
+pitem B9 open P1 "archived" > "$R2/_archive/old/B9-done.md"
+st0=$(git -C "$Z_AGENT_CONTEXT" status --porcelain); head=$(data_head)
+out=$(backlog); rc=$?
+order=$(grep -oE 'B[0-9]+ +(open|hold)' <<<"$out" | awk '{print $1}' | tr '\n' ' ')
+if [ $rc -eq 0 ] && grep -qx '2 open, 1 hold (P0 1) · next B10' <<<"$out" && [ "$order" = "B2 B3 B1 " ] \
+   && grep -q 'B2  *open  *KR1  *2026-02-02  *urgent two' <<<"$out" && grep -q 'B3  *hold ' <<<"$out" \
+   && ! grep -q 'in progress\|archived' <<<"$out" && ! grep -q 'Checks' <<<"$out" \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" status --porcelain)" = "$st0" ] && [ "$(data_head)" = "$head" ]; then
+  ok "ctx-backlog sorts by priority then number and counts every location for the next ID"; else bad "list rc=$rc order=[$order] $out"; fi
+
+# A filled-in copy of the template passes every check.
+sed -e 's/^id: B<n>/id: B4/' -e 's/^checked: YYYY-MM-DD/checked: 2026-03-03/' "$BIN/../_template_backlog.md" > "$BL2/B4-tmpl.md"
+out=$(backlog); rc=$?
+if [ $rc -eq 0 ] && ! grep -q 'Checks' <<<"$out" && grep -q 'B4 .*<One-line summary>' <<<"$out"; then
+  ok "a filled-in template copy has no check warnings"; else bad "template rc=$rc $out"; fi
+rm "$BL2/B4-tmpl.md"
+
+# Forbidden links are flagged; URLs, bug IDs, anchors, code fences, and HTML comments are not.
+cat > "$BL2/B5-links.md" <<'EOF'
+---
+id: B5
+status: open
+priority: P1
+goal: hygiene
+checked: 2026-01-01
+---
+# links
+
+See [design](../wt-b/03_design/x.md) and [abs](/usr/local/google/home/u/a.md).
+Also file:///tmp/x and /home/u/notes.md and /Users/u/n.md and ../history/y.md here.
+Fine: https://example.com/home/u/a, b/123456, [sec](#repro), [web](https://example.com/x), <https://e.com>.
+```
+cd ../ok && cat /home/u/log.txt
+```
+<!-- relative paths, file://, /home/u are fine in comments -->
+EOF
+out=$(backlog); rc=$?
+n=$(grep -c '_backlog/B5-links.md:[0-9]*: forbidden link' <<<"$out")
+if [ $rc -eq 0 ] && [ "$n" -eq 6 ] && grep -q 'B5-links.md:10: forbidden link (relative path): ../wt-b/03_design/x.md' <<<"$out" \
+   && grep -q 'B5-links.md:10: forbidden link (machine-local path): /usr/local/google/home/u/a.md' <<<"$out" \
+   && grep -q 'B5-links.md:11: forbidden link (file:// link): file:///tmp/x' <<<"$out" \
+   && grep -q 'B5-links.md:11: forbidden link (machine-local path): /Users/u/n.md' <<<"$out" \
+   && grep -q 'B5-links.md:11: forbidden link (relative path): ../history/y.md' <<<"$out" \
+   && grep -q 'Checks (6)' <<<"$out"; then
+  ok "ctx-backlog flags forbidden links only outside code fences and comments"; else bad "links rc=$rc n=$n $out"; fi
+rm "$BL2/B5-links.md"
+
+# Field, ID, and duplicate checks
+printf -- '---\nid: B6\nstatus: wip\npriority: P3\nchecked: 2026-13-01\n---\n' > "$BL2/B6-bad.md"
+pitem B8 open P1 "mismatch" > "$BL2/B11-mismatch.md"
+pitem X12 open P1 "bad id" > "$BL2/B12-badid.md"
+pitem B7 open P2 "dup" > "$BL2/B7-dup.md"
+printf 'no frontmatter\n' > "$BL2/B13-nofm.md"
+printf 'x\n' > "$BL2/notes.md"
+out=$(backlog); rc=$?
+if [ $rc -eq 0 ] && grep -q '_backlog/B6-bad.md: invalid status: wip' <<<"$out" \
+   && grep -q '_backlog/B6-bad.md: invalid priority: P3' <<<"$out" \
+   && grep -q '_backlog/B6-bad.md: invalid checked: 2026-13-01' <<<"$out" \
+   && grep -q '_backlog/B6-bad.md: missing goal' <<<"$out" \
+   && grep -q '_backlog/B6-bad.md: missing H1 title' <<<"$out" \
+   && grep -q '_backlog/B11-mismatch.md: id B8 does not match file name B11' <<<"$out" \
+   && grep -q '_backlog/B12-badid.md: invalid id: X12' <<<"$out" \
+   && grep -q '_backlog/B13-nofm.md: missing frontmatter' <<<"$out" \
+   && grep -q '_backlog/notes.md: not an item file name' <<<"$out" \
+   && grep -q 'B7 is used more than once: _backlog/B7-dup.md, wt-b/B7-wip.md' <<<"$out" \
+   && grep -qx '.*next B14' <<<"$out"; then
+  ok "ctx-backlog flags bad fields, id mismatches, bad names, and duplicate numbers (exit 0)"; else bad "checks rc=$rc $out"; fi
+rm "$BL2/B6-bad.md" "$BL2/B11-mismatch.md" "$BL2/B12-badid.md" "$BL2/B7-dup.md" "$BL2/B13-nofm.md" "$BL2/notes.md"
+
+# Usage errors
+o1=$(backlog --bogus); r1=$?
+o2=$(backlog take); r2=$?
+o3=$(backlog take 5); r3=$?
+o4=$(backlog take B1 B2); r4=$?
+o5=$(backlog --all take B1); r5=$?
+o6=$(cd "$N" && "$BIN/ctx-backlog" --all --topic main 2>&1); r6=$?
+if [ $r1 -ne 0 ] && grep -q 'unknown argument: --bogus' <<<"$o1" && [ $r2 -ne 0 ] && grep -q 'take requires an item ID' <<<"$o2" \
+   && [ $r3 -ne 0 ] && grep -q 'item ID must look like B<n>: 5' <<<"$o3" && [ $r4 -ne 0 ] && grep -q 'unexpected argument: B2' <<<"$o4" \
+   && [ $r5 -ne 0 ] && grep -q 'cannot combine --all with take' <<<"$o5" \
+   && [ $r6 -ne 0 ] && grep -q 'cannot combine --all with --topic' <<<"$o6"; then
+  ok "ctx-backlog rejects bad arguments"; else bad "usage $r1 $o1 | $r2 $o2 | $r3 $o3 | $r4 $o4 | $r5 $o5 | $r6 $o6"; fi
+
+# --all lists every workspace with backlog items from outside any context and skips empty ones.
+mkdir -p "$Z_AGENT_CONTEXT/workspaces/empty"
+out=$(cd "$S" && "$BIN/ctx-backlog" --all 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q '^--- Backlog (repo2) ---' <<<"$out" && grep -q '^--- Backlog (notes) ---' <<<"$out" \
+   && grep -q '^--- Backlog (repo) ---' <<<"$out" && ! grep -q 'empty' <<<"$out" && grep -q 'urgent two' <<<"$out"; then
+  ok "ctx-backlog --all covers every workspace without an active context"; else bad "all rc=$rc $out"; fi
+
+# Outside a context the single-workspace form fails clearly.
+out=$(cd "$S" && "$BIN/ctx-backlog" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'not a linked worktree' <<<"$out"; then
+  ok "ctx-backlog needs a context without --all"; else bad "no ctx rc=$rc $out"; fi
+
+# take moves a tracked item and commits only its two paths.
+(cd "$WT2" && "$BIN/ctx-save" --backlog B2-urgent.md "add B2" >/dev/null 2>&1)
+echo wip >> "$R2/wt-b/TODO.md"
+out=$(backlog take B2); rc=$?
+files=$(renames | sort)
+want=$(printf 'A\tworkspaces/repo2/wt-b/B2-urgent.md\nD\tworkspaces/repo2/_backlog/B2-urgent.md\n')
+if [ $rc -eq 0 ] && [ "$files" = "$want" ] && [ "$(last_msg)" = "repo2/wt-b: take B2" ] \
+   && [ -f "$R2/wt-b/B2-urgent.md" ] && [ ! -e "$BL2/B2-urgent.md" ] \
+   && grep -q 'M workspaces/repo2/wt-b/TODO.md' <<<"$(git -C "$Z_AGENT_CONTEXT" status --porcelain)"; then
+  ok "take moves a tracked item and commits only both paths"; else bad "take rc=$rc files=[$files] $out"; fi
+
+# take of a never-committed item commits only the destination.
+out=$(backlog take B3); rc=$?
+if [ $rc -eq 0 ] && [ "$(renames)" = "$(printf 'A\tworkspaces/repo2/wt-b/B3-held.md')" ] && [ ! -e "$BL2/B3-held.md" ]; then
+  ok "take handles an untracked item"; else bad "take untracked rc=$rc files=[$(renames)] $out"; fi
+
+# Unknown ID, ID already taken, and name collision change nothing.
+pitem B1 open P2 "low one" > "$R2/wt-b/B1-low.md"
+head=$(data_head)
+o1=$(backlog take B99); r1=$?
+o2=$(backlog take B7); r2=$?
+o3=$(backlog take B1); r3=$?
+if [ $r1 -ne 0 ] && grep -q 'B99 not found' <<<"$o1" \
+   && [ $r2 -ne 0 ] && grep -q 'B7 is not in _backlog/ (found at wt-b/B7-wip.md)' <<<"$o2" \
+   && [ $r3 -ne 0 ] && grep -q 'already exists' <<<"$o3" && [ -f "$BL2/B1-low.md" ] && [ "$(data_head)" = "$head" ]; then
+  ok "take rejects unknown, already-taken, and colliding items"; else bad "take errors $r1 $o1 | $r2 $o2 | $r3 $o3"; fi
+rm "$R2/wt-b/B1-low.md"
+
+# Dir mode lists without a topic and takes into the resolved topic.
+out=$(cd "$N" && "$BIN/ctx-backlog" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'B1  *open .*note' <<<"$out"; then
+  ok "ctx-backlog lists in dir mode without a topic"; else bad "dir list rc=$rc $out"; fi
+out=$(cd "$N" && "$BIN/ctx-backlog" --topic main take B1 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/main: take B1" ] && [ -f "$Z_AGENT_CONTEXT/workspaces/notes/main/B1-note.md" ]; then
+  ok "take works in dir mode"; else bad "dir take rc=$rc $out"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

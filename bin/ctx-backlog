@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# List workspace backlog items with the next ID and checks, or move one item into the current context.
+#
+# Usage  ctx-backlog [--topic <topic>]            List this workspace's _backlog/. Read-only
+#        ctx-backlog --all                        List every workspace. No active context needed
+#        ctx-backlog [--topic <topic>] take B<n>  Move _backlog/B<n>-*.md into the current context
+#                                                 directory and commit both paths in one commit
+# Listing exits 0 even when checks report warnings. Usage and resolution errors exit 1.
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+ctx_take_topic "$@"
+set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"}
+ALL=""
+TAKE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --all)
+      [ -z "$ALL" ] || die "duplicate option: --all"
+      ALL=1
+      shift ;;
+    take)
+      [ -z "$TAKE" ] || die "unexpected argument: $1"
+      [ $# -ge 2 ] && [ -n "$2" ] || die "take requires an item ID (B<n>)."
+      TAKE="$2"
+      shift 2 ;;
+    *)
+      [ -z "$TAKE" ] || die "unexpected argument: $1"
+      die "unknown argument: $1 (see usage in $0 header)" ;;
+  esac
+done
+if [ -n "$ALL" ]; then
+  [ -z "$TAKE" ] || die "cannot combine --all with take."
+  [ -z "$CTX_TOPIC_ARG" ] || die "cannot combine --all with --topic."
+  exec python3 "$CTX_BIN/_ctx_backlog.py" all "$CTX_WS_ROOT"
+fi
+
+if [ -z "$TAKE" ]; then
+  ctx_resolve_ws "$CTX_TOPIC_ARG"
+  exec python3 "$CTX_BIN/_ctx_backlog.py" list "$CTX_WS_DIR" "$CTX_WS"
+fi
+
+case "$TAKE" in
+  B|B*[!0-9]*|[!B]*) die "item ID must look like B<n>: $TAKE" ;;
+esac
+ctx_resolve_ctx "$CTX_TOPIC_ARG"
+FOUND="$(python3 "$CTX_BIN/_ctx_backlog.py" find "$CTX_WS_DIR" "$TAKE")"
+SRC=""
+OTHER=""
+while IFS= read -r p; do
+  case "$p" in
+    "") ;;
+    _backlog/*)
+      [ -z "$SRC" ] || die "$TAKE has more than one file in _backlog/ ($SRC, $p). Fix the duplicate first."
+      SRC="$p" ;;
+    *) OTHER="${OTHER:+$OTHER, }$p" ;;
+  esac
+done <<<"$FOUND"
+if [ -z "$SRC" ]; then
+  [ -z "$OTHER" ] || die "$TAKE is not in _backlog/ (found at $OTHER)."
+  die "$TAKE not found in $CTX_WS_DIR/_backlog/"
+fi
+NAME="${SRC#_backlog/}"
+DST="$CTX_DIR/$NAME"
+[ ! -e "$DST" ] && [ ! -L "$DST" ] || die "$DST already exists. Rename or remove it first."
+
+# Check commit preconditions before moving so a failure leaves the file where it was.
+[ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
+ctx_require_git_identity
+SRC_REL="workspaces/$CTX_WS/$SRC"
+DST_REL="workspaces/$CTX_WS/$CTX_BRANCH_DIR/$NAME"
+# git add fails on a pathspec that matches nothing, so pass the source only when it was committed.
+EXTRA=()
+if git -C "$CTX_DATA" ls-files --error-unmatch -- ":(literal)$SRC_REL" >/dev/null 2>&1; then
+  EXTRA=("$SRC_REL")
+fi
+mv "$CTX_WS_DIR/$SRC" "$DST"
+if ! ctx_git_commit_scoped "$DST_REL" "$CTX_WS/$CTX_BRANCH_DIR: take $TAKE" ${EXTRA[@]+"${EXTRA[@]}"}; then
+  mv "$DST" "$CTX_WS_DIR/$SRC"
+  die "commit failed, so $NAME was moved back to _backlog/."
+fi
+echo "Moved $SRC to $DST. Confirm the item still applies and update checked: before starting."
