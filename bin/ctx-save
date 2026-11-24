@@ -5,6 +5,7 @@
 # Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file> | --backlog <file>] [--] [message]
 #   default      Commit only the current branch or topic directory.
 #   --workspace  Also commit the workspace's top-level files, for user-approved AGENTS.md edits.
+#                The subject names only the workspace when the context directory has no changes.
 #   --topic      Topic name in dir mode (checked against session ID; disallowed in worktrees).
 #   --archived   Commit a single archived context after its worktree has been detached.
 #   --lesson     Commit a single file inside workspace lessons/ after user approval.
@@ -128,7 +129,12 @@ SCOPE="workspaces/$CTX_WS/$CTX_BRANCH_DIR"
 # Top-level files only, so sibling contexts and lessons/ (approved one at a time) stay out.
 CTX_WS_FILES=()
 [ "$MODE" != workspace ] || ctx_ws_files "$CTX_WS"
-ctx_git_commit_scoped "$SCOPE" "$CTX_WS/$CTX_BRANCH_DIR: $MSG" ${CTX_WS_FILES[@]+"${CTX_WS_FILES[@]}"}
+PREFIX="$CTX_WS/$CTX_BRANCH_DIR"
+if [ "$MODE" = workspace ] && [ -z "$(git -C "$CTX_DATA" --no-optional-locks status --porcelain -- \
+    ":(literal)$SCOPE" 2>/dev/null)" ]; then
+  PREFIX="$CTX_WS"
+fi
+ctx_git_commit_scoped "$SCOPE" "$PREFIX: $MSG" ${CTX_WS_FILES[@]+"${CTX_WS_FILES[@]}"}
 
 # Warn without failing so urgent saves still land.
 python3 "$CTX_BIN/_ctx_decisions.py" warn "$CTX_DIR" "$(date +%F)" || true

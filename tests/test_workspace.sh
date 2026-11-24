@@ -103,6 +103,15 @@ if [ $rc -eq 0 ] && [ "$files" = "workspaces/repo/wt-*"$'\n'"workspaces/repo/wt-
   ok "ctx-save --workspace keeps a glob-character file name literal and skips ignored files"
 else bad "--workspace glob name rc=$rc files=[$files] $out"; fi
 
+# A commit that touches only workspace files must not carry the context name.
+echo only >> "$R/AGENTS.md"
+out=$(cd "$WT" && "$BIN/ctx-save" --workspace "workspace only" 2>&1); rc=$?
+files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
+if [ $rc -eq 0 ] && [ "$(git -C "$Z_AGENT_CONTEXT" log -1 --format=%s)" = "repo: workspace only" ] \
+   && [ "$files" = "workspaces/repo/AGENTS.md" ]; then
+  ok "ctx-save --workspace names only the workspace when the context has no changes"
+else bad "--workspace only rc=$rc files=[$files] $(git -C "$Z_AGENT_CONTEXT" log -1 --format=%s) $out"; fi
+
 printf -- '---\nid: L3\napplies_if: always\n---\n# bad-bytes\n\ncaf\xe9 latin-1\n' > "$LS/L3-bad.md"
 ln -s /no/such/lesson.md "$LS/L4-broken.md"
 ws_out=$(cd "$WT" && "$BIN/ctx-workspace" 2>&1); ws_rc=$?
