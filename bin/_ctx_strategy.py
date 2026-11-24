@@ -7,8 +7,10 @@ then `- item` lines). Keys and layer names are lowercased. A UTF-8 BOM and CRLF 
 import datetime
 import re
 
+FILE_LAYERS = (("okr", "okr_file"), ("promo", "promo_file"))
 # okr and promo live in okr_file and promo_file, so only these layers need a section.
 SECTION_LAYERS = ("deadlines", "non_goals")
+KNOWN_LAYERS = ("okr", "promo", "deadlines", "non_goals")
 SECTIONS = {
     "focus": ("Focus This Quarter", "Focus", "이번 분기 집중"),
     "deadlines": ("Deadlines & Gates", "Deadlines", "마감"),
@@ -106,6 +108,19 @@ class Strategy(object):
         alias = "|".join(re.escape(a) for a in SECTIONS[name])
         m = re.search(r"^## (?:%s)[ \t]*$\n?(.*?)(?=^## |\Z)" % alias, self.body, re.S | re.M | re.I)
         return [l for l in m.group(1).strip().splitlines() if l.strip()] if m else None
+
+    def unknown_layers(self):
+        """Layer names listed in active_layers that are not in KNOWN_LAYERS."""
+        seen = []
+        for n in self.layers or []:
+            if n not in KNOWN_LAYERS and n not in seen:
+                seen.append(n)
+        return seen
+
+    def missing_file_keys(self):
+        """(layer, key) pairs for file-backed layers listed in active_layers without a file key."""
+        layers = self.layers or []
+        return [(layer, key) for layer, key in FILE_LAYERS if layer in layers and not self.get(key)]
 
     def missing_sections(self):
         """Layers listed in active_layers whose section heading is missing."""

@@ -294,6 +294,7 @@ review_by: 2099-01-05
 active_layers:
   - okr
   - "deadlines"  # gates only
+okr_file: okr/q.md
 ---
 ## Focus This Quarter
 1. F-f
@@ -302,6 +303,7 @@ active_layers:
 ## Non-Goals
 - NG-f
 MD
+mkdir -p "$S/e9f/okr" && : > "$S/e9f/okr/q.md"
 out=$(sst "$S/e9f"); rc=$?
 if [ $rc -eq 0 ] && has 'layers: okr, deadlines' "$out" && has 'gate-f' "$out" && ! has 'NG-f' "$out" \
    && ! has '⚠' "$out"; then
@@ -692,6 +694,88 @@ if [ $rc_bctx -eq 0 ] && has 'G1 Ship v1 release' "$out_bctx" \
   ok "str-status works standalone even when .context is a broken symlink"
 else
   bad "str-status broken .context rc=$rc_bctx/$rc_bctx_none out=$out_bctx none=$out_bctx_none"
+fi
+
+# 27. str-status warns on unknown active_layers names while ctx-status stays quiet (D55)
+mkstrat "$S/typo" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [okr, non-goals, deadline, non-goals]
+okr_file: okr/q.md
+---
+## Focus This Quarter
+1. F-typo
+MD
+mkdir -p "$S/typo/okr" && printf -- '- KR9 ok\n' > "$S/typo/okr/q.md"
+out_typo=$(sst "$S/typo"); rc_typo=$?
+set_metrics '[KR9]'
+out_cs_typo=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/typo "$BIN/ctx-status" 2>&1); rc_cs_typo=$?
+if [ $rc_typo -eq 0 ] && has 'Unknown active_layers: non-goals, deadline (known: okr, promo, deadlines, non_goals).' "$out_typo" \
+   && ! has 'Active layers missing file key' "$out_typo" \
+   && [ $rc_cs_typo -eq 0 ] && ! has 'Unknown active_layers' "$out_cs_typo"; then
+  ok "str-status warns on unknown active_layers names (deduplicated) and ctx-status stays quiet"
+else
+  bad "str-status unknown layers rc=$rc_typo/$rc_cs_typo str=$out_typo cs=$out_cs_typo"
+fi
+
+# 28. str-status warns when listed okr/promo layers omit or blank their file key (even with fallback files), while unset active_layers and ctx-status stay quiet
+mkdir -p "$S/nokey/okr" "$S/nokey/promo"
+printf -- '- KR9 fallback\n' > "$S/nokey/okr/2026-q4.md"
+printf '| ID | Criterion | Scope | Delta |\n|---|---|---|---|\n| rp:NK1 | Fallback | team | Δ |\n' > "$S/nokey/promo/checklist.md"
+mkstrat "$S/nokey" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [okr, promo]
+promo_file: ""
+---
+## Focus This Quarter
+1. F-nk
+MD
+out_nk=$(sst "$S/nokey" "$CTX"); rc_nk=$?
+out_cs_nk=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/nokey "$BIN/ctx-status" 2>&1); rc_cs_nk=$?
+mkstrat "$S/nokey-unset" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+---
+## Focus This Quarter
+1. F-unset
+MD
+out_unset=$(sst "$S/nokey-unset"); rc_unset=$?
+mkstrat "$S/nokey-badref" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [okr]
+okr_file: okr/missing.md
+---
+## Focus This Quarter
+1. F-badref
+MD
+out_badref=$(sst "$S/nokey-badref"); rc_badref=$?
+mkstrat "$S/nokey-nofb" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [promo]
+---
+## Focus This Quarter
+1. F-nofb
+MD
+out_nofb=$(sst "$S/nokey-nofb" "$CTX"); rc_nofb=$?
+if [ $rc_nk -eq 0 ] && has 'Active layers missing file key: okr (okr_file), promo (promo_file)' "$out_nk" \
+   && ! has 'Missing referenced files' "$out_nk" \
+   && [ $rc_nofb -eq 0 ] && has 'Active layers missing file key: promo (promo_file)' "$out_nofb" \
+   && ! has 'okr (okr_file)' "$out_nofb" && ! has 'role-profile' "$out_nofb" \
+   && [ $rc_cs_nk -eq 0 ] && ! has 'Active layers missing file key' "$out_cs_nk" \
+   && [ $rc_unset -eq 0 ] && ! has '⚠' "$out_unset" \
+   && [ $rc_badref -eq 0 ] && has 'Missing referenced files: okr_file (okr/missing.md)' "$out_badref" \
+   && ! has 'Active layers missing file key' "$out_badref"; then
+  ok "str-status warns when listed okr/promo lack file keys (with or without fallback files) while unset active_layers and ctx-status stay quiet"
+else
+  bad "str-status missing file key rc=$rc_nk/$rc_nofb/$rc_cs_nk/$rc_unset/$rc_badref nk=$out_nk nofb=$out_nofb cs=$out_cs_nk unset=$out_unset badref=$out_badref"
 fi
 
 echo "pass=$pass fail=$fail"

@@ -80,14 +80,22 @@ if nongoals and st.layer_on("non_goals"):
         print("  " + line)
 
 warns = []
+unknown = st.unknown_layers()
+if unknown:
+    warns.append("Unknown active_layers: %s (known: %s). Fix with /z-str-update."
+                 % (", ".join(unknown), ", ".join(_ctx_strategy.KNOWN_LAYERS)))
 # Verify referenced layer files exist.
 missing = []
-for key, layer in (("okr_file", "okr"), ("promo_file", "promo")):
+for layer, key in _ctx_strategy.FILE_LAYERS:
     rel = st.get(key)
     if rel and st.layer_on(layer) and not os.path.isfile(os.path.join(strategy_dir, rel)):
         missing.append("%s (%s)" % (key, rel))
 if missing:
     warns.append("Missing referenced files: %s" % ", ".join(missing))
+nokey = st.missing_file_keys()
+if nokey:
+    warns.append("Active layers missing file key: %s. Set the key or remove the layer with /z-str-update."
+                 % ", ".join("%s (%s)" % (layer, key) for layer, key in nokey))
 nosec = st.missing_sections()
 if nosec:
     warns.append("Active layers without a section: %s. Add the section or remove the layer with /z-str-update."
