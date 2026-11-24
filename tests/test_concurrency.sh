@@ -278,5 +278,98 @@ else
   bad "killed writer held=[$held] pid=$pid rc=$(cat "$S/rc.k1") rc2=$rk $(cat "$S/out.k2") left=[$(tmps)] $(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/ses)"
 fi
 
+# SIGKILL inside git commit leaves index.lock + next-index-*.lock. Another session recovers it safely,
+# while foreign or still-live index.lock files are never removed.
+LK=$S/lktest
+mkdir -p "$LK/code" "$LK/data"
+cp -R "$(dirname "$BIN")/bin" "$(dirname "$BIN")/_template_workspace" "$(dirname "$BIN")/_template_branch_lite" \
+  "$(dirname "$BIN")/.githooks" "$LK/code/"
+git init -q -b main "$LK/data" && git -C "$LK/data" commit -q --allow-empty -m seed
+ln -s "$LK/data" "$LK/code/.context"
+mv "$LK/code/.githooks/pre-commit" "$LK/code/.githooks/pre-commit.real"
+cat >"$LK/code/.githooks/pre-commit" <<EOF
+#!/bin/sh
+if [ -f "$LK/kill.sigkill" ]; then rm -f "$LK/kill.sigkill"; kill -KILL 0; fi
+exec "\$(dirname "\$0")/pre-commit.real" "\$@"
+EOF
+chmod +x "$LK/code/.githooks/pre-commit"
+git init -q -b main "$HOME/lkr" && git -C "$HOME/lkr" commit -q --allow-empty -m init
+git -C "$HOME/lkr" worktree add -q -b wa "$HOME/wt-lkr/wa" main
+git -C "$HOME/lkr" worktree add -q -b wb "$HOME/wt-lkr/wb" main
+(cd "$HOME/wt-lkr/wa" && env -u Z_AGENT_CONTEXT "$LK/code/bin/ctx-init" >/dev/null 2>&1)
+(cd "$HOME/wt-lkr/wb" && env -u Z_AGENT_CONTEXT "$LK/code/bin/ctx-init" >/dev/null 2>&1)
+
+# SIGKILL during ctx-save in wa leaves locks that wb clears without sweeping wa
+echo "wa edit" >> "$LK/data/workspaces/lkr/wa/TODO.md"
+: >"$LK/kill.sigkill"
+(cd "$HOME/wt-lkr/wa" && env -u Z_AGENT_CONTEXT \
+  python3 -c 'import subprocess, sys; p = subprocess.Popen(sys.argv[1:], start_new_session=True); sys.exit(p.wait())' \
+  "$LK/code/bin/ctx-save" "wa kill" >/dev/null 2>&1); krc=$?
+pre_lock=0
+[ $krc -ne 0 ] && [ ! -e "$LK/kill.sigkill" ] && [ -f "$LK/data/.git/index.lock" ] && pre_lock=1
+echo "wb edit" >> "$LK/data/workspaces/lkr/wb/TODO.md"
+out=$(cd "$HOME/wt-lkr/wb" && env -u Z_AGENT_CONTEXT "$LK/code/bin/ctx-save" "wb save" 2>&1); rc=$?
+left_locks=$(find "$LK/data/.git" -maxdepth 1 -name '*.lock' ! -name 'ctx*.lock')
+wb_files=$(git -C "$LK/data" show --name-only --format= HEAD)
+wa_st=$(git -C "$LK/data" status --porcelain -- workspaces/lkr/wa)
+if [ $pre_lock -eq 1 ] && [ $rc -eq 0 ] && [ -z "$left_locks" ] && [ ! -e "$LK/data/.git/ctx-git.in-progress" ] \
+   && [ "$wb_files" = "workspaces/lkr/wb/TODO.md" ] && grep -q 'workspaces/lkr/wa/TODO.md' <<<"$wa_st"; then
+  ok "SIGKILL in ctx-save leaves index.lock that a sibling session safely clears without sweeping wa"
+else
+  bad "sigkill ctx-save pre=$pre_lock krc=$krc rc=$rc locks=[$left_locks] wb=[$wb_files] wa=[$wa_st] out=[$out]"
+fi
+(cd "$HOME/wt-lkr/wa" && env -u Z_AGENT_CONTEXT "$LK/code/bin/ctx-save" "wa retry" >/dev/null 2>&1)
+
+# Foreign index.lock without ctx-git.in-progress is left untouched
+echo "wb edit 2" >> "$LK/data/workspaces/lkr/wb/TODO.md"
+: >"$LK/data/.git/index.lock"
+out=$(cd "$HOME/wt-lkr/wb" && env -u Z_AGENT_CONTEXT CTX_INDEX_LOCK_WAIT=0.2 "$LK/code/bin/ctx-save" "foreign lock" 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ -f "$LK/data/.git/index.lock" ] && grep -qF "rm -f $LK/data/.git/index.lock" <<<"$out"; then
+  ok "foreign index.lock is preserved and ctx-save prints rm -f recovery guidance"
+else
+  bad "foreign lock rc=$rc exists=$([ -f "$LK/data/.git/index.lock" ] && echo yes || echo no) out=[$out]"
+fi
+
+# Transient foreign index.lock that clears during wait lets ctx-save succeed
+(sleep 1.2 && rm -f "$LK/data/.git/index.lock") &
+wait_pid=$!
+out=$(cd "$HOME/wt-lkr/wb" && env -u Z_AGENT_CONTEXT CTX_INDEX_LOCK_WAIT=4 "$LK/code/bin/ctx-save" "wait clear" 2>&1); rc=$?
+wait "$wait_pid"
+if [ $rc -eq 0 ] && [ ! -e "$LK/data/.git/index.lock" ] \
+   && [ -z "$(git -C "$LK/data" status --porcelain -- workspaces/lkr/wb)" ]; then
+  ok "transient foreign index.lock that clears during wait lets ctx-save succeed"
+else
+  bad "transient lock rc=$rc out=[$out]"
+fi
+
+# Live git_pid recorded in ctx-git.in-progress prevents removing index.lock
+echo "wb edit 3" >> "$LK/data/workspaces/lkr/wb/TODO.md"
+sleep 30 &
+live_pid=$!
+printf 'parent=999999\ngit_pid=%d\n' "$live_pid" >"$LK/data/.git/ctx-git.in-progress"
+: >"$LK/data/.git/index.lock"
+out=$(cd "$HOME/wt-lkr/wb" && env -u Z_AGENT_CONTEXT CTX_INDEX_LOCK_WAIT=0.2 "$LK/code/bin/ctx-save" "live git" 2>&1); rc=$?
+kill "$live_pid" 2>/dev/null || true
+wait "$live_pid" 2>/dev/null || true
+if [ $rc -ne 0 ] && [ -f "$LK/data/.git/index.lock" ] && [ -f "$LK/data/.git/ctx-git.in-progress" ] \
+   && grep -qF "git process $live_pid" <<<"$out"; then
+  ok "ctx-git.in-progress with a still-alive git_pid never removes index.lock"
+else
+  bad "live pid rc=$rc lock=$([ -f "$LK/data/.git/index.lock" ] && echo yes || echo no) out=[$out]"
+fi
+rm -f "$LK/data/.git/index.lock" "$LK/data/.git/ctx-git.in-progress"
+
+# Stale marker much older than index.lock does not remove the newer foreign lock
+printf 'parent=999999\ngit_pid=999998\n' >"$LK/data/.git/ctx-git.in-progress"
+touch -t 200001010000 "$LK/data/.git/ctx-git.in-progress"
+: >"$LK/data/.git/index.lock"
+out=$(cd "$HOME/wt-lkr/wb" && env -u Z_AGENT_CONTEXT CTX_INDEX_LOCK_WAIT=0.2 "$LK/code/bin/ctx-save" "newer foreign" 2>&1); rc=$?
+if [ $rc -ne 0 ] && [ -f "$LK/data/.git/index.lock" ] && grep -qF "rm -f $LK/data/.git/index.lock" <<<"$out"; then
+  ok "stale marker much older than index.lock does not delete the newer foreign lock"
+else
+  bad "newer foreign rc=$rc lock=$([ -f "$LK/data/.git/index.lock" ] && echo yes || echo no) out=[$out]"
+fi
+rm -f "$LK/data/.git/index.lock" "$LK/data/.git/ctx-git.in-progress"
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

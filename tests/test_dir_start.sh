@@ -446,5 +446,130 @@ st sid-off "$AOSP/other" --session sid-off
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: skip (not a linked worktree) $AOSP/other" ]; then
   ok "disabled ancestor no longer triggers warning"; else bad "disabled ancestor rc=$rc $out $err"; fi
 
+# Interrupted dir-mode ctx-init --on (mv/ln/commit) finishes cleanly on rerun or ctx-start
+DMK=$S/dmk
+mkdir -p "$DMK/code" "$DMK/data" "$DMK/shim"
+cp -R "$(dirname "$BIN")/bin" "$(dirname "$BIN")/_template_workspace" "$(dirname "$BIN")/_template_branch_lite" \
+  "$(dirname "$BIN")/.githooks" "$DMK/code/"
+git init -q -b main "$DMK/data" && git -C "$DMK/data" commit -q --allow-empty -m seed
+ln -s "$DMK/data" "$DMK/code/.context"
+mv "$DMK/code/.githooks/pre-commit" "$DMK/code/.githooks/pre-commit.real"
+cat >"$DMK/code/.githooks/pre-commit" <<EOF
+#!/bin/sh
+if [ -f "$DMK/kill.commit" ]; then rm -f "$DMK/kill.commit"; kill -TERM 0; fi
+exec "\$(dirname "\$0")/pre-commit.real" "\$@"
+EOF
+REAL_LN=$(command -v ln)
+cat >"$DMK/shim/ln" <<EOF
+#!/bin/sh
+case "\$*" in *"/.agent-context")
+  if [ -f "$DMK/kill.ln" ]; then
+    read -r sig when <"$DMK/kill.ln"; rm -f "$DMK/kill.ln"
+    [ "\$when" = before ] || "$REAL_LN" "\$@"
+    kill -"\$sig" 0
+  fi ;;
+esac
+exec "$REAL_LN" "\$@"
+EOF
+chmod +x "$DMK/code/.githooks/pre-commit" "$DMK/shim/ln"
+kill_on() {
+  local dir=$1 when=$2
+  shift 2
+  if [ "$when" = commit ]; then : >"$DMK/kill.commit"; else printf 'TERM %s\n' "$when" >"$DMK/kill.ln"; fi
+  (cd "$dir" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY PATH="$DMK/shim:$PATH" \
+    python3 -c 'import subprocess, sys; p = subprocess.Popen(sys.argv[1:], start_new_session=True); sys.exit(p.wait())' \
+    "$DMK/code/bin/ctx-init" --on "$@" >/dev/null 2>&1)
+  krc=$?
+}
+dm_clean() { git -C "$DMK/data" status --porcelain -- "$1"; }
+
+# Killed between mv and ln, then finished by rerunning ctx-init --on
+DK1=$HOME/dk-mv
+git init -q -b main "$DK1" && git -C "$DK1" commit -q --allow-empty -m init
+kill_on "$DK1" before
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ ! -L "$DK1/.agent-context" ] && [ -d "$DMK/data/workspaces/dk-mv/main" ] && pre_ok=1
+out=$(cd "$DK1" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-init" --on 2>&1); rc=$?
+if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(readlink "$DK1/.agent-context")" = "$DMK/data/workspaces/dk-mv" ] \
+   && [ -z "$(dm_clean workspaces/dk-mv)" ] && [ -z "$(git -C "$DK1" status --porcelain)" ] \
+   && [ ! -e "$DMK/data/workspaces/dk-mv/main/00_playground/.bootstrap-incomplete" ] \
+   && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-mv/workspace.json \
+   && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-mv/main/HANDOFF.md; then
+  ok "dir-mode ctx-init --on killed between mv and ln is finished by rerun"
+else bad "dk1 pre=$pre_ok krc=$krc rc=$rc out=[$out] st=[$(dm_clean workspaces/dk-mv)] git=[$(git -C "$DK1" status --porcelain)]"; fi
+
+# Killed after ln before info/exclude and commit, then finished by ctx-start
+DK2=$HOME/dk-ln
+git init -q -b main "$DK2" && git -C "$DK2" commit -q --allow-empty -m init
+kill_on "$DK2" after
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ -L "$DK2/.agent-context" ] && [ -n "$(dm_clean workspaces/dk-ln)" ] && pre_ok=1
+out=$(cd "$DK2" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk2 2>&1); rc=$?
+st2=$(dm_clean workspaces/dk-ln | grep -vxF " M workspaces/dk-ln/main/HANDOFF.md" || true)
+if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-ln/main" ] \
+   && [ -z "$st2" ] && [ -z "$(git -C "$DK2" status --porcelain)" ] \
+   && [ ! -e "$DMK/data/workspaces/dk-ln/main/00_playground/.bootstrap-incomplete" ] \
+   && grep -qx '  - s-dk2' "$DMK/data/workspaces/dk-ln/main/HANDOFF.md" \
+   && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-ln/workspace.json; then
+  ok "dir-mode ctx-init --on killed after ln is finished by next ctx-start"
+else bad "dk2 pre=$pre_ok krc=$krc rc=$rc st=[$st2] git=[$(git -C "$DK2" status --porcelain)] out=[$(head -5 <<<"$out")]"; fi
+
+# Killed after git add during commit, then finished by rerunning ctx-init --on
+DK3=$HOME/dk-add1
+mkdir -p "$DK3"
+kill_on "$DK3" commit
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.commit" ] && git -C "$DMK/data" status --porcelain -- workspaces/dk-add1 | grep -q '^A' && pre_ok=1
+out=$(cd "$DK3" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-init" --on 2>&1); rc=$?
+if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ -z "$(dm_clean workspaces/dk-add1)" ] \
+   && [ ! -e "$DMK/data/workspaces/dk-add1/main/00_playground/.bootstrap-incomplete" ] \
+   && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-add1/workspace.json \
+   && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-add1/main/HANDOFF.md; then
+  ok "dir-mode ctx-init --on killed after git add is finished by rerun ctx-init --on"
+else bad "dk3 pre=$pre_ok krc=$krc rc=$rc out=[$out] st=[$(dm_clean workspaces/dk-add1)]"; fi
+
+# Killed after git add during commit, then finished by ctx-start
+DK4=$HOME/dk-add2
+mkdir -p "$DK4"
+kill_on "$DK4" commit
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.commit" ] && git -C "$DMK/data" status --porcelain -- workspaces/dk-add2 | grep -q '^A' && pre_ok=1
+out=$(cd "$DK4" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk4 2>&1); rc=$?
+st4=$(dm_clean workspaces/dk-add2 | grep -vxF " M workspaces/dk-add2/main/HANDOFF.md" || true)
+if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-add2/main" ] \
+   && [ -z "$st4" ] && [ ! -e "$DMK/data/workspaces/dk-add2/main/00_playground/.bootstrap-incomplete" ] \
+   && grep -qx '  - s-dk4' "$DMK/data/workspaces/dk-add2/main/HANDOFF.md" \
+   && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-add2/workspace.json; then
+  ok "dir-mode ctx-init --on killed after git add is finished by next ctx-start"
+else bad "dk4 pre=$pre_ok krc=$krc rc=$rc st=[$st4] out=[$(head -5 <<<"$out")]"; fi
+
+# Second topic killed after git add in existing workspace with dirty AGENTS.md
+echo "pending ws edit" >> "$DMK/data/workspaces/dk-add1/AGENTS.md"
+kill_on "$DK3" commit --topic b
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.commit" ] && git -C "$DMK/data" status --porcelain -- workspaces/dk-add1/b | grep -q '^A' && pre_ok=1
+out=$(cd "$DK3" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk3b --topic b 2>&1); rc=$?
+st5=$(dm_clean workspaces/dk-add1/b | grep -vxF " M workspaces/dk-add1/b/HANDOFF.md" || true)
+st_ag=$(dm_clean workspaces/dk-add1/AGENTS.md)
+if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-add1/b" ] \
+   && [ -z "$st5" ] && [ "$st_ag" = " M workspaces/dk-add1/AGENTS.md" ] \
+   && [ ! -e "$DMK/data/workspaces/dk-add1/b/00_playground/.bootstrap-incomplete" ] \
+   && grep -qx '  - s-dk3b' "$DMK/data/workspaces/dk-add1/b/HANDOFF.md"; then
+  ok "dir-mode second topic killed after git add finishes via ctx-start --topic without sweeping AGENTS.md edit"
+else bad "dk5 pre=$pre_ok krc=$krc rc=$rc st=[$st5] ag=[$st_ag] out=[$(head -5 <<<"$out")]"; fi
+
+# Nested ctx-init --on --nested killed between mv and ln resumes on rerun
+mkdir -p "$DK3/child"
+kill_on "$DK3/child" before --nested
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ ! -L "$DK3/child/.agent-context" ] && [ -d "$DMK/data/workspaces/dk-add1-child/main" ] && pre_ok=1
+out=$(cd "$DK3/child" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-init" --on 2>&1); rc=$?
+if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && ! grep -q 'confirm nested workspace' <<<"$out" \
+   && [ "$(readlink "$DK3/child/.agent-context")" = "$DMK/data/workspaces/dk-add1-child" ] \
+   && [ -z "$(dm_clean workspaces/dk-add1-child)" ] \
+   && [ ! -e "$DMK/data/workspaces/dk-add1-child/main/00_playground/.bootstrap-incomplete" ]; then
+  ok "nested dir-mode ctx-init --on killed before ln resumes without re-prompting"
+else bad "dk6 pre=$pre_ok krc=$krc rc=$rc out=[$out] st=[$(dm_clean workspaces/dk-add1-child)]"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

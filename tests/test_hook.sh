@@ -284,7 +284,11 @@ CK=$S/codek; mkcode "$CK"
 mv "$CK/.githooks/pre-commit" "$CK/.githooks/pre-commit.real"
 cat >"$CK/.githooks/pre-commit" <<EOF
 #!/bin/sh
-if [ -f "$S/kill.commit" ]; then rm -f "$S/kill.commit"; kill -TERM 0; fi
+if [ -f "$S/kill.commit" ]; then
+  sig=\$(cat "$S/kill.commit")
+  rm -f "$S/kill.commit"
+  kill -"\${sig:-TERM}" 0
+fi
 exec "\$(dirname "\$0")/pre-commit.real" "\$@"
 EOF
 REAL_LN=$(command -v ln)
@@ -303,7 +307,7 @@ EOF
 chmod +x "$CK/.githooks/pre-commit" "$S/shim/ln"
 # kill_start <worktree> <sid> <signal> <before|after|commit>
 kill_start() {
-  if [ "$4" = commit ]; then : >"$S/kill.commit"; else echo "$3 $4" >"$S/kill.ln"; fi
+  if [ "$4" = commit ]; then echo "$3" >"$S/kill.commit"; else echo "$3 $4" >"$S/kill.ln"; fi
   out=$(agy "$2" "$1" | PATH="$S/shim:$PATH" "$CK/bin/ctx-hook" antigravity 2>"$S/hook.err"); rc=$?
   [ $rc -eq 0 ] && [ "$out" = "{}" ] && [ ! -e "$S/kill.ln" ] && [ ! -e "$S/kill.commit" ] \
     || echo "hook rc=$rc [$out] $(cat "$S/hook.err")"
@@ -373,6 +377,20 @@ errs=$(resumed "$HOME/wt-kc/c" k-com c sid-kc workspaces/k-com)
 if [ -z "$pre$errs" ]; then
   ok "SIGTERM in the bootstrap commit of a new workspace is finished by the next ctx-start"
 else bad "kill in commit: $pre $errs"; fi
+
+# SIGKILL inside the bootstrap commit of a new workspace leaves .git/index.lock and next-index-*.lock.
+git init -q -b main "$HOME/k-com9" && git -C "$HOME/k-com9" commit -q --allow-empty -m init
+git -C "$HOME/k-com9" worktree add -q -b c9 "$HOME/wt-kc9/c9"
+pre=$(kill_start "$HOME/wt-kc9/c9" sid-kc9 KILL commit)
+lastlog | grep -q ' antigravity fail rc=-9 ' && [ -L "$HOME/wt-kc9/c9/.agent-context" ] \
+  && [ -f "$S/data/.git/index.lock" ] || pre="$pre state: $(lastlog) lock=$([ -f "$S/data/.git/index.lock" ] && echo yes || echo no)"
+errs=$(resumed "$HOME/wt-kc9/c9" k-com9 c9 sid-kc9 workspaces/k-com9)
+left_locks=$(find "$S/data/.git" -maxdepth 1 -name '*.lock' ! -name 'ctx*.lock')
+[ -z "$left_locks" ] || errs="$errs locks=[$left_locks]"
+[ ! -e "$S/data/.git/ctx-git.in-progress" ] || errs="$errs marker-left"
+if [ -z "$pre$errs" ]; then
+  ok "SIGKILL in the bootstrap commit clears stale index.lock and finishes on the next ctx-start"
+else bad "sigkill in commit: $pre $errs"; fi
 
 # SIGTERM before the link of a new workspace. The rerun finishes from the marker and commits the
 # workspace files, skipping an ignored one that git add would refuse.

@@ -426,5 +426,113 @@ if [ $rcm3 -ne 0 ] && [ $rcm4 -ne 0 ] && [ "$(readlink "$MVB/.agent-context")" =
   ok "broken mvf-2 link to another workspace stops on ctx-start and ctx-status"
 else bad "wrong ws rc=$rcm3/$rcm4 link=[$(readlink "$MVB/.agent-context")] $(cat "$S/mv3.out" "$S/mv3.err" "$S/mv4.out" "$S/mv4.err")"; fi
 
+# Interrupted --existing keep (<name>-N) between mv/ln or ln/commit resumes cleanly without repeating B5
+KK=$S/kkeep
+mkdir -p "$KK/code" "$KK/data" "$KK/shim"
+cp -R "$(dirname "$B")/bin" "$(dirname "$B")/_template_workspace" "$(dirname "$B")/_template_branch_lite" \
+  "$(dirname "$B")/.githooks" "$KK/code/"
+git init -q -b main "$KK/data" && git -C "$KK/data" commit -q --allow-empty -m seed
+ln -s "$KK/data" "$KK/code/.context"
+mv "$KK/code/.githooks/pre-commit" "$KK/code/.githooks/pre-commit.real"
+cat >"$KK/code/.githooks/pre-commit" <<EOF
+#!/bin/sh
+if [ -f "$KK/kill.commit" ]; then rm -f "$KK/kill.commit"; kill -TERM 0; fi
+exec "\$(dirname "\$0")/pre-commit.real" "\$@"
+EOF
+REAL_LN=$(command -v ln)
+cat >"$KK/shim/ln" <<EOF
+#!/bin/sh
+case "\$*" in *"/.agent-context")
+  if [ -f "$KK/kill.ln" ]; then
+    read -r sig when <"$KK/kill.ln"; rm -f "$KK/kill.ln"
+    [ "\$when" = before ] || "$REAL_LN" "\$@"
+    kill -"\$sig" 0
+  fi ;;
+esac
+exec "$REAL_LN" "\$@"
+EOF
+chmod +x "$KK/code/.githooks/pre-commit" "$KK/shim/ln"
+kk_start() {
+  local d=$1
+  shift
+  (cd "$d" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$KK/code/bin/ctx-start" "$@" >"$S/kk.out" 2>"$S/kk.err")
+  kkrc=$?
+  kkout=$(cat "$S/kk.out")
+}
+kk_kill() {
+  local d=$1 when=$2
+  shift 2
+  if [ "$when" = commit ]; then : >"$KK/kill.commit"; else printf 'TERM %s\n' "$when" >"$KK/kill.ln"; fi
+  (cd "$d" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY PATH="$KK/shim:$PATH" \
+    python3 -c 'import subprocess, sys; p = subprocess.Popen(sys.argv[1:], start_new_session=True); sys.exit(p.wait())' \
+    "$KK/code/bin/ctx-start" "$@" >/dev/null 2>&1)
+  krc=$?
+}
+KW=$KK/data/workspaces/repo
+K1=$S/kk1/kp; K2=$S/kk2/kp; K3=$S/kk3/kp
+git -C "$P" worktree add -q -b kp-1 "$K1" main
+kk_start "$K1" --session kk-1
+git -C "$KK/data" add -A && git -C "$KK/data" commit -q -m kk1
+
+# Create kp-2 and kp-3 for K2, then archive kp-2 so --existing keep allocates kp-2 (lower than kp-3)
+git -C "$P" worktree add -q -b kp-2 "$K2" main
+kk_start "$K2" --session kk-2 --existing keep
+rm -f "$K2/.agent-context"
+kk_start "$K2" --session kk-3 --existing keep
+git -C "$KK/data" add -A && git -C "$KK/data" commit -q -m kk23
+(cd /tmp && env -u Z_AGENT_CONTEXT "$KK/code/bin/ctx-archive" -w repo kp-2 --abandoned >/dev/null 2>&1)
+rm -f "$K2/.agent-context"
+
+# Killed between mv and ln even with kp-3 present for the same checkout
+kk_kill "$K2" before --session kk-4 --existing keep
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$KK/kill.ln" ] && [ ! -L "$K2/.agent-context" ] \
+  && [ -f "$KW/kp-2/00_playground/.bootstrap-incomplete" ] && pre_ok=1
+# Another unlinked checkout must not steal K2's pending kp-2
+git -C "$P" worktree add -q -b kp-3 "$K3" main
+kk_start "$K3" --session kk-other
+other_ok=0
+[ $kkrc -eq 0 ] && [ "$(first "$kkout")" = "ctx-start: choose how to handle existing context (repo/kp, different branch)" ] \
+  && grep -qF '(kp-4)' <<<"$kkout" && [ ! -L "$K3/.agent-context" ] \
+  && [ -f "$KW/kp-2/00_playground/.bootstrap-incomplete" ] && other_ok=1
+kk_start "$K2" --session kk-4
+st_k2=$(git -C "$KK/data" status --porcelain -- workspaces/repo/kp-2 | grep -vxF " M workspaces/repo/kp-2/HANDOFF.md" || true)
+if [ $pre_ok -eq 1 ] && [ $other_ok -eq 1 ] && [ $kkrc -eq 0 ] \
+   && [ "$(first "$kkout")" = "ctx-start: repo/kp-2" ] \
+   && grep -qxF "ctx-init: $KW/kp-2 (finishing an interrupted bootstrap)" <<<"$kkout" \
+   && [ "$(readlink "$K2/.agent-context")" = "$KW/kp-2" ] \
+   && [ ! -e "$KW/kp-2/00_playground/.bootstrap-incomplete" ] && [ -z "$st_k2" ]; then
+  ok "--existing keep killed before ln resumes kp-2 via ctx-start without B5 or cross-checkout theft"
+else bad "keep before ln pre=$pre_ok other=$other_ok rc=$kkrc st=[$st_k2] out=[$(head -5 <<<"$kkout")]"; fi
+
+# Retrying ctx-start --existing keep after kill before ln finishes kp-4
+git -C "$KK/data" add -A && git -C "$KK/data" commit -q -m kk-resumed
+kk_kill "$K3" before --session kk-5 --existing keep
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$KK/kill.ln" ] && [ ! -L "$K3/.agent-context" ] \
+  && [ -f "$KW/kp-4/00_playground/.bootstrap-incomplete" ] && pre_ok=1
+kk_start "$K3" --session kk-5 --existing keep
+st_k4=$(git -C "$KK/data" status --porcelain -- workspaces/repo/kp-4 | grep -vxF " M workspaces/repo/kp-4/HANDOFF.md" || true)
+if [ $pre_ok -eq 1 ] && [ $kkrc -eq 0 ] && [ "$(first "$kkout")" = "ctx-start: repo/kp-4" ] \
+   && [ "$(readlink "$K3/.agent-context")" = "$KW/kp-4" ] && [ ! -e "$KW/kp-5" ] \
+   && [ ! -e "$KW/kp-4/00_playground/.bootstrap-incomplete" ] && [ -z "$st_k4" ]; then
+  ok "retrying ctx-start --existing keep after kill before ln finishes kp-4 cleanly"
+else bad "keep retry before ln pre=$pre_ok rc=$kkrc st=[$st_k4] out=[$(head -5 <<<"$kkout")]"; fi
+
+# Killed during commit after ln, then retried with --existing keep
+K4=$S/kk4/kp
+git -C "$P" worktree add -q -b kp-4b "$K4" main
+kk_kill "$K4" commit --session kk-6 --existing keep
+pre_ok=0
+[ $krc -ne 0 ] && [ ! -e "$KK/kill.commit" ] && [ "$(readlink "$K4/.agent-context")" = "$KW/kp-5" ] \
+  && git -C "$KK/data" status --porcelain -- workspaces/repo/kp-5 | grep -q '^A' && pre_ok=1
+kk_start "$K4" --session kk-6 --existing keep
+st_k5=$(git -C "$KK/data" status --porcelain -- workspaces/repo/kp-5 | grep -vxF " M workspaces/repo/kp-5/HANDOFF.md" || true)
+if [ $pre_ok -eq 1 ] && [ $kkrc -eq 0 ] && [ "$(first "$kkout")" = "ctx-start: repo/kp-5" ] \
+   && [ "$(readlink "$K4/.agent-context")" = "$KW/kp-5" ] && [ ! -e "$KW/kp-6" ] \
+   && [ ! -e "$KW/kp-5/00_playground/.bootstrap-incomplete" ] && [ -z "$st_k5" ]; then
+  ok "--existing keep killed during commit finishes cleanly on retry with --existing keep"
+else bad "keep kill commit pre=$pre_ok rc=$kkrc st=[$st_k5] out=[$(head -5 <<<"$kkout")]"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

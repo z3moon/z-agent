@@ -270,8 +270,7 @@ ctx_hooks_path() {
 CTX_DATA_EXCLUDES='**/00_playground/*
 !**/00_playground/shared/'
 
-# A new worktree context holds this file with its checkout path until the bootstrap commit lands.
-# Playground files are never committed.
+# A new context keeps this marker with its root path until the bootstrap commit lands.
 CTX_PENDING=00_playground/.bootstrap-incomplete
 
 # Returns ok, unset, stale (another or moved z-agent clone's .githooks), or custom.
@@ -376,11 +375,119 @@ ctx_git_commit_scoped() {
   ctx_warn_standalone_remote
 
   python3 - "$CTX_DATA" "$@" <<'PY'
-import fcntl, subprocess, sys, time
+import fcntl, os, subprocess, sys, time
 
 root, scope, msg = sys.argv[1:4]
 scopes = [":(literal)" + p for p in [scope] + sys.argv[4:]]
 git = ["git", "-C", root]
+git_dir = os.path.join(root, ".git")
+index_lock = os.path.join(git_dir, "index.lock")
+marker = os.path.join(git_dir, "ctx-git.in-progress")
+try:
+    lock_wait = float(os.environ.get("CTX_INDEX_LOCK_WAIT", "2"))
+    if lock_wait < 0:
+        lock_wait = 2.0
+except ValueError:
+    lock_wait = 2.0
+
+
+def pid_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def remove_quiet(path):
+    try:
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
+def lock_matches_marker(m_mtime):
+    try:
+        l_mtime = os.stat(index_lock).st_mtime
+    except OSError:
+        return False
+    return (m_mtime - 2.0) <= l_mtime <= (m_mtime + 60.0)
+
+
+def read_marker_pid():
+    try:
+        with open(marker) as mf:
+            for line in mf:
+                if line.startswith("git_pid="):
+                    return int(line.split("=", 1)[1].strip())
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def recover_ctx_lock():
+    if not os.path.exists(marker):
+        return
+    try:
+        m_mtime = os.stat(marker).st_mtime
+    except OSError:
+        return
+    git_pid = read_marker_pid()
+    if git_pid:
+        end = time.time() + lock_wait
+        while pid_alive(git_pid):
+            if time.time() >= end:
+                sys.exit("ctx: git process %d from a previous ctx commit is still running in %s. Retry shortly." % (git_pid, root))
+            time.sleep(0.1)
+    elif os.path.exists(index_lock):
+        # Wait briefly in case a prior run died right after Popen before writing git_pid.
+        end = time.time() + min(lock_wait, 0.5)
+        while os.path.exists(index_lock) and time.time() < end:
+            time.sleep(0.1)
+    if os.path.exists(index_lock) and lock_matches_marker(m_mtime):
+        if remove_quiet(index_lock):
+            sys.stderr.write("ctx: removed stale index.lock from an interrupted ctx commit\n")
+    if git_pid:
+        remove_quiet(os.path.join(git_dir, "next-index-%d.lock" % git_pid))
+    remove_quiet(marker)
+
+
+def wait_foreign_lock():
+    if not os.path.exists(index_lock):
+        return
+    end = time.time() + lock_wait
+    while os.path.exists(index_lock) and time.time() < end:
+        time.sleep(0.1)
+    if os.path.exists(index_lock):
+        sys.exit("ctx: %s exists (not from an interrupted ctx commit).\n"
+                 "  Another git process may be running in %s. Wait for it to finish, or if no git process is running, remove the stale lock and retry:\n"
+                 "    rm -f %s" % (index_lock, root, index_lock))
+
+
+def run_git_locked(args, check=True):
+    with open(marker, "w") as mf:
+        mf.write("parent=%d\n" % os.getpid())
+    m_mtime = os.stat(marker).st_mtime
+    p = subprocess.Popen(git + args)
+    with open(marker, "w") as mf:
+        mf.write("parent=%d\ngit_pid=%d\n" % (os.getpid(), p.pid))
+    m_mtime = os.stat(marker).st_mtime
+    rc = p.wait()
+    if rc < 0:
+        # Remove lock files left by our child git when a fatal signal killed it.
+        if lock_matches_marker(m_mtime):
+            remove_quiet(index_lock)
+        remove_quiet(os.path.join(git_dir, "next-index-%d.lock" % p.pid))
+    remove_quiet(marker)
+    if check and rc != 0:
+        raise subprocess.CalledProcessError(rc, git + args)
+    return rc
+
 
 with open(root + "/.git/ctx.lock", "w") as lock:
     deadline = time.time() + 30
@@ -394,26 +501,28 @@ with open(root + "/.git/ctx.lock", "w") as lock:
                          "  Another worktree session may be saving. Retry shortly, and report to the user if it persists." % root)
             time.sleep(0.2)
     try:
-        status = subprocess.run(git + ["status", "--porcelain", "--"] + scopes, check=True,
+        recover_ctx_lock()
+        status = subprocess.run(git + ["--no-optional-locks", "status", "--porcelain", "--"] + scopes, check=True,
                                 stdout=subprocess.PIPE, universal_newlines=True).stdout
         if not status.strip():
             print("ctx-save: no changes (%s)" % scope)
         else:
+            wait_foreign_lock()
             committed = False
             try:
-                subprocess.run(git + ["add", "-A", "--"] + scopes, check=True)
+                run_git_locked(["add", "-A", "--"] + scopes)
                 # Staging can cancel out a prior staged add or edit, so skip commit when nothing differs.
                 diff = subprocess.run(git + ["diff", "--cached", "--quiet", "--"] + scopes)
                 if diff.returncode == 0:
                     print("ctx-save: no changes (%s)" % scope)
                 elif diff.returncode == 1:
-                    subprocess.run(git + ["commit", "-q", "-m", msg, "--"] + scopes, check=True)
+                    run_git_locked(["commit", "-q", "-m", msg, "--"] + scopes)
                     committed = True
                 else:
                     raise subprocess.CalledProcessError(diff.returncode, diff.args)
             except subprocess.CalledProcessError:
                 # Unstage under the lock so a rejected commit leaves the shared index as it was.
-                subprocess.run(git + ["reset", "-q", "--"] + scopes)
+                run_git_locked(["reset", "-q", "--"] + scopes, check=False)
                 raise
             if committed:
                 head = subprocess.run(git + ["log", "-1", "--format=%h %s"], check=True,
@@ -576,37 +685,55 @@ ctx_resolve() {
       fi
     fi
   elif [ ! -e "$link" ] && [ -d "$CTX_WS_DIR" ]; then
-    # Without a symlink, look up kept <name>-N contexts from HANDOFF so git clean -fdx does not hide them.
-    for d in "$CTX_WS_DIR/$base"-*; do
-      [ -f "$d/HANDOFF.md" ] || continue
-      if ctx_is_kept_name "${d##*/}" "$base"; then
-        has_kept=1
+    # Resume this checkout's unfinished bootstrap before scoring kept HANDOFFs.
+    for d in "$CTX_WS_DIR/$base" "$CTX_WS_DIR/$base"-*; do
+      [ -f "$d/$CTX_PENDING" ] && [ -f "$d/HANDOFF.md" ] || continue
+      dn="${d##*/}"
+      if [ "$dn" != "$base" ] && ! ctx_is_kept_name "$dn" "$base"; then
+        continue
+      fi
+      [ -z "$(ctx_fm_get "$d/HANDOFF.md" topic)" ] || continue
+      if [ "$(<"$d/$CTX_PENDING")" = "$CTX_WORKTREE" ]; then
+        best="$dn"
         break
       fi
     done
-    if [ -n "$has_kept" ]; then
-      host="$(hostname)"
-      real="$(cd "$CTX_WORKTREE" && pwd -P)"
-      cur="$(git -C "$CTX_WORKTREE" symbolic-ref --short -q HEAD 2>/dev/null)" || cur=""
-      for d in "$CTX_WS_DIR/$base" "$CTX_WS_DIR/$base"-*; do
+    if [ -n "$best" ]; then
+      CTX_BRANCH_DIR="$best"
+    else
+      # Without a symlink, look up kept <name>-N contexts from HANDOFF so git clean -fdx does not hide them.
+      for d in "$CTX_WS_DIR/$base"-*; do
         [ -f "$d/HANDOFF.md" ] || continue
-        dn="${d##*/}"
-        if [ "$dn" = "$base" ]; then
-          num=0
-        elif ctx_is_kept_name "$dn" "$base"; then
-          num="${dn#"$base"-}"
-        else
-          continue
-        fi
-        ctx_match_handoff "$d/HANDOFF.md" "$CTX_WORKTREE" "$real" "$host" "$cur" || continue
-        score=0
-        [ -z "$CTX_MATCH_WT" ] || score=$((score + 2))
-        [ -z "$CTX_MATCH_BRANCH" ] || score=$((score + 1))
-        if [ "$score" -gt "$best_score" ] || { [ "$score" -eq "$best_score" ] && [ "$score" -gt 0 ] && [ "$num" -gt "$best_num" ]; }; then
-          best="$dn" best_score="$score" best_num="$num"
+        if ctx_is_kept_name "${d##*/}" "$base"; then
+          has_kept=1
+          break
         fi
       done
-      [ -z "$best" ] || CTX_BRANCH_DIR="$best"
+      if [ -n "$has_kept" ]; then
+        host="$(hostname)"
+        real="$(cd "$CTX_WORKTREE" && pwd -P)"
+        cur="$(git -C "$CTX_WORKTREE" symbolic-ref --short -q HEAD 2>/dev/null)" || cur=""
+        for d in "$CTX_WS_DIR/$base" "$CTX_WS_DIR/$base"-*; do
+          [ -f "$d/HANDOFF.md" ] || continue
+          [ ! -f "$d/$CTX_PENDING" ] || continue
+          dn="${d##*/}"
+          if [ "$dn" = "$base" ]; then
+            num=0
+          elif ctx_is_kept_name "$dn" "$base"; then
+            num="${dn#"$base"-}"
+          else
+            continue
+          fi
+          ctx_match_handoff "$d/HANDOFF.md" "$CTX_WORKTREE" "$real" "$host" "$cur" || continue
+          score=0
+          [ -z "$CTX_MATCH_WT" ] || score=$((score + 2))
+          [ -z "$CTX_MATCH_BRANCH" ] || score=$((score + 1))
+          if [ "$score" -gt "$best_score" ] || { [ "$score" -eq "$best_score" ] && [ "$score" -gt 0 ] && [ "$num" -gt "$best_num" ]; }; then
+            best="$dn" best_score="$score" best_num="$num"
+          fi
+        done
+        [ -z "$best" ] || CTX_BRANCH_DIR="$best"
+      fi
     fi
   fi
   CTX_DIR="$CTX_WS_DIR/$CTX_BRANCH_DIR"

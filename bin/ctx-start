@@ -50,6 +50,7 @@ if ctx_is_linked_worktree; then
   [ -z "$TOPIC" ] || die "worktrees do not use topics (--topic $TOPIC): $PWD"
   WLINK="$(ctx_worktree_root)/.agent-context"
   INIT=""
+  INIT_EXISTING="$EXISTING"
   if [ ! -e "$WLINK" ]; then
     # Ask the user on a same-name worktree context (B5) or an archived context of this checkout.
     # Let ctx-init fail on topic or non-context collisions, or finish this checkout's interrupted bootstrap.
@@ -68,8 +69,9 @@ if ctx_is_linked_worktree; then
   elif [ -e "$WLINK/$CTX_PENDING" ]; then
     # The first start was killed before its bootstrap commit, for example by the hook timeout.
     INIT=1
+    INIT_EXISTING=""
   fi
-  if [ -n "$INIT" ] && ! INIT_OUT="$(CTX_NO_STANDALONE_WARN=1 "$CTX_BIN/ctx-init" ${EXISTING:+--existing "$EXISTING"} 2>&1)"; then
+  if [ -n "$INIT" ] && ! INIT_OUT="$(CTX_NO_STANDALONE_WARN=1 "$CTX_BIN/ctx-init" ${INIT_EXISTING:+--existing "$INIT_EXISTING"} 2>&1)"; then
     printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
     exit 1
   fi
@@ -134,6 +136,12 @@ else
       REBIND_INFO="$(printf '%s\t%s' "$REBIND_FROM" "$CTX_WS")"
       MODE=rebind NAME="$CTX_WS" LINK="$CTX_ROOT/.agent-context" CTX_DIR="$CTX_WS_DIR"
     else
+      if [ -e "$CTX_WS_DIR/$TARGET/$CTX_PENDING" ]; then
+        if ! INIT_OUT="$(CTX_NO_STANDALONE_WARN=1 "$CTX_BIN/ctx-init" --on --topic "$TARGET" 2>&1)"; then
+          printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
+          exit 1
+        fi
+      fi
       MODE=dir NAME="$CTX_WS/$TARGET" LINK="$CTX_ROOT/.agent-context/$TARGET" CTX_DIR="$CTX_WS_DIR/$TARGET"
     fi
   fi
