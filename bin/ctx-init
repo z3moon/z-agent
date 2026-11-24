@@ -358,6 +358,8 @@ if [ -n "$COMMIT" ]; then
   fi
   ctx_git_commit_scoped "workspaces/$CTX_WS/${CTX_DIR##*/}" "$CTX_WS/${CTX_DIR##*/}: bootstrap" \
     ${WS_FILES[@]+"${WS_FILES[@]}"} >/dev/null
+else
+  ctx_warn_standalone_remote
 fi
 
 if [ -z "$MODE" ]; then

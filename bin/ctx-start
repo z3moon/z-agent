@@ -69,7 +69,7 @@ if ctx_is_linked_worktree; then
     # The first start was killed before its bootstrap commit, for example by the hook timeout.
     INIT=1
   fi
-  if [ -n "$INIT" ] && ! INIT_OUT="$("$CTX_BIN/ctx-init" ${EXISTING:+--existing "$EXISTING"} 2>&1)"; then
+  if [ -n "$INIT" ] && ! INIT_OUT="$(CTX_NO_STANDALONE_WARN=1 "$CTX_BIN/ctx-init" ${EXISTING:+--existing "$EXISTING"} 2>&1)"; then
     printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
     exit 1
   fi
@@ -139,10 +139,13 @@ else
   fi
 fi
 
+STANDALONE_REMOTE="$(ctx_standalone_remote || true)"
+
 exec python3 - "$CTX_BIN" "$SID" "$BUDGET_BYTES" "$BUDGET_LINES" "$NAME" "$LINK" "$CTX_DIR" "$CTX_STRATEGY" \
-    "$INIT_OUT" "$MODE" "$TARGET" "$TABLE" "$SAME" "$REBIND_INFO" "$DIRTY" <<'PY'
+    "$INIT_OUT" "$MODE" "$TARGET" "$TABLE" "$SAME" "$REBIND_INFO" "$DIRTY" "$STANDALONE_REMOTE" <<'PY'
 import os, re, subprocess, sys, tempfile, time
-bin_dir, sid, budget_b, budget_l, name, link, ctx_dir, strategy, init, mode, topic, table, same, rebind_info, dirty = sys.argv[1:16]
+(bin_dir, sid, budget_b, budget_l, name, link, ctx_dir, strategy, init, mode,
+ topic, table, same, rebind_info, dirty, standalone_remote) = sys.argv[1:17]
 budget_b, budget_l = int(budget_b), int(budget_l)
 
 
@@ -194,7 +197,12 @@ try:
             out, _ = ws_proc.communicate()
             ws, ok_ws = out.decode("utf-8", "replace"), ws_proc.returncode == 0
             ws_proc = None
-        status, ok_status = run("ctx-status", *topic_arg, env=child_env)
+        status_env = child_env
+        if standalone_remote:
+            # Suppress child warnings because ctx-start prints this once in its header.
+            status_env = dict(child_env if child_env is not None else os.environ)
+            status_env["CTX_NO_STANDALONE_WARN"] = "1"
+        status, ok_status = run("ctx-status", *topic_arg, env=status_env)
     if ws_proc is not None:
         out, _ = ws_proc.communicate()
         ws, ok_ws = out.decode("utf-8", "replace"), ws_proc.returncode == 0
@@ -208,10 +216,15 @@ finally:
 # Prefer the symlink path so tools that restrict reads outside the workspace can open files cleanly.
 # Fall back to the resolved path when the symlink points somewhere else.
 base, warn = link, ""
+code_dir = os.path.dirname(bin_dir)
 if os.path.realpath(link) != os.path.realpath(ctx_dir):
     base = ctx_dir
     target = os.readlink(link) if os.path.islink(link) else "a non-symlink directory"
     warn = "⚠ %s points to %s. Paths below use the resolved context. Notify the user.\n" % (link, target)
+if standalone_remote:
+    warn += ("⚠ Context is stored in the code repo (%s), which has git remote %s. "
+             "Private context commits could be pushed there. Separate it with: %s/ctx-setup --context <path>\n"
+             % (code_dir, standalone_remote, bin_dir))
 pg = os.path.join(base, "00_playground")
 safe_sid = re.sub(r"[^A-Za-z0-9._-]", "_", sid).lstrip(".")[:80] if sid else ""
 
@@ -223,7 +236,6 @@ def spill_path(kind):
 head = ["ctx-start: %s\n" % name, warn]
 head += [t.rstrip("\n") + "\n" for t in (init, session) if t]
 handoff = os.path.join(base, "HANDOFF.md")
-code_dir = os.path.dirname(bin_dir)
 if os.path.isfile(os.path.join(strategy, "STRATEGY.md")):
     custom_p = os.path.join(strategy, "principles.md")
     core_p = os.path.join(code_dir, "_template_strategy", "principles.md")

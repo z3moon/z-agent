@@ -335,6 +335,36 @@ ctx_wire_data_repo() {
   ctx_wire_excludes
 }
 
+# Describe configured remotes when standalone mode stores context in the code repo.
+ctx_standalone_remote() {
+  [ "$CTX_DATA" = "$CTX_CODE" ] && [ -e "$CTX_DATA/.git" ] || return 1
+  local remotes first="" url="" count=0 r
+  remotes="$(git -C "$CTX_DATA" remote 2>/dev/null || true)"
+  [ -n "$remotes" ] || return 1
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    count=$((count + 1))
+    [ "$r" != origin ] || first="$r"
+    [ -n "$first" ] || first="$r"
+  done <<<"$remotes"
+  [ -n "$first" ] || return 1
+  url="$(git -C "$CTX_DATA" remote get-url "$first" 2>/dev/null || true)"
+  if [ "$count" -gt 1 ]; then
+    printf '%s%s (+%d more)\n' "$first" "${url:+ ($url)}" "$((count - 1))"
+  else
+    printf '%s%s\n' "$first" "${url:+ ($url)}"
+  fi
+}
+
+# Warn on stderr before writing context into a standalone code repo with a remote.
+ctx_warn_standalone_remote() {
+  [ -z "${CTX_NO_STANDALONE_WARN-}" ] || return 0
+  local remote
+  remote="$(ctx_standalone_remote)" || return 0
+  printf 'ctx: warning: context is stored in the code repo (%s), which has git remote %s. Private context commits could be pushed there. Separate it with: %s/ctx-setup --context <path>\n' \
+    "$CTX_CODE" "$remote" "$CTX_BIN" >&2
+}
+
 # Scoped commit (ctx_git_commit_scoped <repo-rel-path> <message> [extra-paths...]).
 # Multiple worktree sessions share one data repo and index, so both add and commit take pathspecs
 # and serialize via fcntl.flock (flock(1) is missing on macOS; kernel releases on crash).
@@ -343,6 +373,7 @@ ctx_wire_data_repo() {
 ctx_git_commit_scoped() {
   [ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
   ctx_require_git_identity
+  ctx_warn_standalone_remote
 
   python3 - "$CTX_DATA" "$@" <<'PY'
 import fcntl, subprocess, sys, time

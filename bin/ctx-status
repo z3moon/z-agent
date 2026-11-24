@@ -20,9 +20,12 @@ else
   WIRED=no
 fi
 
+STANDALONE_REMOTE=""
+[ -n "${CTX_NO_STANDALONE_WARN-}" ] || STANDALONE_REMOTE="$(ctx_standalone_remote || true)"
+
 exec python3 - "$CTX_BIN" "$CTX_DATA" "$CTX_STRATEGY" "$CTX_MODE" "$CTX_WS" "$CTX_WS_DIR" \
     "$CTX_BRANCH_DIR" "$CTX_DIR" "${CTX_TOPIC-}" "${CTX_ROOT-}" "${CTX_WORKTREE-}" \
-    "${CTX_CHECKOUT-}" "$REPO" "$WIRED" <<'PY'
+    "${CTX_CHECKOUT-}" "$REPO" "$WIRED" "$STANDALONE_REMOTE" <<'PY'
 import datetime
 import glob
 import json
@@ -32,7 +35,7 @@ import subprocess
 import sys
 
 (bin_dir, data_dir, strategy_dir, mode, ws, ws_dir, branch_dir, ctx_dir,
- topic, root, worktree, checkout, repo, wired) = sys.argv[1:15]
+ topic, root, worktree, checkout, repo, wired, standalone_remote) = sys.argv[1:16]
 
 sys.path.insert(0, bin_dir)
 import _ctx_decisions  # noqa: E402
@@ -311,6 +314,9 @@ if wired == "custom":
     warn.append("core.hooksPath is set to a custom path, so the 5MB pre-commit guard may not run. Run ctx-setup for details.")
 elif wired != "ok":
     warn.append("Data repo wiring (core.hooksPath, playground exclude) is missing. The 5MB pre-commit guard may not run. Run ctx-init again.")
+if standalone_remote:
+    warn.append("Context is stored in the code repo (%s), which has git remote %s. Private context commits could be pushed there. Run %s/ctx-setup --context <path>."
+                % (data_dir, standalone_remote, bin_dir))
 
 for w in warn:
     print("  ⚠ " + w)

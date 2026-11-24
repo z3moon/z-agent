@@ -228,10 +228,12 @@ git init -q -b main "$C_FB" && git -C "$C_FB" commit -q --allow-empty -m seed
 git -C "$H/proj" worktree add -q -b fb "$S/wts/fb" main
 W_FB=$S/wts/fb
 D_FB=$C_FB/workspaces/proj/fb
-out_fb1=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-init" 2>&1); rc_fb1=$?
+out_fb1=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-init" 2>"$S/fb1.err"); rc_fb1=$?
 echo tmp > "$D_FB/00_playground/tmp.txt"; echo keep > "$D_FB/00_playground/shared/keep.txt"
-out_fb2=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-save" "fallback save" 2>&1); rc_fb2=$?
+out_fb2=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-save" "fallback save" 2>"$S/fb2.err"); rc_fb2=$?
 out_fb3=$(HOME=$H "$C_FB/bin/ctx-setup" 2>&1)
+out_fb4=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-start" --session fb-1 2>"$S/fb4.err"); rc_fb4=$?
+out_fb5=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-status" 2>"$S/fb5.err"); rc_fb5=$?
 files_fb=$(git -C "$C_FB" show --name-only --format= HEAD)
 if [ $rc_fb1 -eq 0 ] && [ $rc_fb2 -eq 0 ] \
    && grep -qx 'workspaces/proj/fb/00_playground/shared/keep.txt' <<<"$files_fb" \
@@ -242,6 +244,117 @@ if [ $rc_fb1 -eq 0 ] && [ $rc_fb2 -eq 0 ] \
   ok "standalone code repo excludes playground via info/exclude"
 else
   bad "standalone playground exclude rc=$rc_fb1/$rc_fb2 files=[$files_fb] $out_fb1 $out_fb2 $out_fb3"
+fi
+if [ $rc_fb4 -eq 0 ] && [ $rc_fb5 -eq 0 ] \
+   && [ ! -s "$S/fb1.err" ] && [ ! -s "$S/fb2.err" ] && [ ! -s "$S/fb4.err" ] && [ ! -s "$S/fb5.err" ] \
+   && ! grep -q 'git remote' <<<"$out_fb1$out_fb2$out_fb3$out_fb4$out_fb5"; then
+  ok "standalone code repo without git remote emits no remote warning"
+else
+  bad "standalone no-remote noise rc=$rc_fb4/$rc_fb5 err=[$(cat "$S/fb1.err" "$S/fb2.err" "$S/fb4.err" "$S/fb5.err")]"
+fi
+
+# Standalone mode with a configured git remote emits non-blocking warnings everywhere context is used
+C_REM=$S/c_remote; mkcode "$C_REM"
+git init -q -b main "$C_REM" && git -C "$C_REM" commit -q --allow-empty -m seed
+git -C "$C_REM" remote add origin https://example.com/org/z-agent.git
+git -C "$H/proj" worktree add -q -b rem1 "$S/wts/rem1" main
+git -C "$H/proj" worktree add -q -b rem2 "$S/wts/rem2" main
+W_R1=$S/wts/rem1; W_R2=$S/wts/rem2
+out_ri=$(cd "$W_R1" && HOME=$H "$C_REM/bin/ctx-init" 2>"$S/ri.err"); rc_ri=$?
+err_ri=$(cat "$S/ri.err")
+printf 'note\n' >> "$C_REM/workspaces/proj/rem1/HANDOFF.md"
+out_rs=$(cd "$W_R1" && HOME=$H "$C_REM/bin/ctx-save" "remote save" 2>"$S/rs.err"); rc_rs=$?
+err_rs=$(cat "$S/rs.err")
+if [ $rc_ri -eq 0 ] && [ $rc_rs -eq 0 ] \
+   && grep -qF 'git remote origin (https://example.com/org/z-agent.git)' <<<"$err_ri" \
+   && grep -qF 'ctx-setup --context' <<<"$err_ri" \
+   && ! grep -qF 'git remote' <<<"$out_ri" \
+   && grep -qF 'git remote origin (https://example.com/org/z-agent.git)' <<<"$err_rs" \
+   && grep -qF 'ctx-setup --context' <<<"$err_rs" \
+   && ! grep -qF 'git remote' <<<"$out_rs" \
+   && [ "$(git -C "$C_REM" log -1 --format=%s)" = "proj/rem1: remote save" ]; then
+  ok "standalone repo with remote warns on stderr in ctx-init and ctx-save without blocking"
+else
+  bad "standalone remote init/save rc=$rc_ri/$rc_rs out=[$out_ri | $out_rs] err=[$err_ri | $err_rs]"
+fi
+
+(cd "$W_R2" && HOME=$H "$C_REM/bin/ctx-start" --session rem-1 >"$S/rstart1.out" 2>"$S/rstart1.err"); rc_r1=$?
+(cd "$W_R2" && HOME=$H "$C_REM/bin/ctx-start" --session rem-1 >"$S/rstart2.out" 2>"$S/rstart2.err"); rc_r2=$?
+r1_bytes=$(sed -n 's/^--- ctx-start output \([0-9]*\) bytes.*/\1/p' "$S/rstart1.out")
+r1_real=$(wc -c <"$S/rstart1.out" | tr -d ' ')
+r1_cnt=$(grep -cF 'git remote origin (https://example.com/org/z-agent.git)' "$S/rstart1.out")
+r2_cnt=$(grep -cF 'git remote origin (https://example.com/org/z-agent.git)' "$S/rstart2.out")
+if [ $rc_r1 -eq 0 ] && [ $rc_r2 -eq 0 ] \
+   && [ "$(head -1 "$S/rstart1.out")" = "ctx-start: proj/rem2" ] \
+   && [ "$r1_cnt" -eq 1 ] && [ "$r2_cnt" -eq 1 ] \
+   && grep -qF 'ctx-setup --context' "$S/rstart1.out" \
+   && [ ! -s "$S/rstart1.err" ] && [ ! -s "$S/rstart2.err" ] \
+   && [ -n "$r1_bytes" ] && [ "$r1_bytes" = "$r1_real" ]; then
+  ok "ctx-start warns once inline with exact byte count and clean stderr on standalone remote"
+else
+  bad "standalone remote start rc=$rc_r1/$rc_r2 cnt=$r1_cnt/$r2_cnt bytes=$r1_bytes/$r1_real err=[$(cat "$S/rstart1.err" "$S/rstart2.err")] head=[$(head -5 "$S/rstart1.out")]"
+fi
+
+out_rst=$(cd "$W_R2" && HOME=$H "$C_REM/bin/ctx-status" 2>"$S/rst.err"); rc_rst=$?
+out_rsu=$(HOME=$H "$C_REM/bin/ctx-setup" 2>&1); rc_rsu=$?
+out_rskip=$(cd "$H/proj" && HOME=$H "$C_REM/bin/ctx-start" --session rem-skip 2>"$S/rskip.err"); rc_rskip=$?
+out_rlib=$(cd "$W_R2" && HOME=$H bash -c 'source "$1" && ctx_resolve_ctx "" && printf "%s\n%s\n" "$CTX_DIR" "$CTX_DATA"' _ "$C_REM/bin/_ctx-lib.sh" 2>"$S/rlib.err"); rc_rlib=$?
+if [ $rc_rst -eq 0 ] && [ ! -s "$S/rst.err" ] \
+   && grep -q '⚠ Context is stored in the code repo.*git remote origin (https://example\.com/org/z-agent\.git)' <<<"$out_rst" \
+   && [ $rc_rsu -eq 0 ] \
+   && grep -q '^WARN .*\.context is missing.*git remote origin (https://example\.com/org/z-agent\.git)' <<<"$out_rsu" \
+   && [ $rc_rskip -eq 0 ] && [ ! -s "$S/rskip.err" ] && ! grep -qF 'git remote' <<<"$out_rskip" \
+   && [ $rc_rlib -eq 0 ] && [ ! -s "$S/rlib.err" ] && [ "$out_rlib" = "$C_REM/workspaces/proj/rem2"$'\n'"$C_REM" ]; then
+  ok "ctx-status and ctx-setup warn on standalone remote while ctx-start skip and lib contract stay silent"
+else
+  bad "standalone remote status/setup/skip/lib rc=$rc_rst/$rc_rsu/$rc_rskip/$rc_rlib err=[$(cat "$S/rst.err" "$S/rskip.err" "$S/rlib.err")] setup=[$out_rsu]"
+fi
+
+out_rhk=$(printf '{"conversationId":"rem-hk","workspacePaths":["%s"]}' "$W_R2" | HOME=$H "$C_REM/bin/ctx-hook" antigravity 2>"$S/rhk.err"); rc_rhk=$?
+msg_rhk=$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print("".join(s["systemMessage"]["systemMessage"] for s in d.get("injectSteps",[])))' <<<"$out_rhk" 2>/dev/null || true)
+rhk_cnt=$(grep -cF 'git remote origin (https://example.com/org/z-agent.git)' <<<"$msg_rhk")
+if [ $rc_rhk -eq 0 ] && [ "$rhk_cnt" -eq 1 ] && grep -q '^\[z-agent hook\]' <<<"$msg_rhk"; then
+  ok "ctx-hook Antigravity JSON stays valid and surfaces standalone remote warning once"
+else
+  bad "standalone remote hook rc=$rc_rhk cnt=$rhk_cnt out=[$out_rhk] err=[$(cat "$S/rhk.err")]"
+fi
+
+R_DIR=$H/rem-dir; mkdir -p "$R_DIR"
+out_rd1=$(cd "$R_DIR" && HOME=$H "$C_REM/bin/ctx-init" --on --topic t1 2>"$S/rd1.err"); rc_rd1=$?
+out_rd2=$(cd "$R_DIR" && HOME=$H "$C_REM/bin/ctx-init" --on --topic t1 2>"$S/rd2.err"); rc_rd2=$?
+git -C "$C_REM" remote add upstream https://example.com/up/z-agent.git
+out_rmulti=$(cd "$W_R2" && HOME=$H "$C_REM/bin/ctx-status" 2>&1)
+git -C "$C_REM" remote remove origin
+out_rup=$(cd "$W_R2" && HOME=$H "$C_REM/bin/ctx-status" 2>&1)
+if [ $rc_rd1 -eq 0 ] && [ $rc_rd2 -eq 0 ] \
+   && grep -qF 'git remote origin' "$S/rd1.err" && grep -qF 'git remote origin' "$S/rd2.err" \
+   && grep -qF 'git remote origin (https://example.com/org/z-agent.git) (+1 more)' <<<"$out_rmulti" \
+   && grep -qF 'git remote upstream (https://example.com/up/z-agent.git)' <<<"$out_rup"; then
+  ok "dir-mode ctx-init warns on new/existing topic and handles multiple or non-origin remotes"
+else
+  bad "dir/multi remote rc=$rc_rd1/$rc_rd2 rd1=[$(cat "$S/rd1.err")] rd2=[$(cat "$S/rd2.err")]"
+fi
+
+# Separated .context mode stays silent even when both code and context repos have remotes
+C_SEP=$S/c_sep; mkcode "$C_SEP"
+git init -q -b main "$C_SEP" && git -C "$C_SEP" commit -q --allow-empty -m seed
+git -C "$C_SEP" remote add origin https://example.com/org/z-agent.git
+git init -q -b main "$S/sep_data" && git -C "$S/sep_data" commit -q --allow-empty -m seed
+git -C "$S/sep_data" remote add origin https://example.com/private/ctx.git
+ln -s "$S/sep_data" "$C_SEP/.context"
+git -C "$H/proj" worktree add -q -b sep1 "$S/wts/sep1" main
+W_S1=$S/wts/sep1
+out_si=$(cd "$W_S1" && HOME=$H "$C_SEP/bin/ctx-init" 2>"$S/si.err"); rc_si=$?
+printf 'note\n' >> "$S/sep_data/workspaces/proj/sep1/HANDOFF.md"
+out_ss=$(cd "$W_S1" && HOME=$H "$C_SEP/bin/ctx-save" "sep save" 2>"$S/ss.err"); rc_ss=$?
+out_sst=$(cd "$W_S1" && HOME=$H "$C_SEP/bin/ctx-start" --session sep-1 2>"$S/sst.err"); rc_sst=$?
+out_ssu=$(HOME=$H "$C_SEP/bin/ctx-setup" 2>&1); rc_ssu=$?
+if [ $rc_si -eq 0 ] && [ $rc_ss -eq 0 ] && [ $rc_sst -eq 0 ] && [ $rc_ssu -eq 0 ] \
+   && [ ! -s "$S/si.err" ] && [ ! -s "$S/ss.err" ] && [ ! -s "$S/sst.err" ] \
+   && ! grep -q 'stored in the code repo' <<<"$out_si$out_ss$out_sst$out_ssu"; then
+  ok "separated .context mode emits no standalone remote warning even with remotes on both repos"
+else
+  bad "separated remote noise rc=$rc_si/$rc_ss/$rc_sst/$rc_ssu err=[$(cat "$S/si.err" "$S/ss.err" "$S/sst.err")]"
 fi
 
 out=$(cd "$W" && HOME=$H "$X/ctx-status" 2>&1); rc=$?

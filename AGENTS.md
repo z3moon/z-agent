@@ -6,7 +6,7 @@ Finishing an issue often takes multiple sessions, and each new session starts wi
 This framework bridges that gap.
 
 `~/.config/z-agent/.code` referenced here and in `rules/` is a symlink to the installed `z-agent` clone created by `ctx-install`.
-Context data lives behind `.context` (default `~/z-agent-data/context`), and strategy data lives behind `.strategy` (default `~/z-agent-data/strategy`). If `.context` does not exist, the clone itself acts as the context repo.
+Context data lives behind `.context` (default `~/z-agent-data/context`), and strategy data lives behind `.strategy` (default `~/z-agent-data/strategy`). If `.context` does not exist, the clone itself acts as the context repo; when that standalone clone has a git remote configured, `ctx-start`, `ctx-status`, `ctx-setup`, and context write commands emit a non-blocking warning recommending `ctx-setup --context <path>` so private context commits are not pushed to the code remote.
 When asked to set up a new machine, follow [SETUP.md](SETUP.md).
 Prerequisites are summarized at the top of `SETUP.md`.
 

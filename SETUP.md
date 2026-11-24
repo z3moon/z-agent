@@ -78,6 +78,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | `FAIL .../.code points to a missing path` | Code clone moved. Run `ctx-setup --install` to relink `.code` |
 | `FAIL .../.code points to another clone` | Confirm with the user, remove `.code`, and re-run |
 | `FAIL git user.name / user.email` | Ask for name, email, and scope (repo / global) and configure |
+| `WARN ... .context is missing` | Running in standalone mode inside the code repo (flags any configured git remote because private context commits could be pushed there). Ask for a path (default `~/z-agent-data/context`) and run `ctx-setup --context <path>` |
 | `WARN env ...` | A test override (`Z_AGENT_CONTEXT`, `Z_AGENT_STRATEGY`) is set. Unset for normal use |
 | `WARN core.hooksPath is already set` | The context repo has a custom `core.hooksPath` (local or global), so `ctx-setup` left it untouched. Ask the user before replacing it or chain `.githooks/pre-commit` from their hook |
 | `WARN ... strategy module is off` | `.strategy` is linked while the `strategy` rule module is disabled. Run `ctx-install --with strategy` |

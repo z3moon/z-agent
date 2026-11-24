@@ -275,8 +275,14 @@ else
     if [ -L "$CTX_CODE/.context" ]; then
       bad "$CTX_CODE/.context points to the code repo ($CTX_CODE). Use a separate context repository"
     else
-      warn "$CTX_CODE/.context is missing, so context data is stored in the code repo. To separate it, ask the user for a path (default ~/z-agent-data/context) and run
+      standalone_remote="$(ctx_standalone_remote || true)"
+      if [ -n "$standalone_remote" ]; then
+        warn "$CTX_CODE/.context is missing, so context data is stored in the code repo, which has git remote $standalone_remote. Private context commits could be pushed there. To separate it, ask the user for a path (default ~/z-agent-data/context) and run
        $CTX_BIN/ctx-setup --context <path>"
+      else
+        warn "$CTX_CODE/.context is missing, so context data is stored in the code repo. To separate it, ask the user for a path (default ~/z-agent-data/context) and run
+       $CTX_BIN/ctx-setup --context <path>"
+      fi
     fi
   elif [ -L "$CTX_CODE/.context" ] && paths_overlap "$CTX_DATA" "$CTX_CODE"; then
     bad "$CTX_CODE/.context ($CTX_DATA) overlaps the code repo ($CTX_CODE). Use a separate context repository"
