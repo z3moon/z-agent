@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Stage and commit only the current context directory so changes outside its scope stay untouched (P7).
-# Runs decision checks after commit as a non-blocking warning (skipped for --archived and --lesson).
+# Runs decision checks after commit as a non-blocking warning (skipped for --archived, --lesson, and --backlog).
 #
-# Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file>] [--] [message]
+# Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file> | --backlog <file>] [--] [message]
 #   default      Commit only the current branch or topic directory.
 #   --workspace  Also commit the workspace's top-level files, for user-approved AGENTS.md or TODO.md edits.
 #   --topic      Topic name in dir mode (checked against session ID; disallowed in worktrees).
 #   --archived   Commit a single archived context after its worktree has been detached.
 #   --lesson     Commit a single file inside workspace lessons/ after user approval.
+#   --backlog    Commit a single file inside workspace _backlog/, including its deletion.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -15,6 +16,7 @@ CTX_TOPIC_ARG=""
 MODE=""
 ARCHIVED=""
 LESSON=""
+BACKLOG=""
 MSG=""
 HAS_MSG=""
 while [ $# -gt 0 ]; do
@@ -39,6 +41,12 @@ while [ $# -gt 0 ]; do
       [ -z "$MODE" ] || { [ "$MODE" = lesson ] && die "duplicate option: --lesson" || die "cannot combine --lesson with --$MODE."; }
       MODE=lesson
       LESSON="$2"
+      shift 2 ;;
+    --backlog)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--backlog requires a filename inside _backlog/."
+      [ -z "$MODE" ] || { [ "$MODE" = backlog ] && die "duplicate option: --backlog" || die "cannot combine --backlog with --$MODE."; }
+      MODE=backlog
+      BACKLOG="$2"
       shift 2 ;;
     --)
       shift
@@ -74,6 +82,19 @@ if [ "$MODE" = lesson ]; then
   [ -f "$CTX_DATA/$SCOPE" ] || git -C "$CTX_DATA" ls-files --error-unmatch -- "$SCOPE" >/dev/null 2>&1 \
     || die "lesson file not found: $CTX_DATA/$SCOPE"
   ctx_git_commit_scoped "$SCOPE" "$CTX_WS/lessons: $MSG"
+  exit 0
+fi
+
+if [ "$MODE" = backlog ]; then
+  case "$BACKLOG" in
+    ""|.*|*/*|*..*) die "--backlog must be a single filename inside _backlog/: $BACKLOG" ;;
+    *\**|*\?*|*\[*|*\\*) die "--backlog takes one file name, so glob characters (* ? [ \\) are not allowed: $BACKLOG" ;;
+  esac
+  ctx_resolve_ws "$CTX_TOPIC_ARG"
+  SCOPE="workspaces/$CTX_WS/_backlog/$BACKLOG"
+  [ -f "$CTX_DATA/$SCOPE" ] || git -C "$CTX_DATA" ls-files --error-unmatch -- "$SCOPE" >/dev/null 2>&1 \
+    || die "backlog file not found: $CTX_DATA/$SCOPE"
+  ctx_git_commit_scoped "$SCOPE" "$CTX_WS/backlog: $MSG"
   exit 0
 fi
 
