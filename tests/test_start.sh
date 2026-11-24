@@ -70,6 +70,30 @@ if grep -qF "1. $WT/.agent-context/HANDOFF.md (" "$S/out1" \
    && grep -qF "$Z_AGENT_STRATEGY/STRATEGY.md, $Z_AGENT_STRATEGY/principles.md" "$S/out1"; then
   ok "files to read lists HANDOFF first and includes strategy files"; else bad "files to read $(cat "$S/out1")"; fi
 
+# Strategy Files to read variants (core principles fallback, principles.local.md, custom override, missing STRATEGY.md)
+CODE_DIR="$(cd "$BIN/.." && pwd -P)"
+mv "$Z_AGENT_STRATEGY/principles.md" "$S/principles.orig"
+out_core=$(cd "$WT" && "$BIN/ctx-start" --session s-1 2>/dev/null); rc_core=$?
+printf '# local\n' > "$Z_AGENT_STRATEGY/principles.local.md"
+out_loc=$(cd "$WT" && "$BIN/ctx-start" --session s-1 2>/dev/null); rc_loc=$?
+cp "$S/principles.orig" "$Z_AGENT_STRATEGY/principles.md"
+out_cust=$(cd "$WT" && "$BIN/ctx-start" --session s-1 2>/dev/null); rc_cust=$?
+mkdir -p "$S/empty-strat"
+out_nostr=$(cd "$WT" && Z_AGENT_STRATEGY=$S/no-strat "$BIN/ctx-start" --session s-1 2>/dev/null); rc_nostr=$?
+out_empstr=$(cd "$WT" && Z_AGENT_STRATEGY=$S/empty-strat "$BIN/ctx-start" --session s-1 2>/dev/null); rc_empstr=$?
+rm -f "$Z_AGENT_STRATEGY/principles.local.md"
+if [ $rc_core -eq 0 ] && grep -qF "2. $Z_AGENT_STRATEGY/STRATEGY.md, $CODE_DIR/_template_strategy/principles.md (" <<<"$out_core" \
+   && ! grep -qF 'principles.local.md' <<<"$out_core" \
+   && [ $rc_loc -eq 0 ] && grep -qF "2. $Z_AGENT_STRATEGY/STRATEGY.md, $CODE_DIR/_template_strategy/principles.md, $Z_AGENT_STRATEGY/principles.local.md (" <<<"$out_loc" \
+   && [ $rc_cust -eq 0 ] && grep -qF "2. $Z_AGENT_STRATEGY/STRATEGY.md, $Z_AGENT_STRATEGY/principles.md, $Z_AGENT_STRATEGY/principles.local.md (" <<<"$out_cust" \
+   && ! grep -qF '_template_strategy/principles.md' <<<"$out_cust" \
+   && [ $rc_nostr -eq 0 ] && ! grep -qF '2. ' <<<"$out_nostr" && ! grep -qF '_template_strategy/principles.md' <<<"$out_nostr" \
+   && [ $rc_empstr -eq 0 ] && ! grep -qF '2. ' <<<"$out_empstr"; then
+  ok "files to read falls back to core principles, appends principles.local.md, and skips uninitialized strategy"
+else
+  bad "strategy files to read rc=$rc_core/$rc_loc/$rc_cust/$rc_nostr/$rc_empstr core=[$out_core] loc=[$out_loc] cust=[$out_cust]"
+fi
+
 n=$(footer_bytes "$S/out1"); real=$(wc -c <"$S/out1" | tr -d ' ')
 if [ -n "$n" ] && [ "$n" = "$real" ]; then
   ok "footer byte count matches actual output ($real)"; else bad "byte count shown=[$n] real=$real"; fi

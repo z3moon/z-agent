@@ -14,19 +14,28 @@ NEW=${2-}
 T=$(mktemp -d /tmp/ctxcmp.XXXX)
 T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
-unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID AGENT_CONTEXT_ROOT CTX_STRATEGY
+unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID Z_AGENT_CONTEXT Z_AGENT_STRATEGY CTX_NO_STANDALONE_WARN CTX_LESSON_CACHE CTX_LESSON_DEADLINE
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z
 CODE_PATHS="bin _template_branch_lite _template_branch_full _template_workspace _template_strategy .githooks"
 
 # Equal-length root names ("old" and "new") keep ctx-start's reported byte count identical.
 run_side() {
-  local R=$T/$1 n=0
+  local R=$T/$1 n=0 p paths=""
   mkdir -p "$R/code" "$R/out"
   if [ -n "$2" ]; then
-    git -C "$SRC" archive "$2" $CODE_PATHS | tar -x -C "$R/code" || { echo "compare_bin: failed to extract $2" >&2; exit 2; }
+    # Older revisions may omit optional directories like _template_strategy.
+    for p in $CODE_PATHS; do
+      git -C "$SRC" cat-file -e "$2:$p" 2>/dev/null && paths="$paths $p"
+    done
+    git -C "$SRC" cat-file -e "$2:bin" 2>/dev/null || { echo "compare_bin: missing bin in $2" >&2; exit 2; }
+    git -C "$SRC" archive "$2" $paths | tar -x -C "$R/code" || { echo "compare_bin: failed to extract $2" >&2; exit 2; }
   else
-    (cd "$SRC" && cp -R $CODE_PATHS "$R/code/")
+    for p in $CODE_PATHS; do
+      [ -e "$SRC/$p" ] && paths="$paths $p"
+    done
+    [ -d "$SRC/bin" ] || { echo "compare_bin: missing bin in working tree" >&2; exit 2; }
+    (cd "$SRC" && cp -R $paths "$R/code/")
   fi
   local B=$R/code/bin
   export HOME=$R/home Z_AGENT_CONTEXT=$R/ctx Z_AGENT_STRATEGY=$R/strategy
@@ -67,7 +76,13 @@ run_side() {
   step 0 workspace-sid "$A" env CODEX_THREAD_ID=cmp-sid "$B/ctx-workspace"
   step 0 lessons      "$A" "$B/ctx-lessons"
   step 0 lessons-main "$A" "$B/ctx-lessons" --ref main
-  step 0 str-status   "$A" "$B/str-status"
+  if [ -x "$B/str-status" ]; then
+    step 0 str-status   "$A" "$B/str-status"
+  else
+    # Keep step numbers aligned when comparing against a revision without str-status.
+    n=$((n + 1))
+    printf '(not present in this revision)\n' >"$(printf '%s/out/%02d-%s' "$R" "$n" str-status)"
+  fi
   step 0 session      "$A" "$B/ctx-session" s-2
   echo note >> "$A/.agent-context/HANDOFF.md"
   step 0 save         "$A" "$B/ctx-save" "cmp save"

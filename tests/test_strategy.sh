@@ -343,5 +343,317 @@ else
   bad "ctx-status strategy rc=$rc out=$out old=$old off=$off"
 fi
 
+# 16. str-status deadline proximity thresholds (overdue, due in 0d..14d, 15d quiet, invalid date ignored)
+mkdir -p "$S/deadlines"
+python3 - "$S/deadlines/STRATEGY.md" <<'PY'
+import datetime, sys
+today = datetime.date.today()
+d = lambda n: (today + datetime.timedelta(days=n)).isoformat()
+text = "\n".join([
+    "---",
+    "as_of: 2026-01-01",
+    "review_by: 2099-12-31",
+    "active_layers: [deadlines]",
+    "---",
+    "## Deadlines & Gates",
+    "- %s — yesterday-gate" % d(-1),
+    "- %s — today-gate" % d(0),
+    "- %s — week-gate" % d(7),
+    "- %s — edge14-gate" % d(14),
+    "- %s — far15-gate" % d(15),
+    "- 2026-02-30 — bogus-date-gate",
+    "",
+])
+open(sys.argv[1], "w").write(text)
+PY
+out=$(sst "$S/deadlines"); rc=$?
+far_line=$(grep 'far15-gate' <<<"$out" || true)
+bogus_line=$(grep 'bogus-date-gate' <<<"$out" || true)
+if [ $rc -eq 0 ] && has 'yesterday-gate  ⚠ overdue (1d)' "$out" \
+   && has 'today-gate  ⚠ due in 0d' "$out" && has 'week-gate  ⚠ due in 7d' "$out" \
+   && has 'edge14-gate  ⚠ due in 14d' "$out" \
+   && [ -n "$far_line" ] && ! has '⚠' "$far_line" \
+   && [ -n "$bogus_line" ] && ! has '⚠' "$bogus_line"; then
+  ok "str-status flags overdue and due-in-0d..14d deadlines while keeping 15d and invalid dates quiet"
+else
+  bad "str-status deadlines rc=$rc $out"
+fi
+
+# 17. str-status warns on malformed or impossible review_by dates without claiming they passed
+mkstrat "$S/badrev1" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2026-02-30
+active_layers: []
+---
+## Focus This Quarter
+1. F-r1
+MD
+mkstrat "$S/badrev2" <<'MD'
+---
+as_of: 2026-01-01
+review_by: Q4-2026
+active_layers: []
+---
+## Focus This Quarter
+1. F-r2
+MD
+out1=$(sst "$S/badrev1"); rc1=$?
+out2=$(sst "$S/badrev2"); rc2=$?
+if [ $rc1 -eq 0 ] && has 'review_by (2026-02-30) is not a valid YYYY-MM-DD date' "$out1" && ! has 'has passed' "$out1" \
+   && [ $rc2 -eq 0 ] && has 'review_by (Q4-2026) is not a valid YYYY-MM-DD date' "$out2" && ! has 'has passed' "$out2"; then
+  ok "str-status warns on malformed or impossible review_by dates"
+else
+  bad "str-status bad review_by rc=$rc1/$rc2 out1=$out1 out2=$out2"
+fi
+
+# 18. str-status filters deadlines/promo when only non_goals is active and gates missing-file warnings by layer
+mkdir -p "$S/lay/promo"
+cat > "$S/lay/promo/checklist.md" <<'MD'
+| ID | Criterion | Scope | Delta |
+|---|---|---|---|
+| rp:L1 | Hidden when promo off | team | Δ |
+MD
+mkstrat "$S/lay" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [non_goals]
+okr_file: okr/missing.md
+promo_file: promo/missing.md
+---
+## Deadlines & Gates
+- 2020-01-02 — hidden-gate
+## Non-Goals
+- Visible non-goal
+MD
+out_ng=$(sst "$S/lay" "$CTX"); rc_ng=$?
+mkstrat "$S/lay" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [okr]
+okr_file: okr/missing.md
+promo_file: promo/missing.md
+---
+## Focus This Quarter
+1. F-okr
+MD
+out_okr=$(sst "$S/lay" "$CTX"); rc_okr=$?
+if [ $rc_ng -eq 0 ] && has 'Visible non-goal' "$out_ng" && ! has 'hidden-gate' "$out_ng" \
+   && ! has 'role-profile' "$out_ng" && ! has 'Missing referenced files' "$out_ng" \
+   && [ $rc_okr -eq 0 ] && has 'Missing referenced files: okr_file (okr/missing.md)' "$out_okr" \
+   && ! has 'promo_file (' "$out_okr" && ! has 'role-profile' "$out_okr"; then
+  ok "str-status filters inactive layers and gates missing-file warnings by active_layers"
+else
+  bad "str-status layer filter rc=$rc_ng/$rc_okr ng=$out_ng okr=$out_okr"
+fi
+
+# 19. str-status prints core principles fallback, custom override, and principles.local.md
+CODE_DIR="$(cd "$BIN/.." && pwd -P)"
+mkstrat "$S/prin" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: []
+---
+## Focus This Quarter
+1. F-p
+MD
+out_core=$(sst "$S/prin"); rc_core=$?
+echo "# Local" > "$S/prin/principles.local.md"
+out_loc=$(sst "$S/prin"); rc_loc=$?
+echo "# Custom" > "$S/prin/principles.md"
+out_cust=$(sst "$S/prin"); rc_cust=$?
+if [ $rc_core -eq 0 ] && has "principles: $CODE_DIR/_template_strategy/principles.md" "$out_core" \
+   && ! has 'principles.local.md' "$out_core" \
+   && [ $rc_loc -eq 0 ] && has "principles: $CODE_DIR/_template_strategy/principles.md, $S/prin/principles.local.md" "$out_loc" \
+   && [ $rc_cust -eq 0 ] && has "principles: $S/prin/principles.md, $S/prin/principles.local.md" "$out_cust" \
+   && ! has '_template_strategy/principles.md' "$out_cust"; then
+  ok "str-status prefers custom principles.md over core template and appends principles.local.md"
+else
+  bad "str-status principles rc=$rc_core/$rc_loc/$rc_cust core=$out_core loc=$out_loc cust=$out_cust"
+fi
+
+# 20. ctx-status recognizes G/O/KPI/KR IDs, flags only unknown IDs, and exempts hygiene
+set_metrics() {
+  python3 - "$WT/.agent-context/HANDOFF.md" "$1" <<'PY'
+import re, sys
+p, val = sys.argv[1:3]
+s = open(p).read()
+open(p, "w").write(re.sub(r"^metrics:.*$", "metrics: " + val, s, count=1, flags=re.M))
+PY
+}
+mkdir -p "$S/cs-ids/okr"
+printf -- '---\nas_of: 2026-01-01\nreview_by: 2099-12-31\nactive_layers: [okr]\n---\n## Focus This Quarter\n1. F-id\n' > "$S/cs-ids/STRATEGY.md"
+printf -- '- KR10 first\n- O42 obj\n- G1 goal\n- KPI7 metric\n' > "$S/cs-ids/okr/2026-q4.md"
+set_metrics '[G1, O42, KPI7, KR10]'
+out_ok=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/cs-ids "$BIN/ctx-status" 2>&1); rc_ok=$?
+set_metrics '[G1, G99, KPI8]'
+out_unk=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/cs-ids "$BIN/ctx-status" 2>&1); rc_unk=$?
+set_metrics '[hygiene]'
+out_hyg=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/cs-ids "$BIN/ctx-status" 2>&1); rc_hyg=$?
+if [ $rc_ok -eq 0 ] && ! has 'IDs not found' "$out_ok" && ! has 'metrics is empty' "$out_ok" \
+   && [ $rc_unk -eq 0 ] && has 'IDs not found in OKR files: G99, KPI8' "$out_unk" \
+   && [ $rc_hyg -eq 0 ] && ! has 'IDs not found' "$out_hyg" && ! has 'metrics is empty' "$out_hyg"; then
+  ok "ctx-status recognizes G/O/KPI/KR IDs, reports unknown IDs, and exempts hygiene"
+else
+  bad "ctx-status IDs rc=$rc_ok/$rc_unk/$rc_hyg ok=$out_ok unk=$out_unk hyg=$out_hyg"
+fi
+
+# 21. ctx-status suppresses unknown-ID warnings when no OKR files exist and suppresses all OKR warnings when okr layer is off
+mkstrat "$S/cs-nookr" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [okr]
+---
+## Focus This Quarter
+1. F-no
+MD
+set_metrics '[KR999]'
+out_nofile=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/cs-nookr "$BIN/ctx-status" 2>&1); rc_nofile=$?
+set_metrics '[]'
+out_nofile_empty=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/cs-nookr "$BIN/ctx-status" 2>&1); rc_nofile_empty=$?
+
+mkdir -p "$S/cs-okroff/okr"
+printf -- '- KR1 real\n' > "$S/cs-okroff/okr/2026-q4.md"
+mkstrat "$S/cs-okroff" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [deadlines]
+---
+## Deadlines & Gates
+- 2099-01-01 — gate
+MD
+set_metrics '[]'
+out_off_empty=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/cs-okroff "$BIN/ctx-status" 2>&1); rc_off_empty=$?
+set_metrics '[KR999]'
+out_off_unk=$(cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/cs-okroff "$BIN/ctx-status" 2>&1); rc_off_unk=$?
+if [ $rc_nofile -eq 0 ] && ! has 'IDs not found' "$out_nofile" \
+   && [ $rc_nofile_empty -eq 0 ] && has 'metrics is empty' "$out_nofile_empty" \
+   && [ $rc_off_empty -eq 0 ] && ! has 'metrics is empty' "$out_off_empty" \
+   && [ $rc_off_unk -eq 0 ] && ! has 'IDs not found' "$out_off_unk"; then
+  ok "ctx-status suppresses unknown-ID warnings without OKR files and skips metric warnings when okr layer is off"
+else
+  bad "ctx-status okr suppression rc=$rc_nofile/$rc_nofile_empty/$rc_off_empty/$rc_off_unk"
+fi
+
+# 22. ctx-impact --gaps falls back when promo_file is missing and exits non-zero when no checklist exists
+FB=$S/gaps-fb
+mkdir -p "$FB/promo"
+mkstrat "$FB" <<'MD'
+---
+as_of: 2026-01-01
+review_by: 2099-12-31
+active_layers: [promo]
+promo_file: promo/does-not-exist.md
+---
+MD
+printf '| ID | Criterion | Scope | Delta |\n|---|---|---|---|\n| rp:FB1 | Generic fallback | team | Δ |\n' > "$FB/promo/checklist.md"
+printf '| ID | Criterion | Scope | Delta |\n|---|---|---|---|\n| rp:FB2 | Glob fallback | team | Δ |\n' > "$FB/promo/staff-checklist.md"
+out_fb1=$(cd "$S" && Z_AGENT_CONTEXT=$CTX Z_AGENT_STRATEGY=$FB "$BIN/ctx-impact" --gaps 2>&1); rc_fb1=$?
+rm "$FB/promo/checklist.md"
+out_fb2=$(cd "$S" && Z_AGENT_CONTEXT=$CTX Z_AGENT_STRATEGY=$FB "$BIN/ctx-impact" --gaps 2>&1); rc_fb2=$?
+rm "$FB/promo/staff-checklist.md"
+out_fb3=$(cd "$S" && Z_AGENT_CONTEXT=$CTX Z_AGENT_STRATEGY=$FB "$BIN/ctx-impact" --gaps 2>&1); rc_fb3=$?
+if [ $rc_fb1 -eq 0 ] && has 'rp:FB1' "$out_fb1" && ! has 'rp:FB2' "$out_fb1" \
+   && [ $rc_fb2 -eq 0 ] && has 'rp:FB2' "$out_fb2" \
+   && [ $rc_fb3 -ne 0 ] && has 'ctx-impact: checklist not found:' "$out_fb3"; then
+  ok "ctx-impact --gaps falls back from missing promo_file to checklist.md, *checklist*.md, then errors"
+else
+  bad "ctx-impact --gaps fallback rc=$rc_fb1/$rc_fb2/$rc_fb3 fb1=$out_fb1 fb2=$out_fb2 fb3=$out_fb3"
+fi
+
+# 23. ctx-impact --gaps ignores delta in the description column and honors --since/--until
+COL_CTX=$S/col-ctx
+COL_STRAT=$S/col-strat
+mkdir -p "$COL_CTX/workspaces/ws1/b1/history" "$COL_STRAT/promo"
+cat > "$COL_STRAT/promo/checklist.md" <<'MD'
+| ID | Criterion | Scope | Delta |
+|---|---|---|---|
+| rp:DESC | Reduce Δ latency | team | - |
+| rp:COL3 | Scope delta | Δ | - |
+| rp:COL4 | Ship arch | team | Δ |
+| rp:WIN | Windowed item | team | Δ |
+MD
+cat > "$COL_CTX/workspaces/ws1/b1/history/2026-01-10-win.md" <<'MD'
+# 2026-01-10 — Early evidence
+
+## ★ Impact: Landed early work
+
+- KR: KR1
+- Change: Measured — shipped
+- Evidence: PR #1
+- rp: rp:WIN
+MD
+out_all=$(cd "$S" && Z_AGENT_CONTEXT=$COL_CTX Z_AGENT_STRATEGY=$COL_STRAT "$BIN/ctx-impact" --gaps 2>&1); rc_all=$?
+out_feb=$(cd "$S" && Z_AGENT_CONTEXT=$COL_CTX Z_AGENT_STRATEGY=$COL_STRAT "$BIN/ctx-impact" --gaps --since 2026-02-01 2>&1); rc_feb=$?
+if [ $rc_all -eq 0 ] && has 'rp:COL3' "$out_all" && has 'rp:COL4' "$out_all" \
+   && ! has 'rp:DESC' "$out_all" && ! has 'rp:WIN' "$out_all" \
+   && [ $rc_feb -eq 0 ] && has 'rp:WIN' "$out_feb" && ! has 'rp:DESC' "$out_feb"; then
+  ok "ctx-impact --gaps ignores delta in description column and respects date filters"
+else
+  bad "ctx-impact --gaps desc/window rc=$rc_all/$rc_feb all=$out_all feb=$out_feb"
+fi
+
+# 24. ctx-impact --by rp|branch|kr, Date override filtering, multi-workspace + _archive, and unlinked strategy
+MCTX=$S/mctx
+mkdir -p "$MCTX/workspaces/ws-a/feat-1/history" \
+         "$MCTX/workspaces/ws-a/_archive/feat-2/history" \
+         "$MCTX/workspaces/ws-b/feat-3/history"
+printf -- '---\nstatus: merged\n---\n' > "$MCTX/workspaces/ws-a/_archive/feat-2/HANDOFF.md"
+cat > "$MCTX/workspaces/ws-a/feat-1/history/2026-04-01-backfill.md" <<'MD'
+# 2026-04-01 — Backfilled entry
+
+## ★ Impact: Cut cold start time
+
+- KR: KR10, G2
+- Change: Measured — 30% faster
+- Evidence: PR #10
+- rp: rp:R1, rp:R2
+- Date: 2026-02-15
+MD
+cat > "$MCTX/workspaces/ws-a/_archive/feat-2/history/2026-02-20-clean.md" <<'MD'
+# 2026-02-20 — Merged archive entry
+
+## ★ Impact: Fix stale lock cleanup
+
+- KR: hygiene
+- Change: Measured — zero leaks
+- Evidence: PR #20
+MD
+cat > "$MCTX/workspaces/ws-b/feat-3/history/2026-03-05-opt.md" <<'MD'
+# 2026-03-05 — Second workspace entry
+
+## ★ Impact: Trim bundle size
+
+- KR: G2
+- Change: Estimated — 10% smaller
+- Evidence: design doc
+- rp: rp:R1
+MD
+mimp() { (cd "$S" && Z_AGENT_CONTEXT=$MCTX Z_AGENT_STRATEGY=$S/no-strat "$BIN/ctx-impact" "$@" 2>&1); }
+out_rp=$(mimp --by rp); rc_rp=$?
+out_br=$(mimp --by branch); rc_br=$?
+out_win=$(mimp --by kr --since 2026-02-15 --until 2026-02-20); rc_win=$?
+out_mar=$(mimp --since 2026-03-01); rc_mar=$?
+out_nogap=$(mimp --gaps); rc_nogap=$?
+if [ $rc_rp -eq 0 ] && has '★ Impact 3 (measured 2 · estimated 1) · start ~ 9999 · by rp' "$out_rp" \
+   && has '[rp:R1] 2' "$out_rp" && has '[rp:R2] 1' "$out_rp" && has '[(untagged)] 1' "$out_rp" \
+   && [ $rc_br -eq 0 ] && has 'by branch' "$out_br" \
+   && has '[ws-a/feat-1] 1' "$out_br" && has '[ws-a/_archive/feat-2] 1' "$out_br" && has '[ws-b/feat-3] 1' "$out_br" \
+   && [ $rc_win -eq 0 ] && has '★ Impact 2 (measured 2 · estimated 0) · 2026-02-15 ~ 2026-02-20 · by kr' "$out_win" \
+   && has '[G2] 1' "$out_win" && has '[KR10] 1' "$out_win" && has '[hygiene] 1' "$out_win" \
+   && ! has 'Trim bundle size' "$out_win" \
+   && [ $rc_mar -eq 0 ] && has '★ Impact 1 (measured 0 · estimated 1)' "$out_mar" \
+   && ! has 'Cut cold start time' "$out_mar" \
+   && [ $rc_nogap -ne 0 ] && has 'ctx-impact: checklist not found:' "$out_nogap"; then
+  ok "ctx-impact groups by rp/branch/kr across workspaces and _archive, filters by Date, and runs without strategy"
+else
+  bad "ctx-impact cli rc=$rc_rp/$rc_br/$rc_win/$rc_mar/$rc_nogap rp=$out_rp br=$out_br win=$out_win mar=$out_mar"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
