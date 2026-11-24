@@ -54,7 +54,7 @@ if [ -z "$WS" ]; then
   WS="$(ctx_workspace_name "$(ctx_worktree_root)")" \
     || die "could not infer workspace. Specify -w <workspace>."
 fi
-# Resolve legacy compatibility symlinks to the real workspace directory before moving and committing.
+# Resolve a symlinked workspace name to its real directory before moving and committing.
 WS="$(ctx_ws_real "$WS")"
 
 SRC="$CTX_WS_ROOT/$WS/$BRANCH_DIR"

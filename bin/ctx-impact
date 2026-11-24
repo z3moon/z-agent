@@ -54,7 +54,7 @@ def find_checklist(strategy, promo):
 raw_entries, no_colons = [], []
 statuses = {}
 for path in sorted(glob.glob(os.path.join(ws_root, "*", "**", "history", "*.md"), recursive=True)):
-    # Skip compatibility symlinks so the same workspace is not counted twice.
+    # Skip symlinked workspaces so the same workspace is not counted twice.
     if os.path.islink(os.path.join(ws_root, os.path.relpath(path, ws_root).split(os.sep)[0])):
         continue
     ctx_dir = os.path.dirname(os.path.dirname(path))

@@ -655,5 +655,44 @@ else
   bad "ctx-impact cli rc=$rc_rp/$rc_br/$rc_win/$rc_mar/$rc_nogap rp=$out_rp br=$out_br win=$out_win mar=$out_mar"
 fi
 
+# 25. str-status reports a broken .strategy symlink (and non-directory .strategy) instead of claiming not configured
+CLONE_BRK=$S/clone-brk
+mkdir -p "$CLONE_BRK"
+cp -r "$SRC/bin" "$SRC/_template_strategy" "$CLONE_BRK/"
+ln -s "$S/gone-strat" "$CLONE_BRK/.strategy"
+out_link=$(cd "$S" && "$CLONE_BRK/bin/str-status" 2>&1); rc_link=$?
+ln -s "$S/gone-env-strat" "$S/env-broken-strat"
+out_env=$(cd "$S" && Z_AGENT_CONTEXT=$S/no-ctx Z_AGENT_STRATEGY=$S/env-broken-strat "$BIN/str-status" 2>&1); rc_env=$?
+rm "$CLONE_BRK/.strategy"
+echo not-a-dir > "$CLONE_BRK/.strategy"
+out_file=$(cd "$S" && "$CLONE_BRK/bin/str-status" 2>&1); rc_file=$?
+if [ $rc_link -ne 0 ] && has 'broken symlink' "$out_link" && has "$S/gone-strat" "$out_link" \
+   && has 'ctx-setup --strategy' "$out_link" && ! has 'not configured' "$out_link" \
+   && [ $rc_env -ne 0 ] && has 'broken symlink' "$out_env" && has "$S/gone-env-strat" "$out_env" \
+   && ! has 'not configured' "$out_env" \
+   && [ $rc_file -ne 0 ] && has 'not a directory' "$out_file" && ! has 'not configured' "$out_file"; then
+  ok "str-status reports broken .strategy symlinks and non-directory paths with exit 1"
+else
+  bad "str-status broken .strategy rc=$rc_link/$rc_env/$rc_file link=$out_link env=$out_env file=$out_file"
+fi
+
+# 26. str-status still prints strategy summary when .context is a broken symlink
+CLONE_BCTX=$S/clone-bctx
+mkdir -p "$CLONE_BCTX" "$S/decoy-cwd/workspaces"
+cp -r "$SRC/bin" "$SRC/_template_strategy" "$CLONE_BCTX/"
+ln -s "$S/gone-ctx" "$CLONE_BCTX/.context"
+ln -s "$STRAT" "$CLONE_BCTX/.strategy"
+out_bctx=$(cd "$S/decoy-cwd" && "$CLONE_BCTX/bin/str-status" 2>&1); rc_bctx=$?
+rm "$CLONE_BCTX/.strategy"
+out_bctx_none=$(cd "$S/decoy-cwd" && "$CLONE_BCTX/bin/str-status" 2>&1); rc_bctx_none=$?
+if [ $rc_bctx -eq 0 ] && has 'G1 Ship v1 release' "$out_bctx" \
+   && ! has 'broken symlink' "$out_bctx" && ! has 'role-profile' "$out_bctx" \
+   && [ $rc_bctx_none -eq 0 ] && has 'not configured' "$out_bctx_none" \
+   && ! has 'broken symlink' "$out_bctx_none"; then
+  ok "str-status works standalone even when .context is a broken symlink"
+else
+  bad "str-status broken .context rc=$rc_bctx/$rc_bctx_none out=$out_bctx none=$out_bctx_none"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

@@ -14,7 +14,7 @@ Generate an honest, evidence-based progress and gap review from strategy data an
 
 1. Run `~/.config/z-agent/.code/bin/str-status`.
    - If strategy is not initialized, tell the user to run `/z-str-init` and stop.
-2. If context workspaces exist (`~/.config/z-agent/.code/.context/workspaces`), run:
+2. If context workspaces exist (`~/.config/z-agent/.code/.context/workspaces`, or `~/.config/z-agent/.code/workspaces` in standalone mode), run:
 
    ```bash
    ~/.config/z-agent/.code/bin/ctx-impact --by kr

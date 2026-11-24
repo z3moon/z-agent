@@ -3,6 +3,8 @@
 #
 # Usage  str-status
 set -euo pipefail
+# Allow a broken .context symlink because str-status works without context.
+CTX_ALLOW_BROKEN_DATA=1
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
 exec python3 - "$CTX_STRATEGY" "$CTX_CODE" "$CTX_BIN" "$CTX_DATA" <<'PY'
@@ -18,7 +20,14 @@ today = datetime.date.today()
 sys.path.insert(0, bin_dir)
 import _ctx_strategy  # noqa: E402
 
+if os.path.islink(strategy_dir) and not os.path.exists(strategy_dir):
+    print("strategy  : %s is a broken symlink (%s). If the strategy repo moved, run %s/ctx-setup --strategy <path>."
+          % (strategy_dir, os.readlink(strategy_dir), bin_dir))
+    sys.exit(1)
 if not os.path.isdir(strategy_dir):
+    if os.path.exists(strategy_dir):
+        print("strategy  : %s is not a directory." % strategy_dir)
+        sys.exit(1)
     print("strategy  : (none) not configured. Run ctx-setup --strategy <path> (default ~/z-agent-data/strategy).")
     sys.exit(0)
 
@@ -100,7 +109,7 @@ if pfiles:
     print("\nprinciples: %s" % ", ".join(pfiles))
 
 # Report rubric gap count when promo layer and context workspaces are both available.
-if st.layer_on("promo") and os.path.isdir(os.path.join(data_dir, "workspaces")):
+if data_dir and st.layer_on("promo") and os.path.isdir(os.path.join(data_dir, "workspaces")):
     p = subprocess.run([os.path.join(bin_dir, "ctx-impact"), "--gaps"], stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
     if p.returncode == 0:

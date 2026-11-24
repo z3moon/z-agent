@@ -130,7 +130,7 @@ It works standalone in **any session** (even where context is not active) via `r
 | File | Purpose |
 |---|---|
 | `STRATEGY.md` | Lightweight entry point (under 60 lines) with frontmatter `active_layers`, `okr_file`, `promo_file`, `as_of`, `review_by`, plus `## Focus This Quarter`, `## Deadlines & Gates`, `## Non-Goals` |
-| `_template_strategy/principles.md` | Universal working principles (in the `z-agent` code repo) |
+| `_template_strategy/principles.md` | Universal working principles (in the `z-agent` code repo; overridden by `.strategy/principles.md` if present) |
 | `principles.local.md` | Optional org- or user-specific rule overrides in the strategy data repo |
 | `okr/YYYY-qN.md` | Goals/OKRs (Company / Team / Personal; omit empty levels), loaded on demand |
 | `promo/checklist.md` | Optional growth rubric (`rp:` IDs and `Δ` markers), referenced by `promo_file` or `*checklist*.md` |
@@ -172,7 +172,7 @@ Start every newly written decision line with its ID (`- D<n> <one line> → [YYY
 Do not edit frontmatter `updated:` manually; `ctx-save` stamps today's date whenever `HANDOFF.md` changes.
 
 `## Goals & Metrics` sits at the top. State the target KR, expected effect, and verification method in three lines, and mirror the IDs in frontmatter `metrics: [KR00000001, KR00000002]` (or `[hygiene]` if no KR applies).
-Confirm with the user when starting. `ctx-status` warns if `metrics:` is empty or contains unknown IDs.
+Confirm with the user when starting, or leave `metrics:` blank and do not ask about KRs when no strategy layer is configured. `ctx-status` warns if `metrics:` is empty or contains unknown IDs.
 Update KR IDs when a branch crosses a quarter boundary.
 
 Keep `## Repro & Verify Commands` filled in. Rediscovering build commands and test filters is the largest fixed waste per session.
@@ -332,7 +332,7 @@ For the linked checkout, steps 1 and 2 run before the move and steps 3 to 6 afte
 5. Deletes the local branch with `-D` (safe after prune, and handles squash merges where `-d` fails). This also deletes the branch's reflog, so the backup ref from step 2 is what keeps unmerged commits.
    If the checkout is not on `HANDOFF.md`'s `branch` (different branch or detached HEAD), no branch is deleted and both names are reported for the user to decide.
    A main branch (`main_branch`, the main repo's `HEAD` branch, or the branch `origin/HEAD` points to) is never deleted, and neither are its tracking refs. Git itself would allow this after the detach, which matters most in a bare repo where every checkout is a linked worktree.
-6. Cleans up stale tracking refs whose remote branch is already gone (offline, no network calls).
+6. Removes local remote-tracking refs matching `refs/remotes/*/<branch>` (`git branch -dr`) when step 5 deletes the local branch (offline, no network calls; does not check or modify remote branches).
 
 The script skips detaching automatically when:
 
@@ -364,7 +364,7 @@ Every commit is scoped to one branch directory with the message format:
 This lets `git log -- workspaces/<workspace>/<branch_dir>/` extract a single branch's history for recovery. Routine context restoration always reads `history/` files instead (P6).
 
 > [!CAUTION]
-> These commit conventions apply **only to the agent-context data repository**.
+> These commit conventions apply **only to the context data repository**.
 > Code repositories follow their own commit guidelines (such as 50/72 formatting). Never mix the two.
 
 Under `00_playground/`, only `shared/` is committed; put only files that need to sync across machines there.
@@ -424,7 +424,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-lessons` | Evaluates and prints workspace lessons for the current worktree (`--ref REV` to evaluate against another commit). Read-only |
 | `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. New directories are built in a temp dir and moved in under `.git/ctx-init.lock`, so parallel first starts are safe. A new worktree context holds `00_playground/.bootstrap-incomplete` until its bootstrap commit lands, and a later run from that checkout finishes an interrupted bootstrap. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>] [--nested]` / `--off` for dir mode (prompting with `ctx-init: confirm nested workspace` without writing when an ancestor already has dir mode enabled) |
 | `ctx-status` | Reports focus goals, tier, promotion triggers, HANDOFF health (line count, one-line rule, freshness), decision counts, recent history H1s, active branches, cleanup and stale candidates, and lesson expiration candidates. In dir mode, skips changed file counts and cleanup or stale candidates |
-| `str-status` | Prints compact standalone strategy summary (focus, deadlines with upcoming/overdue warnings, non-goals, missing layer files, principles paths, and rubric gap count). Warns about a passed or malformed `review_by`, active layers without a section, and more than 60 lines. Works in any directory, with or without context. Read-only |
+| `str-status` | Prints compact standalone strategy summary (focus, deadlines with upcoming/overdue warnings, non-goals, missing layer files, principles paths, and rubric gap count). Warns about a passed or malformed `review_by`, active layers without a section, and more than 60 lines. Reports a broken `.strategy` symlink (exit 1) and works in any directory even when `.context` is broken or absent. Read-only |
 | `ctx-decide` | Counts decisions in this context's history (new vs. legacy format, complete fields, decider breakdown, superseded, active outside HANDOFF) and prints the next ID. Validates today's history (decisions and `★ Impact:` entries) and `HANDOFF.md`; exits 1 on issues. Read-only |
 | `ctx-promote` | Promotes a context from `lite` to `full`, undoing its changes if the save fails and finishing an uncommitted `tier: full` promotion on retry |
 | `ctx-impact` | Aggregates `## ★ Impact:` entries across all workspaces (including `_archive/`, skipping `abandoned` contexts) by goal ID, `rp:`, and branch, deduplicating matching titles per context (preferring `Measured`), labeling missing/unrecognized `Change` as `unknown`, and warning on lint issues. Validates `YYYY-MM-DD` on `--since`/`--until` and supports `--gaps` (resolves `promo_file` from `STRATEGY.md`, then `promo/checklist.md`, then `promo/*checklist*.md`). Read-only |

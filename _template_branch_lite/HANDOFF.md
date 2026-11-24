@@ -25,7 +25,7 @@ worktrees:
 ## Goals & Metrics
 
 <!-- Three lines. Use goal and rp IDs only (definitions live in ~/.config/z-agent/.code/.strategy). Match frontmatter `metrics:`.
-     Use hygiene for security or stability work with no matching KR. Confirm with the user before starting. -->
+     Use hygiene for security or stability work with no matching KR. Confirm with the user before starting; leave blank and do not ask about KRs without a strategy layer. -->
 - Metrics:
 - Expected effect:
 - Verification:
