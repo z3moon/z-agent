@@ -9,7 +9,8 @@
 #   --topic      Topic name in dir mode (checked against session ID; disallowed in worktrees).
 #   --archived   Commit a single archived context after its worktree has been detached.
 #   --lesson     Commit a single file inside workspace lessons/ after user approval.
-#   --backlog    Commit a single file inside workspace _backlog/, including its deletion.
+#   --backlog    Commit a single file inside workspace _backlog/. Refuses to commit the deletion of a
+#                B<n>-*.md item whose number no other file holds (use ctx-backlog drop instead).
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -95,6 +96,21 @@ if [ "$MODE" = backlog ]; then
   SCOPE="workspaces/$CTX_WS/_backlog/$BACKLOG"
   [ -f "$CTX_DATA/$SCOPE" ] || git -C "$CTX_DATA" ls-files --error-unmatch -- "$SCOPE" >/dev/null 2>&1 \
     || die "backlog file not found: $CTX_DATA/$SCOPE"
+  if [ ! -f "$CTX_DATA/$SCOPE" ]; then
+    # A deleted item would free its number for reuse when no other file keeps it.
+    ID="${BACKLOG%%-*}"
+    case "$BACKLOG" in
+      *-?*.md)
+        case "$ID" in
+          B|B*[!0-9]*) ;;
+          B*)
+            [ -n "$(python3 "$CTX_BIN/_ctx_backlog.py" find "$CTX_WS_DIR" "$ID")" ] \
+              || die "refusing to commit the deletion of $BACKLOG because its number could be reused.
+  Restore it with: git -C \"$CTX_DATA\" checkout HEAD -- \"$SCOPE\"
+  Then drop it with: ctx-backlog drop $ID \"<reason>\"" ;;
+        esac ;;
+    esac
+  fi
   ctx_git_commit_scoped "$SCOPE" "$CTX_WS/backlog: $MSG"
   exit 0
 fi

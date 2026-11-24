@@ -7,9 +7,9 @@ Usage
   _ctx_backlog.py find <ws_dir> B<n>        Print workspace-relative paths of files numbered n.
 
 Items live in <ws>/_backlog/ (open or hold), directly inside a context directory (taken), or in
-<ws>/_archive/<name>/ (archived with their context). Numbers are never reused, so the next ID
-counts all three locations. Content checks cover _backlog/ and context directories only, because
-archived files change only through ctx-save --archived.
+<ws>/_archive/<name>/ (archived with their context, or dropped into _archive/_dropped/). Numbers are
+never reused, so the next ID counts all three locations. Content checks cover _backlog/ and context
+directories only, because archived files change only through ctx-save --archived.
 """
 import datetime
 import os

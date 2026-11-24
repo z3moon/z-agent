@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test ctx-save --backlog in a linked worktree and in dir mode.
+# Test ctx-save --backlog, ctx-backlog (list, take, drop), and their ctx-status and ctx-start parts.
 #
 # Usage  tests/test_backlog.sh
 set -u
@@ -55,13 +55,27 @@ if [ $rc -eq 0 ] && [ "$(last_msg)" = "repo/backlog: edit B1" ] \
    && [ "$(last_files)" = "M	workspaces/repo/_backlog/B1-one.md" ]; then
   ok "--backlog commits an edit"; else bad "edit rc=$rc files=[$(last_files)] $out"; fi
 
-# Delete of a tracked item is committed even though the file is gone.
+# Deleting a tracked item is refused so its number cannot be reused. Other files may still be deleted.
+head=$(data_head)
 rm "$BL/B1-one.md"
 out=$(save --backlog B1-one.md "remove B1"); rc=$?
-if [ $rc -eq 0 ] && [ "$(last_msg)" = "repo/backlog: remove B1" ] \
-   && [ "$(last_files)" = "D	workspaces/repo/_backlog/B1-one.md" ] \
-   && [ -z "$(git -C "$Z_AGENT_CONTEXT" ls-files -- workspaces/repo/_backlog/B1-one.md)" ]; then
-  ok "--backlog commits a deletion"; else bad "delete rc=$rc files=[$(last_files)] $out"; fi
+git -C "$Z_AGENT_CONTEXT" checkout -q HEAD -- workspaces/repo/_backlog/B1-one.md
+printf 'x\n' > "$BL/notes.md"
+save --backlog notes.md "add notes" >/dev/null
+rm "$BL/notes.md"
+out2=$(save --backlog notes.md "remove notes"); rc2=$?
+if [ $rc -ne 0 ] && grep -q 'refusing to commit the deletion of B1-one.md' <<<"$out" \
+   && grep -q 'ctx-backlog drop B1 "<reason>"' <<<"$out" && [ -f "$BL/B1-one.md" ] \
+   && [ $rc2 -eq 0 ] && [ "$(last_files)" = "D	workspaces/repo/_backlog/notes.md" ] \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" rev-list --count "$head"..HEAD)" = 2 ]; then
+  ok "--backlog refuses to delete an item but deletes other files"; else bad "delete rc=$rc rc2=$rc2 files=[$(last_files)] $out | $out2"; fi
+
+# Renaming an item may delete the old name because the new file keeps the number.
+mv "$BL/B1-one.md" "$BL/B1-renamed.md"
+save --backlog B1-renamed.md "rename B1" >/dev/null
+out=$(save --backlog B1-one.md "rename B1"); rc=$?
+if [ $rc -eq 0 ] && [ "$(last_files)" = "D	workspaces/repo/_backlog/B1-one.md" ]; then
+  ok "--backlog deletes an item name whose number another file keeps"; else bad "rename rc=$rc $out"; fi
 
 # Missing and never-tracked file
 head=$(data_head)
@@ -352,6 +366,54 @@ if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ -f "$R2/_archive/wt-c/B30-derived.md" ] 
    && [ "$(grep -c 'wt-c/B30-derived.md:[0-9]*: forbidden link' <<<"$before")" -eq 2 ] \
    && ! grep -q 'B30-derived' <<<"$after" && grep -q 'next B31$' <<<"$after"; then
   ok "archived items keep their number and leave content checks"; else bad "archive rc=$rc rc2=$rc2 $out | $before | $after"; fi
+
+# Dropping the highest number moves it to _archive/_dropped/ with the reason, so the number is not reused.
+pitem B31 open P1 "highest" > "$BL2/B31-highest.md"
+(cd "$WT2" && "$BIN/ctx-save" --backlog B31-highest.md "add B31" >/dev/null 2>&1)
+out=$(backlog drop B31 "superseded by B1"); rc=$?
+files=$(renames | sort)
+want=$(printf 'A\tworkspaces/repo2/_archive/_dropped/B31-highest.md\nD\tworkspaces/repo2/_backlog/B31-highest.md\n')
+after=$(backlog)
+if [ $rc -eq 0 ] && [ "$files" = "$want" ] && [ "$(last_msg)" = "repo2/backlog: drop B31" ] \
+   && [ ! -e "$BL2/B31-highest.md" ] && grep -q 'Its number stays reserved' <<<"$out" \
+   && [ "$(tail -3 "$R2/_archive/_dropped/B31-highest.md")" = "$(printf '## Dropped\n\n%s: superseded by B1' "$(date +%Y-%m-%d)")" ] \
+   && grep -q 'next B32$' <<<"$after" && ! grep -q 'highest\|Checks' <<<"$after"; then
+  ok "drop keeps the highest number reserved and records the reason"; else bad "drop rc=$rc files=[$files] $out | $after"; fi
+
+# drop needs a reason and an item in _backlog/, and never overwrites an earlier drop.
+pitem B1 open P2 "low one again" > "$R2/_archive/_dropped/B1-low.md"
+head=$(data_head)
+o1=$(backlog drop B1); r1=$?
+o2=$(backlog drop B1 "  "); r2=$?
+o3=$(backlog drop B99 x); r3=$?
+o4=$(backlog drop B7 x); r4=$?
+o5=$(backlog drop B1 x); r5=$?
+o6=$(backlog --all drop B1 x); r6=$?
+if [ $r1 -ne 0 ] && grep -q 'drop requires an item ID and a reason' <<<"$o1" \
+   && [ $r2 -ne 0 ] && grep -q 'drop requires a non-empty reason' <<<"$o2" \
+   && [ $r3 -ne 0 ] && grep -q 'B99 not found' <<<"$o3" \
+   && [ $r4 -ne 0 ] && grep -q 'B7 is not in _backlog/ (found at wt-b/B7-wip.md)' <<<"$o4" \
+   && [ $r5 -ne 0 ] && grep -q 'already exists' <<<"$o5" && [ -f "$BL2/B1-low.md" ] \
+   && [ $r6 -ne 0 ] && grep -q 'cannot combine --all with drop' <<<"$o6" && [ "$(data_head)" = "$head" ]; then
+  ok "drop rejects a missing reason, unknown or taken items, and collisions"; else bad "drop errors $o1 | $o2 | $o3 | $o4 | $o5 | $o6"; fi
+rm "$R2/_archive/_dropped/B1-low.md"
+
+# A failed commit restores the item to _backlog/ unchanged.
+cp "$BL2/B1-low.md" "$S/b1.orig"
+mkdir -p "$S/failgit"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = commit ] && exit 1; done\nexec "%s" "$@"\n' "$(command -v git)" > "$S/failgit/git"
+chmod +x "$S/failgit/git"
+out=$( (cd "$WT2" && PATH="$S/failgit:$PATH" "$BIN/ctx-backlog" drop B1 x) 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'restored to _backlog/ unchanged' <<<"$out" && cmp -s "$BL2/B1-low.md" "$S/b1.orig" \
+   && [ ! -e "$R2/_archive/_dropped/B1-low.md" ] && git -C "$Z_AGENT_CONTEXT" diff --cached --quiet; then
+  ok "drop restores the item when the commit fails"; else bad "drop rollback rc=$rc $out"; fi
+
+# Dir mode drops without a topic, and an untracked item commits only the destination.
+pitem B2 open P1 "note two" > "$NB/B2-two.md"
+out=$(cd "$N" && "$BIN/ctx-backlog" drop B2 "not needed" 2>&1); rc=$?
+if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/backlog: drop B2" ] \
+   && [ "$(renames)" = "$(printf 'A\tworkspaces/notes/_archive/_dropped/B2-two.md')" ] && [ ! -e "$NB/B2-two.md" ]; then
+  ok "drop works in dir mode and with an untracked item"; else bad "dir drop rc=$rc files=[$(renames)] $out"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

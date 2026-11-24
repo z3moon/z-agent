@@ -81,7 +81,7 @@ If the skill is not loaded in this session (e.g., started before installation), 
 ## Do Not
 
 - Do not write outside the current branch directory (or bound topic directory in dir mode), including other workspaces, branches, or topics, without user approval.
-- Do not create, edit, or delete workspace `_backlog/` items unless the user explicitly asks. Save each one with `ctx-save --backlog <file>`.
+- Do not create, edit, or drop workspace `_backlog/` items unless the user explicitly asks. Save each one with `ctx-save --backlog <file>`, and drop one with `ctx-backlog drop B<n> "<reason>"` instead of deleting it.
 - Do not use `git log` to restore context. Read `history/` files instead.
 - Do not apply agent-context commit message conventions to code repositories. Follow each repository's own rules.
 - Do not self-promote tiers. Propose promotion and wait for user approval.

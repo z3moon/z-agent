@@ -86,7 +86,7 @@ Works standalone in **any session** (even where context is not active) and integ
 | `bin/ctx-decide` | Count and validate decision records (`## ✓ Decision: D<n>`) and show the next decision ID |
 | `bin/ctx-impact` | Aggregate `## ★ Impact:` entries by goal, rubric (`rp:`), or branch, and list `--gaps` |
 | `bin/ctx-save` | Commit only the current branch (or topic) scope safely under a file lock |
-| `bin/ctx-backlog` | List and check workspace backlog items (`--all` for every workspace) and `take` one into the current context |
+| `bin/ctx-backlog` | List and check workspace backlog items (`--all` for every workspace), `take` one into the current context, or `drop` one into `_archive/_dropped/` |
 | `bin/ctx-promote` | Promote a context from `lite` to `full` |
 | `bin/ctx-archive` | Move a context to `_archive/` and detach its worktree |
 

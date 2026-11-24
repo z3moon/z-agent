@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# List workspace backlog items with the next ID and checks, or move one item into the current context.
+# List workspace backlog items with the next ID and checks, or move one item out of _backlog/.
 #
 # Usage  ctx-backlog [--topic <topic>]            List this workspace's _backlog/. Read-only
 #        ctx-backlog --all                        List every workspace. No active context needed
 #        ctx-backlog [--topic <topic>] take B<n>  Move _backlog/B<n>-*.md into the current context
 #                                                 directory and commit both paths in one commit
+#        ctx-backlog [--topic <topic>] drop B<n> "<reason>"
+#                                                 Append the reason, move the item to
+#                                                 _archive/_dropped/, and commit both paths in one commit
 # Listing exits 0 even when checks report warnings. Usage and resolution errors exit 1.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
@@ -13,6 +16,8 @@ ctx_take_topic "$@"
 set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"}
 ALL=""
 TAKE=""
+DROP=""
+REASON=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --all)
@@ -20,63 +25,98 @@ while [ $# -gt 0 ]; do
       ALL=1
       shift ;;
     take)
-      [ -z "$TAKE" ] || die "unexpected argument: $1"
+      [ -z "$TAKE$DROP" ] || die "unexpected argument: $1"
       [ $# -ge 2 ] && [ -n "$2" ] || die "take requires an item ID (B<n>)."
       TAKE="$2"
       shift 2 ;;
+    drop)
+      [ -z "$TAKE$DROP" ] || die "unexpected argument: $1"
+      [ $# -ge 3 ] && [ -n "$2" ] || die "drop requires an item ID and a reason: drop B<n> \"<reason>\"."
+      case "$3" in *[![:space:]]*) ;; *) die "drop requires a non-empty reason." ;; esac
+      DROP="$2"
+      REASON="$3"
+      shift 3 ;;
     *)
-      [ -z "$TAKE" ] || die "unexpected argument: $1"
+      [ -z "$TAKE$DROP" ] || die "unexpected argument: $1"
       die "unknown argument: $1 (see usage in $0 header)" ;;
   esac
 done
 if [ -n "$ALL" ]; then
   [ -z "$TAKE" ] || die "cannot combine --all with take."
+  [ -z "$DROP" ] || die "cannot combine --all with drop."
   [ -z "$CTX_TOPIC_ARG" ] || die "cannot combine --all with --topic."
   exec python3 "$CTX_BIN/_ctx_backlog.py" all "$CTX_WS_ROOT"
 fi
 
-if [ -z "$TAKE" ]; then
+if [ -z "$TAKE$DROP" ]; then
   ctx_resolve_ws "$CTX_TOPIC_ARG"
   exec python3 "$CTX_BIN/_ctx_backlog.py" list "$CTX_WS_DIR" "$CTX_WS"
 fi
 
-case "$TAKE" in
-  B|B*[!0-9]*|[!B]*) die "item ID must look like B<n>: $TAKE" ;;
+ID="${TAKE:-$DROP}"
+case "$ID" in
+  B|B*[!0-9]*|[!B]*) die "item ID must look like B<n>: $ID" ;;
 esac
-ctx_resolve_ctx "$CTX_TOPIC_ARG"
-FOUND="$(python3 "$CTX_BIN/_ctx_backlog.py" find "$CTX_WS_DIR" "$TAKE")"
+if [ -n "$TAKE" ]; then
+  ctx_resolve_ctx "$CTX_TOPIC_ARG"
+else
+  ctx_resolve_ws "$CTX_TOPIC_ARG"
+fi
+FOUND="$(python3 "$CTX_BIN/_ctx_backlog.py" find "$CTX_WS_DIR" "$ID")"
 SRC=""
 OTHER=""
 while IFS= read -r p; do
   case "$p" in
     "") ;;
     _backlog/*)
-      [ -z "$SRC" ] || die "$TAKE has more than one file in _backlog/ ($SRC, $p). Fix the duplicate first."
+      [ -z "$SRC" ] || die "$ID has more than one file in _backlog/ ($SRC, $p). Fix the duplicate first."
       SRC="$p" ;;
     *) OTHER="${OTHER:+$OTHER, }$p" ;;
   esac
 done <<<"$FOUND"
 if [ -z "$SRC" ]; then
-  [ -z "$OTHER" ] || die "$TAKE is not in _backlog/ (found at $OTHER)."
-  die "$TAKE not found in $CTX_WS_DIR/_backlog/"
+  [ -z "$OTHER" ] || die "$ID is not in _backlog/ (found at $OTHER)."
+  die "$ID not found in $CTX_WS_DIR/_backlog/"
 fi
 NAME="${SRC#_backlog/}"
-DST="$CTX_DIR/$NAME"
+if [ -n "$TAKE" ]; then
+  DST="$CTX_DIR/$NAME"
+  DST_REL="workspaces/$CTX_WS/$CTX_BRANCH_DIR/$NAME"
+else
+  # Dropped items stay under _archive/ so next_id still counts their numbers.
+  DST="$CTX_WS_DIR/_archive/_dropped/$NAME"
+  DST_REL="workspaces/$CTX_WS/_archive/_dropped/$NAME"
+fi
 [ ! -e "$DST" ] && [ ! -L "$DST" ] || die "$DST already exists. Rename or remove it first."
 
 # Check commit preconditions before moving so a failure leaves the file where it was.
 [ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
 ctx_require_git_identity
 SRC_REL="workspaces/$CTX_WS/$SRC"
-DST_REL="workspaces/$CTX_WS/$CTX_BRANCH_DIR/$NAME"
 # git add fails on a pathspec that matches nothing, so pass the source only when it was committed.
 EXTRA=()
 if git -C "$CTX_DATA" ls-files --error-unmatch -- ":(literal)$SRC_REL" >/dev/null 2>&1; then
   EXTRA=("$SRC_REL")
 fi
-mv "$CTX_WS_DIR/$SRC" "$DST"
-if ! ctx_git_commit_scoped "$DST_REL" "$CTX_WS/$CTX_BRANCH_DIR: take $TAKE" ${EXTRA[@]+"${EXTRA[@]}"}; then
-  mv "$DST" "$CTX_WS_DIR/$SRC"
-  die "commit failed, so $NAME was moved back to _backlog/."
+if [ -n "$TAKE" ]; then
+  mv "$CTX_WS_DIR/$SRC" "$DST"
+  if ! ctx_git_commit_scoped "$DST_REL" "$CTX_WS/$CTX_BRANCH_DIR: take $TAKE" ${EXTRA[@]+"${EXTRA[@]}"}; then
+    mv "$DST" "$CTX_WS_DIR/$SRC"
+    die "commit failed, so $NAME was moved back to _backlog/."
+  fi
+  echo "Moved $SRC to $DST. Confirm the item still applies and update checked: before starting."
+  exit 0
 fi
-echo "Moved $SRC to $DST. Confirm the item still applies and update checked: before starting."
+
+mkdir -p "${DST%/*}"
+BAK="$(mktemp)"
+trap 'rm -f "$BAK"' EXIT
+cp -p "$CTX_WS_DIR/$SRC" "$BAK"
+mv "$CTX_WS_DIR/$SRC" "$DST"
+printf '\n## Dropped\n\n%s: %s\n' "$(date +%Y-%m-%d)" "$REASON" >>"$DST"
+if ! ctx_git_commit_scoped "$DST_REL" "$CTX_WS/backlog: drop $DROP" ${EXTRA[@]+"${EXTRA[@]}"}; then
+  rm -f "$DST"
+  mv "$BAK" "$CTX_WS_DIR/$SRC"
+  die "commit failed, so $NAME was restored to _backlog/ unchanged."
+fi
+echo "Dropped $DROP: moved $SRC to ${DST#"$CTX_WS_DIR"/} with the reason appended. Its number stays reserved."
