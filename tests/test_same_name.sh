@@ -234,7 +234,7 @@ git -C "$P" worktree add -q "$F4" b5
 AG=$W/AGENTS.md
 cp "$AG" "$S/ag.orig"
 { printf '# repo\n\n'; for i in $(seq 1 300); do printf -- '- line %03d padding padding padding padding\n' "$i"; done; } > "$AG"
-PGW=$W/00_playground/ctx-start-workspace.txt
+PGW=$W/00_playground/ctx-start-workspace-s-6.txt
 st "$F4" --session s-6
 bytes=$(wc -c <"$S/out" | tr -d ' '); lines=$(wc -l <"$S/out" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "1. $PGW (" <<<"$out" \

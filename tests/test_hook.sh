@@ -96,8 +96,15 @@ if [ $rc -eq 0 ] && marked "$out" && grep -q '^Topic for this session: main' <<<
   ok "single topic binds automatically with session ID"; else bad "dir mode bind rc=$rc $out"; fi
 
 out=$(std sid-e "$N1" | ANTIGRAVITY_CONVERSATION_ID=other "$C/bin/ctx-hook" codex 2>/dev/null); rc=$?
-if [ $rc -eq 0 ] && [ -z "$out" ] && lastlog | grep -q ' codex fail rc=1 ' && ! grep -qx '  - sid-e' "$S/data/workspaces/one/main/HANDOFF.md"; then
-  ok "conflicting session env var injects nothing"; else bad "env conflict rc=$rc $out $(lastlog)"; fi
+out_cl=$(std sid-e2 "$N1" | ANTIGRAVITY_CONVERSATION_ID=other CODEX_THREAD_ID=other2 "$C/bin/ctx-hook" claude 2>/dev/null); rc_cl=$?
+out_ag=$(agy sid-e3 "$N1" | CLAUDE_CODE_SESSION_ID=other CODEX_THREAD_ID=other2 "$C/bin/ctx-hook" antigravity 2>/dev/null); rc_ag=$?
+msg_ag=$(amsg "$out_ag" 2>/dev/null); jrc_ag=$?
+if [ $rc -eq 0 ] && marked "$out" && grep -q '^Topic for this session: main' <<<"$out" \
+   && grep -qx '  - sid-e' "$S/data/workspaces/one/main/HANDOFF.md" \
+   && [ $rc_cl -eq 0 ] && marked "$out_cl" && grep -qx '  - sid-e2' "$S/data/workspaces/one/main/HANDOFF.md" \
+   && [ $rc_ag -eq 0 ] && [ $jrc_ag -eq 0 ] && marked "$msg_ag" && grep -qx '  - sid-e3' "$S/data/workspaces/one/main/HANDOFF.md"; then
+  ok "hook clears foreign tools' inherited session env vars in dir mode"
+else bad "foreign env rc=$rc/$rc_cl/$rc_ag/$jrc_ag out=[$out] cl=[$out_cl] ag=[$out_ag] $(lastlog)"; fi
 
 # Subagent
 before=$(cat "$H")
@@ -179,6 +186,28 @@ std sid-p "$S/plain" | GIT_DIR="$HOME/repo/.git/worktrees/wt-a" "$C3/bin/ctx-hoo
 [ -e "$S/called" ] || { good=0; echo "  skipped even with GIT_DIR set"; }
 if [ $good -eq 1 ]; then
   ok "pre-check only skips locations where ctx-start also skips"; else bad "pre-check $(tail -n 3 "$LOG")"; fi
+
+# Symlinked .git worktree and dubious ownership
+WT_SYM=$HOME/wt-symgit
+git -C "$HOME/repo" worktree add -q -b wt-symgit "$WT_SYM" main
+rm -f "$WT_SYM/.git"
+ln -s "$HOME/repo/.git/worktrees/wt-symgit" "$WT_SYM/.git"
+p_sym=$(pre "$WT_SYM")
+hk claude "$(std sid-sym "$WT_SYM")"
+if [ "$p_sym" = run ] && [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: repo/wt-symgit' <<<"$out" \
+   && lastlog | grep -q ' claude start '; then
+  ok "linked worktree with .git symlink to admin dir passes pre-check and injects"
+else
+  bad "symlink .git worktree pre=$p_sym rc=$rc out=[$out] $(lastlog)"
+fi
+
+out=$(std sid-dub "$WT" | GIT_TEST_ASSUME_DIFFERENT_OWNER=1 "$C/bin/ctx-hook" claude 2>/dev/null); rc=$?
+if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: warning (.*dubious ownership' <<<"$out" \
+   && lastlog | grep -q ' claude warn '; then
+  ok "hook injects dubious-ownership warning and logs warn"
+else
+  bad "hook dubious rc=$rc out=[$out] $(lastlog)"
+fi
 
 # Ancestor warning injection (D41) is the one exception to silent skips
 AOSP=$HOME/aosp

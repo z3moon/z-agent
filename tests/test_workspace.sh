@@ -121,5 +121,59 @@ else
 fi
 rm -f "$LS/L3-bad.md" "$LS/L4-broken.md"
 
+# ctx-start lesson caching and budget
+mkdir -p "$S/repo/tools" && printf 'match-token\n' > "$S/repo/tools/check.txt"
+git -C "$S/repo" add -A && git -C "$S/repo" commit -q -m "add check"
+git -C "$WT" merge -q --ff-only main
+printf -- '---\nid: L5\napplies_if:\n  - tree_grep: match-token in tools/check.txt\n---\n# grep-once\n\nbody\n' > "$LS/L5-grep.md"
+REAL_GIT=$(command -v git)
+mkdir -p "$S/gbin"
+cat > "$S/gbin/git" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = grep ]; then
+    echo grep >> "$S/start-grep.log"
+    [ -z "\${FAKE_GREP_SLEEP-}" ] || sleep "\$FAKE_GREP_SLEEP"
+    break
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$S/gbin/git"
+rm -f "$S/start-grep.log"
+out=$(cd "$WT" && PATH="$S/gbin:$PATH" "$BIN/ctx-start" --session s-grep-1 2>&1); rc=$?
+gcnt=$(wc -l < "$S/start-grep.log" 2>/dev/null | tr -d ' ')
+if [ $rc -eq 0 ] && [ "$gcnt" = "1" ] && grep -q '^### L5 grep-once · applies$' <<<"$out" \
+   && ! grep -q 'L5 grep-once (false' <<<"$out"; then
+  ok "ctx-start evaluates unchanged tree_grep once across workspace and status"
+else
+  bad "ctx-start tree_grep once rc=$rc gcnt=[$gcnt] $out"
+fi
+printf 'other-text\n' > "$S/repo/tools/check.txt"
+git -C "$S/repo" commit -q -am "fix on main"
+rm -f "$S/start-grep.log"
+out=$(cd "$WT" && PATH="$S/gbin:$PATH" "$BIN/ctx-start" --session s-grep-2 2>&1); rc=$?
+gcnt=$(wc -l < "$S/start-grep.log" 2>/dev/null | tr -d ' ')
+if [ $rc -eq 0 ] && [ "$gcnt" = "2" ] && grep -q '^### L5 grep-once · applies$' <<<"$out" \
+   && grep -q 'L5 grep-once (false `tree_grep: match-token in tools/check.txt`)' <<<"$out"; then
+  ok "ctx-start re-evaluates tree_grep on main when file blob differs from HEAD"
+else
+  bad "ctx-start tree_grep changed rc=$rc gcnt=[$gcnt] $out"
+fi
+printf -- '---\nid: L6\napplies_if:\n  - tree_grep: slow-2 in tools/check.txt\n---\n# grep-two\n\nbody\n' > "$LS/L6-grep2.md"
+rm -f "$S/start-grep.log"
+t0=$(date +%s)
+out=$(cd "$WT" && PATH="$S/gbin:$PATH" FAKE_GREP_SLEEP=2 CTX_LESSON_TIMEOUT=0.25 CTX_LESSON_BUDGET=0.25 \
+      "$BIN/ctx-start" --session s-grep-3 2>&1); rc=$?
+t1=$(date +%s)
+gcnt=$(wc -l < "$S/start-grep.log" 2>/dev/null | tr -d ' ')
+if [ $rc -eq 0 ] && [ $((t1 - t0)) -le 2 ] && [ "${gcnt:-0}" -le 1 ] \
+   && grep -q 'L5 grep-once · unverified (git grep timed out)' <<<"$out"; then
+  ok "ctx-start shares lesson time budget across workspace and status (${gcnt} grep call)"
+else
+  bad "ctx-start slow grep budget rc=$rc dt=$((t1 - t0))s gcnt=[$gcnt] $out"
+fi
+rm -f "$LS/L5-grep.md" "$LS/L6-grep2.md"
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

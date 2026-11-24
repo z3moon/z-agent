@@ -43,9 +43,19 @@ ctx_worktree_root() {
 }
 
 # Only linked worktrees have distinct git-dir and common-dir. Testing .git as a file cannot separate submodules.
+CTX_GIT_DUBIOUS=""
 ctx_is_linked_worktree() {
-  local out gitdir common
-  out="$(git rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null)" || return 1
+  local out gitdir common rc=0 err
+  CTX_GIT_DUBIOUS=""
+  out="$(git rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    # Re-run only when git fails so healthy repos never pay a second rev-parse.
+    err="$(LC_ALL=C git rev-parse --path-format=absolute --git-dir 2>&1 >/dev/null || true)"
+    case "$err" in
+      *"dubious ownership"*) CTX_GIT_DUBIOUS="$err" ;;
+    esac
+    return 1
+  fi
   gitdir="${out%%$'\n'*}"
   common="${out#*$'\n'}"
   [ "$gitdir" != "$common" ]
@@ -123,10 +133,10 @@ ctx_path_workspace() {
     fi
   fi
   python3 - "$1" "$CTX_WS_ROOT" <<'PY'
-import json, os, re, sys
+import json, os, re, sys, unicodedata
 path, ws_root = sys.argv[1:3]
-real = os.path.realpath(path)
-home = os.path.join(os.path.realpath(os.path.expanduser("~")), "")
+real = unicodedata.normalize("NFC", os.path.realpath(path))
+home = os.path.join(unicodedata.normalize("NFC", os.path.realpath(os.path.expanduser("~"))), "")
 rel = real[len(home):] if (real + "/").startswith(home) else real.lstrip("/")
 base = re.sub(r"[^A-Za-z0-9._-]", "_", rel.replace("/", "-")).lstrip(".")
 if not base:
@@ -139,7 +149,7 @@ def owner(name):
         return None
     with open(os.path.join(d, "workspace.json"), encoding="utf-8-sig", errors="replace") as f:
         p = json.load(f).get("path", "")
-    return os.path.realpath(os.path.expanduser(p)) if p else None
+    return unicodedata.normalize("NFC", os.path.realpath(os.path.expanduser(p))) if p else None
 
 
 names = sorted(os.listdir(ws_root)) if os.path.isdir(ws_root) else []
@@ -919,6 +929,8 @@ PY
 # Resolve an enabled dir-mode directory only when .agent-context points to its own workspace.
 ctx_resolve_dir_on() {
   local root
+  [ -z "${CTX_GIT_DUBIOUS-}" ] || die "git refused repository due to dubious ownership: $PWD
+$CTX_GIT_DUBIOUS"
   root="$(ctx_dir_root)" || exit 1
   [ -L "$root/.agent-context" ] || [ -e "$root/.agent-context" ] || die "not a linked worktree: $PWD
   agent-context is only used in git worktrees and user-enabled directories."

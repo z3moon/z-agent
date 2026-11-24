@@ -312,7 +312,8 @@ cp "$AG" "$S/ag.orig"
 set_sessions "$HM" 'sessions:' '  - sid-a'
 set_sessions "$HB" 'sessions: []'
 data_commit budget
-PGW=$N/.agent-context/00_playground/ctx-start-workspace.txt
+PGW=$N/.agent-context/00_playground/ctx-start-workspace-sid-q.txt
+PGW2=$N/.agent-context/00_playground/ctx-start-workspace-sid-r.txt
 st sid-q "$N" --session sid-q
 bytes=$(wc -c <"$S/out" | tr -d ' '); lines=$(wc -l <"$S/out" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "1. $PGW (" <<<"$out" \
@@ -320,16 +321,27 @@ if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "1
    && [ "$(cat "$PGW")" = "$(r "$N" ctx-workspace)" ] && [ -z "$(data_status)" ]; then
   ok "topic picker enforces budget and spills workspace output ($bytes bytes, $lines lines)"
 else bad "picker budget rc=$rc bytes=$bytes lines=$lines [$(data_status)] $(head -20 "$S/out")"; fi
-PGT=$N/.agent-context/main/00_playground/ctx-start-workspace.txt
+st sid-r "$N" --session sid-r
+if [ $rc -eq 0 ] && grep -qF "1. $PGW2 (" <<<"$out" && [ -f "$PGW" ] && [ -f "$PGW2" ]; then
+  ok "concurrent sessions in workspace picker spill to separate session-suffixed files"
+else bad "concurrent spill rc=$rc pgw=$(ls "$N/.agent-context/00_playground")"; fi
+PGT=$N/.agent-context/main/00_playground/ctx-start-workspace-sid-a.txt
 st sid-a "$N" --session sid-a
 bytes=$(wc -c <"$S/out" | tr -d ' '); lines=$(wc -l <"$S/out" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "$PGT" <<<"$out" && [ -f "$PGT" ] \
    && grep -q '^--- promotion triggers ---$' <<<"$out"; then
   ok "bound session spills into topic 00_playground ($bytes bytes, $lines lines)"; else bad "bound budget rc=$rc bytes=$bytes lines=$lines $(head -20 "$S/out")"; fi
+printf 'stale\n' > "$N/.agent-context/00_playground/ctx-start-workspace-old.txt"
+touch -t 200001010000 "$N/.agent-context/00_playground/ctx-start-workspace-old.txt"
+printf 'keep\n' > "$N/.agent-context/00_playground/user-note.txt"
 cp "$S/ag.orig" "$AG"
 st sid-q "$N" --session sid-q
-if [ $rc -eq 0 ] && [ ! -e "$PGW" ] && grep -qx '# notes' <<<"$out" && ! grep -q '^--- Files to read' <<<"$out"; then
-  ok "cleans up spill file once output fits inline again"; else bad "restore inline rc=$rc $out"; fi
+if [ $rc -eq 0 ] && [ ! -e "$PGW" ] && [ -f "$PGW2" ] && [ ! -e "$N/.agent-context/00_playground/ctx-start-workspace-old.txt" ] \
+   && [ -f "$N/.agent-context/00_playground/user-note.txt" ] \
+   && grep -qx '# notes' <<<"$out" && ! grep -q '^--- Files to read' <<<"$out"; then
+  ok "cleans up own and stale spill files while preserving other live session spills and user files"
+else bad "restore inline rc=$rc ls=[$(ls "$N/.agent-context/00_playground")] $(cat "$S/out")"; fi
+rm -f "$PGW2" "$N/.agent-context/00_playground/user-note.txt"
 
 # No topics
 N2=$HOME/notes2

@@ -118,5 +118,52 @@ else
   bad "bad lessons expired rc=$rc $out"
 fi
 
+# tree_grep caching and timeout budget
+L2=$S/lessons2; mkdir -p "$L2"
+printf -- '---\nid: LG1\napplies_if:\n  - tree_grep: needle in tools/gen.py\n---\n# G-one\n\ng1\n' > "$L2/lg1.md"
+printf -- '---\nid: LG2\napplies_if:\n  - tree_grep: needle in tools/gen.py\n---\n# G-two\n\ng2\n' > "$L2/lg2.md"
+REAL_GIT=$(command -v git)
+mkdir -p "$S/gbin"
+cat > "$S/gbin/git" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = grep ]; then
+    echo grep >> "$S/grep.log"
+    [ -z "\${FAKE_GREP_SLEEP-}" ] || sleep "\$FAKE_GREP_SLEEP"
+    break
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$S/gbin/git"
+
+rm -f "$S/grep.log" "$S/lcache.json"
+out1=$(PATH="$S/gbin:$PATH" CTX_LESSON_CACHE="$S/lcache.json" python3 "$EVAL" render "$L2" "$R" --ref "$B" 2>&1); rc1=$?
+out2=$(PATH="$S/gbin:$PATH" CTX_LESSON_CACHE="$S/lcache.json" python3 "$EVAL" expired "$L2" "$R" --ref "$B" 2>&1); rc2=$?
+gcnt=$(wc -l < "$S/grep.log" 2>/dev/null | tr -d ' ')
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ "$gcnt" = "1" ] \
+   && grep -q '^### LG1 G-one · applies$' <<<"$out1" && grep -q '^### LG2 G-two · applies$' <<<"$out1" \
+   && [ -z "$out2" ]; then
+  ok "tree_grep caches identical OID+needle within a run and across CTX_LESSON_CACHE"
+else
+  bad "tree_grep cache rc=$rc1/$rc2 gcnt=[$gcnt] out1=[$out1] out2=[$out2]"
+fi
+
+printf -- '---\nid: LG3\napplies_if:\n  - tree_grep: other in tools/gen.py\n---\n# G-three\n\ng3\n' > "$L2/lg3.md"
+rm -f "$S/grep.log"
+t0=$(date +%s)
+out=$(PATH="$S/gbin:$PATH" FAKE_GREP_SLEEP=2 CTX_LESSON_TIMEOUT=0.25 CTX_LESSON_BUDGET=0.25 \
+      python3 "$EVAL" render "$L2" "$R" --ref "$B" 2>&1); rc=$?
+t1=$(date +%s)
+gcnt=$(wc -l < "$S/grep.log" 2>/dev/null | tr -d ' ')
+if [ $rc -eq 0 ] && [ $((t1 - t0)) -le 2 ] && [ "${gcnt:-0}" -eq 1 ] \
+   && grep -q 'G-one · unverified (git grep timed out)' <<<"$out" \
+   && grep -q 'G-three · unverified (.*timed out)' <<<"$out" \
+   && ! grep -q 'git grep failed' <<<"$out"; then
+  ok "timed-out tree_grep reports timeout and budget stops subsequent slow greps (${gcnt} call)"
+else
+  bad "tree_grep timeout rc=$rc dt=$((t1 - t0))s gcnt=[$gcnt] out=[$out]"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

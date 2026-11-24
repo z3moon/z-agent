@@ -30,7 +30,7 @@ git init -q -b main "$S/repo" && git -C "$S/repo" commit -q --allow-empty -m ini
 WT="$S/wt/wt-a"
 git -C "$S/repo" worktree add -q -b wt-a "$WT" main
 H="$Z_AGENT_CONTEXT/workspaces/repo/wt-a/HANDOFF.md"
-WS_FILE="$WT/.agent-context/00_playground/ctx-start-workspace.txt"
+WS_FILE="$WT/.agent-context/00_playground/ctx-start-workspace-s-1.txt"
 
 footer_bytes() { sed -n 's/^--- ctx-start output \([0-9]*\) bytes.*/\1/p' "$1"; }
 sessions_of() {
@@ -150,7 +150,7 @@ CTXD="$Z_AGENT_CONTEXT/workspaces/repo/wt-a"
 mkdir -p "$S/elsewhere"; ln -sfn "$S/elsewhere" "$WT/.agent-context"
 { printf '# demo\n\n'; for i in $(seq 1 300); do printf -- '- %s line %03d padding padding padding\n' "$CANARY" "$i"; done; } > "$AG"
 (cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out6" 2>/dev/null); rc=$?
-if [ $rc -eq 0 ] && [ -f "$CTXD/00_playground/ctx-start-workspace.txt" ] && [ -z "$(ls -A "$S/elsewhere")" ] \
+if [ $rc -eq 0 ] && [ -f "$CTXD/00_playground/ctx-start-workspace-s-1.txt" ] && [ -z "$(ls -A "$S/elsewhere")" ] \
    && grep -qF "1. $CTXD/HANDOFF.md (" "$S/out6" && grep -q '^⚠ .*points to' "$S/out6" \
    && [ "$(readlink "$WT/.agent-context")" = "$S/elsewhere" ]; then
   ok "warns on mismatched symlink and writes to resolved context"; else bad "mismatched link rc=$rc $(head -12 "$S/out6")"; fi
@@ -180,6 +180,24 @@ out=$(cd "$S/wt/wt-c" && "$BIN/ctx-start" --session x 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -q -- '--main-branch' <<<"$out" && grep -q 'run ctx-start again' <<<"$out" \
    && [ ! -e "$S/wt/wt-c/.agent-context" ] && [ ! -e "$Z_AGENT_CONTEXT/workspaces/repo3" ]; then
   ok "stops with instructions when main branch cannot be detected"; else bad "main branch rc=$rc $out"; fi
+
+# Dubious ownership
+git -C "$S/repo" worktree add -q -b wt-dub "$S/wt/wt-dub" main
+mkdir -p "$WT/sub"
+out_new=$(cd "$S/wt/wt-dub" && GIT_TEST_ASSUME_DIFFERENT_OWNER=1 "$BIN/ctx-start" --session s-dub 2>&1); rc_new=$?
+out_root=$(cd "$WT" && GIT_TEST_ASSUME_DIFFERENT_OWNER=1 "$BIN/ctx-start" --session s-dub 2>&1); rc_root=$?
+out_sub=$(cd "$WT/sub" && GIT_TEST_ASSUME_DIFFERENT_OWNER=1 "$BIN/ctx-start" --session s-dub 2>&1); rc_sub=$?
+out_st=$(cd "$WT" && GIT_TEST_ASSUME_DIFFERENT_OWNER=1 "$BIN/ctx-status" 2>&1); rc_st=$?
+out_in=$(cd "$S/wt/wt-dub" && GIT_TEST_ASSUME_DIFFERENT_OWNER=1 "$BIN/ctx-init" 2>&1); rc_in=$?
+if [ $rc_new -eq 0 ] && grep -q '^ctx-start: warning (.*dubious ownership' <<<"$out_new" && grep -q 'safe.directory' <<<"$out_new" \
+   && [ $rc_root -eq 0 ] && grep -q '^ctx-start: warning (.*dubious ownership' <<<"$out_root" && ! grep -q 'does not point to' <<<"$out_root" \
+   && [ $rc_sub -eq 0 ] && grep -q '^ctx-start: warning (.*dubious ownership' <<<"$out_sub" \
+   && [ $rc_st -ne 0 ] && grep -q 'dubious ownership' <<<"$out_st" \
+   && [ $rc_in -ne 0 ] && grep -q 'dubious ownership' <<<"$out_in"; then
+  ok "dubious ownership warns in ctx-start (new/root/subdir) and errors clearly in ctx-status/ctx-init"
+else
+  bad "dubious ownership rc=$rc_new/$rc_root/$rc_sub/$rc_st/$rc_in new=[$out_new] root=[$out_root] sub=[$out_sub] st=[$out_st] in=[$out_in]"
+fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

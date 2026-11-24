@@ -43,6 +43,9 @@ case "$EXISTING" in ""|continue|keep|fresh) ;; *) die "--existing must be contin
 
 if ctx_is_linked_worktree; then
   [ -z "$MODE" ] || die "worktrees are always enabled and do not use --$MODE: $PWD"
+elif [ -n "$CTX_GIT_DUBIOUS" ]; then
+  die "git refused repository due to dubious ownership: $PWD
+$CTX_GIT_DUBIOUS"
 elif [ -z "$MODE" ]; then
   printf 'ctx-init: skip (not a linked worktree) %s\n' "$PWD"
   exit 0
@@ -203,11 +206,12 @@ if [ ! -d "$CTX_DIR" ]; then
     mkdir "$TMP/ws/_archive"
     # Store paths relative to ~ so other machines with different home directories match the same workspace.
     python3 - "$TMP/ws/workspace.json" "$WS_PATH" "$MAIN" <<'PY'
-import json, os, sys
+import json, os, sys, unicodedata
 out, repo, main = sys.argv[1:4]
-repo = os.path.realpath(repo)
-home = os.path.join(os.path.realpath(os.path.expanduser("~")), "")
-if repo.startswith(home):
+repo = unicodedata.normalize("NFC", os.path.realpath(repo))
+home_real = unicodedata.normalize("NFC", os.path.realpath(os.path.expanduser("~")))
+home = os.path.join(home_real, "")
+if home_real != os.sep and repo.startswith(home):
     repo = "~/" + repo[len(home):]
 with open(out, "w") as f:
     json.dump({"path": repo, "main_branch": main}, f, indent=2, ensure_ascii=False)
@@ -222,9 +226,15 @@ PY
       "$(date +%F)" "$(hostname)" "$ROOT" <<'PY'
 import os, sys
 root, ws, bdir, branch, bug, issue, created, host, worktree = sys.argv[1:10]
-home = os.path.expanduser("~")
-if worktree.startswith(home):
-    worktree = "~" + worktree[len(home):]
+wt_real = os.path.realpath(worktree)
+home_real = os.path.realpath(os.path.expanduser("~"))
+home_prefix = os.path.join(home_real, "")
+if wt_real == home_real:
+    worktree = "~"
+elif home_real != os.sep and wt_real.startswith(home_prefix):
+    worktree = "~/" + wt_real[len(home_prefix):]
+else:
+    worktree = wt_real
 repl = {
     "{{WORKSPACE}}": ws, "{{BRANCH_DIR}}": bdir, "{{BRANCH}}": branch,
     "{{BUG}}": bug, "{{ISSUE}}": issue, "{{CREATED}}": created, "{{HOST}}": host,

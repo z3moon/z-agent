@@ -116,5 +116,16 @@ if [ $rc -ne 0 ] && grep -q 'cannot derive workspace name' <<<"$out" && [ ! -e "
    && [ "$(ls -A "$W")" = "$before" ]; then
   ok "rejects ~ as main repo"; else bad "reject ~ rc=$rc $out"; fi
 
+# NFC and NFD path normalization
+NFC_PATH=$(python3 -c 'import sys; sys.stdout.write(sys.argv[1] + "/dev/caf\u00e9")' "$HOME")
+NFD_PATH=$(python3 -c 'import sys; sys.stdout.write(sys.argv[1] + "/dev/cafe\u0301")' "$HOME")
+check_name "$NFC_PATH" dev-caf_ 'NFC non-ASCII path normalizes to dev-caf_'
+check_name "$NFD_PATH" dev-caf_ 'NFD non-ASCII path normalizes to same dev-caf_'
+mkdir -p "$W/dev-caf_"
+python3 -c 'import json, sys; json.dump({"path": "~/dev/caf\u00e9", "main_branch": "main"}, open(sys.argv[1], "w"), ensure_ascii=False)' "$W/dev-caf_/workspace.json"
+check_name "$NFD_PATH" dev-caf_ 'NFD path matches existing NFC workspace.json owner'
+python3 -c 'import json, sys; json.dump({"path": "~/dev/cafe\u0301", "main_branch": "main"}, open(sys.argv[1], "w"), ensure_ascii=False)' "$W/dev-caf_/workspace.json"
+check_name "$NFC_PATH" dev-caf_ 'NFC path matches existing NFD workspace.json owner'
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

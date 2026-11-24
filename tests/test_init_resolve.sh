@@ -132,5 +132,25 @@ if [ $rc -eq 0 ] && grep -qx 'workspaces/repo/wt-e/HANDOFF.md' <<<"$files" && ! 
    && [ "$st" = " M workspaces/repo/AGENTS.md"$'\n'" M workspaces/repo/TODO.md"$'\n'"?? workspaces/repo/NOTES.md" ]; then
   ok "bootstrap leaves other sessions' workspace-level files uncommitted"; else bad "bootstrap sweep rc=$rc files=[$files] st=[$st] $out"; fi
 
+# {{WORKTREE}} HOME prefix boundary and symlinked HOME
+mkdir -p "$S/h" "$S/hx" "$S/hreal"
+ln -s "$S/hreal" "$S/hlink"
+git -C "$S/repo" worktree add -q -b wt-pfx "$S/hx/wt-pfx" main
+out=$(cd "$S/hx/wt-pfx" && HOME="$S/h" "$BIN/ctx-init" 2>&1); rc=$?
+wt_line=$(grep -E '^[[:space:]]*- ' "$S/hx/wt-pfx/.agent-context/HANDOFF.md" | head -1)
+if [ $rc -eq 0 ] && grep -qF ": $S/hx/wt-pfx" <<<"$wt_line" && ! grep -qF '~x/' <<<"$wt_line"; then
+  ok "{{WORKTREE}} does not corrupt sibling path sharing HOME prefix"
+else
+  bad "WORKTREE prefix rc=$rc line=[$wt_line] $out"
+fi
+git -C "$S/repo" worktree add -q -b wt-sym "$S/hreal/wt-sym" main
+out=$(cd "$S/hreal/wt-sym" && HOME="$S/hlink" "$BIN/ctx-init" 2>&1); rc=$?
+wt_line=$(grep -E '^[[:space:]]*- ' "$S/hreal/wt-sym/.agent-context/HANDOFF.md" | head -1)
+if [ $rc -eq 0 ] && grep -qF ": ~/wt-sym" <<<"$wt_line"; then
+  ok "{{WORKTREE}} resolves symlinked HOME to ~/"
+else
+  bad "WORKTREE symlink HOME rc=$rc line=[$wt_line] $out"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

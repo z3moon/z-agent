@@ -12,7 +12,7 @@ Coding sessions use persistent context from z-agent so work carries over across 
 
 agent-context is always active in a **git linked worktree**. For a main checkout, regular branch checkout, or non-git directory, it runs only where the user explicitly enabled it with `/z-ctx-on` (see the Dir Mode section below).
 `ctx-start` decides applicability. If it prints `ctx-start: skip`, **ignore this entire rule for the session** (skip HANDOFF, `ctx-status`, and `sessions` updates). Do not ask the user about it.
-If it prints `ctx-start: warning`, an ancestor directory has an active context and this session is not attached; tell the user about the ancestor context(s) shown and ignore the rest of this rule for the session.
+If it prints `ctx-start: warning`, an ancestor directory has an active context or git refused the repository (e.g., dubious ownership) and this session is not attached; tell the user about the warning shown and ignore the rest of this rule for the session.
 
 ## Session Start (Required)
 
@@ -24,7 +24,7 @@ In that case, do not run `ctx-start` again; use that output for the rest of step
 
 1. Run `~/.config/z-agent/.code/bin/ctx-start --session <conversation ID>` at the start of every session.
    Omit `--session` if the conversation ID is unknown. `ctx-start` writes the session ID to HANDOFF, so never edit it manually.
-   Stop here if the output is `ctx-start: skip`. If it prints `ctx-start: warning`, report the ancestor context(s) to the user and stop without attaching. If it stops because it could not detect the main branch of a new workspace, ask the user for the main branch name, run the `--main-branch` command shown in the output, and run `ctx-start` again.
+   Stop here if the output is `ctx-start: skip`. If it prints `ctx-start: warning`, report the warning shown (ancestor context or git ownership error) to the user and stop without attaching. If it stops because it could not detect the main branch of a new workspace, ask the user for the main branch name, run the `--main-branch` command shown in the output, and run `ctx-start` again.
    If the first line is `ctx-start: choose a topic`, `ctx-start: choose how to handle existing context`, `ctx-start: confirm switching topic`, or `ctx-start: confirm starting fresh`, follow the Choice Prompts section below first.
 2. Read every file listed under `Files to read` in order to the end. Read `HANDOFF.md` **first, always**.
 3. Apply the workspace `AGENTS.md` and lessons throughout the session, whether printed inline or moved to a file.

@@ -14,8 +14,9 @@
 #     "ctx-start: choose how to handle existing context ..."
 #     "ctx-start: confirm switching topic ..."
 #     "ctx-start: confirm starting fresh ..."
-#   When skipping inside a directory that has an enabled ancestor context, nothing is attached
-#   and exit code is 0 with first line "ctx-start: warning (ancestor context exists, not attached)".
+#   When skipping inside a directory that has an enabled ancestor context, or when git rejects
+#   the repository for dubious ownership, nothing is attached and exit code is 0 with first line
+#   "ctx-start: warning (...)".
 set -uo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -91,6 +92,11 @@ if ctx_is_linked_worktree; then
   else
     MODE=worktree SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WORKTREE/.agent-context"
   fi
+elif [ -n "$CTX_GIT_DUBIOUS" ]; then
+  printf 'ctx-start: warning (git refused repository due to dubious ownership, not attached)\n'
+  printf '%s\n' "$CTX_GIT_DUBIOUS"
+  printf 'Add the directory to git safe.directory, then run ctx-start again.\n'
+  exit 0
 else
   # Skip directories without dir mode enabled (including bare repos and inside .git).
   ROOT="$(ctx_dir_root 2>/dev/null)" || ROOT=""
@@ -135,31 +141,69 @@ fi
 
 exec python3 - "$CTX_BIN" "$SID" "$BUDGET_BYTES" "$BUDGET_LINES" "$NAME" "$LINK" "$CTX_DIR" "$CTX_STRATEGY" \
     "$INIT_OUT" "$MODE" "$TARGET" "$TABLE" "$SAME" "$REBIND_INFO" "$DIRTY" <<'PY'
-import os, subprocess, sys
+import os, re, subprocess, sys, tempfile, time
 bin_dir, sid, budget_b, budget_l, name, link, ctx_dir, strategy, init, mode, topic, table, same, rebind_info, dirty = sys.argv[1:16]
 budget_b, budget_l = int(budget_b), int(budget_l)
 
 
-def run(script, *args):
+def run(script, *args, env=None):
     p = subprocess.run([os.path.join(bin_dir, script)] + list(args), stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", env=env)
     return p.stdout, p.returncode == 0
 
 
 topic_arg = ["--topic", topic] if topic else []
 session, ok_session, ws, ok_ws, status, ok_status = "", True, "", True, "", True
 asking = mode in ("choose", "existing", "rebind", "archived")
-# Run ctx-workspace concurrently because it only reads AGENTS.md and lessons.
-ws_proc = None
-if mode != "rebind":
-    ws_proc = subprocess.Popen([os.path.join(bin_dir, "ctx-workspace")], stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT)
-if not asking:
-    session, ok_session = run("ctx-session", *(topic_arg + ([sid] if sid else [])))
-    status, ok_status = run("ctx-status", *topic_arg)
-if ws_proc is not None:
-    out, _ = ws_proc.communicate()
-    ws, ok_ws = out.decode("utf-8", "replace"), ws_proc.returncode == 0
+ws_dir_real = ctx_dir if asking else os.path.dirname(ctx_dir)
+lessons_dir = os.path.join(ws_dir_real, "lessons")
+has_lessons = False
+if os.path.isdir(lessons_dir):
+    try:
+        has_lessons = any(n.endswith(".md") for n in os.listdir(lessons_dir))
+    except OSError:
+        has_lessons = False
+
+child_env = None
+lcache_path = ""
+if has_lessons:
+    child_env = dict(os.environ)
+    if not child_env.get("CTX_LESSON_DEADLINE"):
+        try:
+            lbudget = float(child_env.get("CTX_LESSON_BUDGET", "2.0"))
+            if lbudget <= 0:
+                lbudget = 2.0
+        except ValueError:
+            lbudget = 2.0
+        child_env["CTX_LESSON_DEADLINE"] = str(time.time() + lbudget)
+    if not asking:
+        fd, lcache_path = tempfile.mkstemp(prefix="ctx-lcache-")
+        os.close(fd)
+        child_env["CTX_LESSON_CACHE"] = lcache_path
+
+try:
+    # Run ctx-workspace concurrently because it only reads AGENTS.md and lessons.
+    ws_proc = None
+    if mode != "rebind":
+        ws_proc = subprocess.Popen([os.path.join(bin_dir, "ctx-workspace")], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, env=child_env)
+    if not asking:
+        session, ok_session = run("ctx-session", *(topic_arg + ([sid] if sid else [])))
+        if ws_proc is not None and lcache_path:
+            # Wait for ctx-workspace to populate the lesson cache before ctx-status checks expired lessons.
+            out, _ = ws_proc.communicate()
+            ws, ok_ws = out.decode("utf-8", "replace"), ws_proc.returncode == 0
+            ws_proc = None
+        status, ok_status = run("ctx-status", *topic_arg, env=child_env)
+    if ws_proc is not None:
+        out, _ = ws_proc.communicate()
+        ws, ok_ws = out.decode("utf-8", "replace"), ws_proc.returncode == 0
+finally:
+    if lcache_path:
+        try:
+            os.unlink(lcache_path)
+        except OSError:
+            pass
 
 # Prefer the symlink path so tools that restrict reads outside the workspace can open files cleanly.
 # Fall back to the resolved path when the symlink points somewhere else.
@@ -169,6 +213,13 @@ if os.path.realpath(link) != os.path.realpath(ctx_dir):
     target = os.readlink(link) if os.path.islink(link) else "a non-symlink directory"
     warn = "⚠ %s points to %s. Paths below use the resolved context. Notify the user.\n" % (link, target)
 pg = os.path.join(base, "00_playground")
+safe_sid = re.sub(r"[^A-Za-z0-9._-]", "_", sid).lstrip(".")[:80] if sid else ""
+
+
+def spill_path(kind):
+    return os.path.join(pg, "ctx-start-%s%s.txt" % (kind, "-" + safe_sid if safe_sid else ""))
+
+
 head = ["ctx-start: %s\n" % name, warn]
 head += [t.rstrip("\n") + "\n" for t in (init, session) if t]
 handoff = os.path.join(base, "HANDOFF.md")
@@ -202,8 +253,8 @@ if mode == "choose":
     width = max([len(r[0]) for r in rows] + [0])
     listing = ["--- Topics (%d, most recently updated first) ---\n" % len(rows)]
     listing += ["  %s  %s  %s\n" % (r[0].ljust(width), r[1], r[3]) for r in rows] or ["  (none)\n"]
-    blocks = [("topics", "".join(listing), os.path.join(pg, "ctx-start-topics.txt")),
-              ("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt"))]
+    blocks = [("topics", "".join(listing), spill_path("topics")),
+              ("ctx-workspace", ws, spill_path("workspace"))]
     handoff, strategy_files, hint = None, [], "ctx-workspace"
 elif mode == "existing":
     edir, ebranch, estatus, eupdated, cbranch, wt, keep, ws_name, cname = (same.split("\t") + [""] * 9)[:9]
@@ -222,7 +273,7 @@ elif mode == "existing":
     }
     order = ["continue", "archive", "keep"] if ebranch == cbranch else ["archive", "continue", "keep"]
     head += ["  %d. %s\n" % (i + 1, choices[k]) for i, k in enumerate(order)]
-    blocks = [("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt"))]
+    blocks = [("ctx-workspace", ws, spill_path("workspace"))]
     handoff, strategy_files, hint = None, [], "ctx-workspace"
 elif mode == "archived":
     rows = [r.split("\t") for r in same.split("\n")]
@@ -237,7 +288,7 @@ elif mode == "archived":
     head.append("Next: ask the user whether to start a fresh context here (Yes / No).\n")
     head.append("  Yes: run %s --existing fresh\n" % start)
     head.append("  No : run nothing. The archived context stays in _archive/ with its history.\n")
-    blocks = [("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt"))]
+    blocks = [("ctx-workspace", ws, spill_path("workspace"))]
     handoff, strategy_files, hint = None, [], "ctx-workspace"
 elif mode == "rebind":
     old_topic, ws_name = (rebind_info.split("\t") + [""] * 2)[:2]
@@ -269,8 +320,8 @@ else:
                     % (topic, topic, base))
         hint = "ctx-workspace and ctx-status --topic " + topic
     # Put workspace rules and lessons ahead of status so they stay inline whenever budget is tight.
-    blocks = [("ctx-workspace", ws, os.path.join(pg, "ctx-start-workspace.txt")),
-              ("ctx-status", status, os.path.join(pg, "ctx-start-status.txt"))]
+    blocks = [("ctx-workspace", ws, spill_path("workspace")),
+              ("ctx-status", status, spill_path("status"))]
 handoff_size = "missing"
 if handoff and os.path.isfile(handoff):
     with open(handoff, encoding="utf-8", errors="replace") as f:
@@ -314,15 +365,50 @@ for label, _, _ in blocks:
         moved.discard(label)
 body = render(moved)
 
+written = set()
 for label, text, path in blocks:
     if label in moved:
         if not os.path.isdir(pg):
-            os.makedirs(pg)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text.rstrip("\n") + "\n")
+            os.makedirs(pg, exist_ok=True)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text.rstrip("\n") + "\n")
+            os.replace(tmp, path)
+            written.add(os.path.basename(path))
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     elif os.path.exists(path):
-        # Remove stale spill files from earlier runs once the block fits inline again.
-        os.remove(path)
+        # Remove this session's spill file once the block fits inline again.
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+# Sweep abandoned session spill files older than the TTL.
+if os.path.isdir(pg):
+    try:
+        ttl = float(os.environ.get("CTX_SPILL_TTL", "86400"))
+    except ValueError:
+        ttl = 86400.0
+    cutoff = time.time() - ttl
+    try:
+        for entry in os.listdir(pg):
+            if entry in written or not entry.startswith("ctx-start-"):
+                continue
+            if not (entry.endswith(".txt") or entry.endswith(".tmp")):
+                continue
+            full = os.path.join(pg, entry)
+            try:
+                if os.path.isfile(full) and os.path.getmtime(full) < cutoff:
+                    os.remove(full)
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 # Iterate to a fixed point because the byte count in the footer includes its own digits.
 nl = body.count("\n") + footer(0, 0).count("\n")

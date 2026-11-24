@@ -6,13 +6,15 @@ Usage  ctx-hook antigravity|claude|codex   (stdin receives the tool's hook JSON)
   When injecting  Prepends the MARK line so rules skip re-running ctx-start.
                   Antigravity receives {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]};
                   Claude and Codex receive plain text. Also injects ctx-start: warning when a
-                  skipped directory sits under an enabled ancestor context (logged as warn).
+                  skipped directory sits under an enabled ancestor context or git rejects the
+                  repository for dubious ownership (logged as warn). Clears other tools'
+                  inherited session ID env vars before calling ctx-start.
   When skipping   Claude and Codex emit nothing and Antigravity emits {}, letting rules run ctx-start.
                   Applies on ctx-start skip/failure/timeout, invalid stdin, missing path/session ID,
                   or Antigravity subagents (parentConversationId set), which the rule also keeps
                   from running ctx-start. Always exits 0.
-  Pre-check       Skips without spawning ctx-start when no ancestor has .agent-context or a .git file,
-                  unless git env overrides (GIT_DIR, etc.) are set.
+  Pre-check       Skips without spawning ctx-start when no ancestor has .agent-context or a
+                  non-directory .git (file or symlink), unless git env overrides (GIT_DIR, etc.) are set.
   Log             Appends one line per run to ~/.local/state/z-agent/hook.log and trims to 16KiB
                   once past 32KiB.
   CTX_HOOK_LIMIT  Test override for the ctx-start timeout in seconds.
@@ -74,7 +76,10 @@ def surely_skip(d):
         return False
     p = os.path.realpath(d)
     while True:
-        if os.path.lexists(os.path.join(p, ".agent-context")) or os.path.isfile(os.path.join(p, ".git")):
+        g = os.path.join(p, ".git")
+        if os.path.lexists(os.path.join(p, ".agent-context")) or (
+            os.path.lexists(g) and (os.path.islink(g) or not os.path.isdir(g))
+        ):
             return False
         if p == os.path.dirname(p):
             return True
@@ -96,8 +101,11 @@ def stop(p):
 
 
 def run_start(d, sid, env_name):
-    # Preserve other tools' session env vars so conflicts fail here just as in the shell.
+    # Clear other tools' inherited session IDs because this hook knows which tool invoked it.
     env = dict(os.environ)
+    for _, var in TOOLS.values():
+        if var != env_name:
+            env.pop(var, None)
     env[env_name] = sid
     try:
         limit = float(os.environ.get("CTX_HOOK_LIMIT", LIMIT))
