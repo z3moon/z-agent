@@ -16,7 +16,7 @@
 #   --off       Remove the dir-mode .agent-context symlink while keeping all topics intact.
 #   A new worktree context keeps 00_playground/.bootstrap-incomplete until its bootstrap commit lands.
 #   A later run from that checkout finishes the link, info/exclude, hook wiring, and commit.
-#   CTX_INIT_BARRIER  Test hook that makes concurrent runs meet before the lock (see below).
+#   CTX_INIT_BARRIER  Test hook that holds concurrent runs before mv so tests can force a race.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
@@ -284,14 +284,20 @@ PY
   CREATED=1
 fi
 
-# Test hook. CTX_INIT_BARRIER=<n>:<dir> holds each run here until n runs arrive, so tests can force a race.
+# Test hook. CTX_INIT_BARRIER=<n>:<dir> records arrival before the lock and waits inside it
+# right before mv, so without the lock all n runs see nothing there and race into mv.
+ctx_init_barrier_wait() {
+  [ -n "${CTX_INIT_BARRIER-}" ] || return 0
+  local i=0 n="${CTX_INIT_BARRIER%%:*}" d="${CTX_INIT_BARRIER#*:}"
+  while [ "$i" -lt 600 ]; do
+    set -- "$d"/*
+    [ $# -lt "$n" ] || return 0
+    sleep 0.05
+    i=$((i + 1))
+  done
+}
 if [ -n "${CTX_INIT_BARRIER-}" ]; then
   : >"${CTX_INIT_BARRIER#*:}/$$"
-  for _ in $(seq 600); do
-    set -- "${CTX_INIT_BARRIER#*:}"/*
-    [ $# -lt "${CTX_INIT_BARRIER%%:*}" ] || break
-    sleep 0.05
-  done
 fi
 
 # Serialize the move, the link, and repo wiring with other ctx-init runs.
@@ -305,9 +311,11 @@ if [ -n "$CREATED" ]; then
     NEWWS=""
   fi
   if [ -n "$NEWWS" ]; then
+    ctx_init_barrier_wait
     mkdir -p "$CTX_WS_ROOT"
     mv "$TMP/ws" "$CTX_WS_DIR"
   elif [ ! -e "$CTX_DIR" ] && [ ! -L "$CTX_DIR" ]; then
+    ctx_init_barrier_wait
     mv "$NEW" "$CTX_DIR"
   elif [ -n "$MODE" ] && [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic 2>/dev/null)" ]; then
     # Another run created the same topic first, so join it.

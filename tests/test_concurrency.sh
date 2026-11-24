@@ -23,7 +23,17 @@ git init -q -b main "$Z_AGENT_CONTEXT" && git -C "$Z_AGENT_CONTEXT" commit -q --
 fm() { sed -n "s/^$2: //p" "$1" | head -1; }
 data_status() { git -C "$Z_AGENT_CONTEXT" status --porcelain; }
 leftovers() { find "$Z_AGENT_CONTEXT/.git" -maxdepth 1 -name 'ctx-init.*' -type d; }
-junk() { find "$1" -name '_template_*'; grep -rlF '{{' "$1"; find "$1" -name '*.md' -size 0; }
+junk() {
+  find "$1" -name '_template_*'
+  grep -rlF '{{' "$1"
+  find "$1" -name '*.md' -size 0
+  find "$1" -mindepth 1 -type d -name ws
+  local d
+  for d in "$1" "$1"/*; do
+    [ ! -f "$d/workspace.json" ] && [ -d "$d/${d##*/}" ] && printf '%s\n' "$d/${d##*/}"
+  done
+  return 0
+}
 ws_json_is() {
   python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])) != {"path": sys.argv[2], "main_branch": sys.argv[3]})' "$@"
 }
@@ -126,10 +136,11 @@ fi
 if [ -n "$lose" ] && [ -n "$nolink" ] && [ "$(arrived ab)" = 2 ] && grep -q 'created for another path' "$S/out.ab$lose" \
    && ws_json_is "$W/a-b/workspace.json" "$wp" main && ws_json_is "$W/a-b-2/workspace.json" "$lp" main \
    && [ "$(readlink "$HOME/wt-ab/w$lose/.agent-context")" = "$W/a-b-2/w$lose" ] \
+   && [ -z "$(junk "$W/a-b")" ] && [ -z "$(junk "$W/a-b-2")" ] \
    && [ -z "$(data_status)" ] && [ -z "$(leftovers)" ]; then
   ok "a workspace name taken by another repo mid-race stops the loser, and its rerun uses a-b-2"
 else
-  bad "colliding names rc=$(rcs ab1 ab2) $(cat "$S/out.ab1" "$S/out.ab2") rerun=$rerun $(data_status)"
+  bad "colliding names rc=$(rcs ab1 ab2) $(cat "$S/out.ab1" "$S/out.ab2") rerun=$rerun $(junk "$W/a-b") $(data_status)"
 fi
 
 # A run stopped by SIGTERM (the hook timeout) after preparing leaves nothing behind.
@@ -143,11 +154,18 @@ pid=$(ls "$S/bar.term")
 held=$(leftovers)
 [ -z "$pid" ] || kill -TERM "$pid"
 wait
+clean_after_term=""
 if [ -n "$pid" ] && [ -n "$held" ] && [ "$(cat "$S/rc.term")" != 0 ] && [ -z "$(leftovers)" ] \
    && [ ! -e "$W/term" ] && [ ! -L "$HOME/wt-term/t/.agent-context" ] && [ -z "$(data_status)" ]; then
-  ok "SIGTERM before the move removes the temp dir and writes nothing"
+  clean_after_term=1
+fi
+(cd "$HOME/wt-term/t" && "$BIN/ctx-init") >"$S/out.term2" 2>&1; rt=$?
+if [ -n "$clean_after_term" ] && [ $rt -eq 0 ] && [ "$(fm "$W/term/t/HANDOFF.md" branch)" = t ] \
+   && [ "$(readlink "$HOME/wt-term/t/.agent-context")" = "$W/term/t" ] \
+   && [ -z "$(junk "$W/term")" ] && [ -z "$(data_status)" ] && [ -z "$(leftovers)" ]; then
+  ok "SIGTERM before the move removes the temp dir, releases the lock, and writes nothing"
 else
-  bad "sigterm pid=$pid held=$held rc=$(cat "$S/rc.term") $(cat "$S/out.term") $(leftovers) $(data_status)"
+  bad "sigterm pid=$pid held=$held rc=$(cat "$S/rc.term") clean=$clean_after_term rc2=$rt $(cat "$S/out.term" "$S/out.term2") $(leftovers) $(data_status)"
 fi
 
 # Dir mode on a new workspace with two topics, one of them requested twice.
