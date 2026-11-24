@@ -4,7 +4,7 @@
 #
 # Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file> | --backlog <file>] [--] [message]
 #   default      Commit only the current branch or topic directory.
-#   --workspace  Also commit the workspace's top-level files, for user-approved AGENTS.md or TODO.md edits.
+#   --workspace  Also commit the workspace's top-level files, for user-approved AGENTS.md edits.
 #   --topic      Topic name in dir mode (checked against session ID; disallowed in worktrees).
 #   --archived   Commit a single archived context after its worktree has been detached.
 #   --lesson     Commit a single file inside workspace lessons/ after user approval.

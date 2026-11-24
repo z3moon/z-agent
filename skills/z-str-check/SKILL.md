@@ -16,7 +16,7 @@ Perform a focused strategic sanity check on a proposed task or design before com
    - If `STRATEGY.md` does not exist, tell the user to run `/z-str-init` first and stop.
 2. Identify the target to audit (in order of precedence):
    - **Explicit argument**: a task description or file/design-doc path given after `/z-str-check` (in Claude Code, on the `ARGUMENTS:` line). Read the file if a path is given.
-   - **Current conversation / active context**: if no argument was passed, check the ongoing proposal in this conversation and (if present) `.agent-context/HANDOFF.md` and `TODO.md`.
+   - **Current conversation / active context**: if no argument was passed, check the ongoing proposal in this conversation and (if present) `.agent-context/HANDOFF.md`, `TODO.md`, and any backlog item files (`B<n>-*.md`) this context took on.
    - **Insufficient data**: if no argument, no proposal in the conversation, and no active context exist, **do not guess** — stop and ask the user for a one-line task description or design doc path.
 3. Read `~/.config/z-agent/.code/.strategy/STRATEGY.md`, working principles (`~/.config/z-agent/.code/.strategy/principles.md` if customized, otherwise `~/.config/z-agent/.code/_template_strategy/principles.md`), `~/.config/z-agent/.code/.strategy/principles.local.md` (if present), and on-demand `okr_file` / `promo_file`.
 4. Report a direct, honest assessment covering:

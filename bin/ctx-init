@@ -377,7 +377,7 @@ if [ -n "$MODE" ] && [ -z "$CREATED" ]; then
 fi
 if [ -n "$COMMIT" ]; then
   # Workspace-level files go in only from the run that made the workspace or one finishing a bootstrap,
-  # and only the ones HEAD lacks, so a pending AGENTS.md or TODO.md edit by another session is not swept in.
+  # and only the ones HEAD lacks, so a pending AGENTS.md edit by another session is not swept in.
   WS_FILES=()
   if [ -n "$NEWWS$FINISH" ]; then
     ctx_ws_files "$CTX_WS"

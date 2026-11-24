@@ -35,6 +35,7 @@ In any **git linked worktree**, the SessionStart hook (`bin/ctx-hook`) runs `bin
 | `TODO.md` | Action items for this branch |
 | `history/YYYY-MM-DD-<slug>.md` | Append-only daily log for decisions (`## ✓ Decision: D<n>`), failures (`## ✗ Dead End:`), and impact (`## ★ Impact:`) |
 | `00_playground/` | Temporary scratch output (only `shared/` is committed) |
+| `../_backlog/` | Workspace backlog, one `B<n>-<slug>.md` file per item. `ctx-backlog take` moves an item into the branch directory when work starts |
 | `../lessons/` | Conditional workspace lessons shared across branches, injected only when HEAD and host match |
 
 Branches start in `lite` tier and promote to `full` (`01_research/` through `05_decision/`) via `ctx-promote`. Finish with `/z-ctx-archive` (`$z-ctx-archive` in Codex).
@@ -85,6 +86,7 @@ Works standalone in **any session** (even where context is not active) and integ
 | `bin/ctx-decide` | Count and validate decision records (`## ✓ Decision: D<n>`) and show the next decision ID |
 | `bin/ctx-impact` | Aggregate `## ★ Impact:` entries by goal, rubric (`rp:`), or branch, and list `--gaps` |
 | `bin/ctx-save` | Commit only the current branch (or topic) scope safely under a file lock |
+| `bin/ctx-backlog` | List and check workspace backlog items (`--all` for every workspace) and `take` one into the current context |
 | `bin/ctx-promote` | Promote a context from `lite` to `full` |
 | `bin/ctx-archive` | Move a context to `_archive/` and detach its worktree |
 

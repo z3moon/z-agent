@@ -67,6 +67,7 @@ Dir mode applies to directories outside a linked worktree where the user enabled
 - Before writing to `history/`, read the history section of `~/.config/z-agent/.code/AGENTS.md`
   (H1 summary, `## ✓ Decision: D<n> <title>` / `## ✗ Dead End:` markers, verbatim quotes of user instructions).
 - Keep `TODO.md` as a list only. Each item exists in one file at a time.
+- The workspace backlog is one file per item in the workspace `_backlog/`. When starting an item, move it into this context with `~/.config/z-agent/.code/bin/ctx-backlog take B<n>`.
 - If a `## ✗ Dead End:` also occurred on another branch or reflects a recurring environment/tool fact, propose promoting it to a workspace lesson (`lessons/`). Follow the lessons section of `~/.config/z-agent/.code/AGENTS.md`, and do not write a lesson without user approval.
 - Save context changes only with `~/.config/z-agent/.code/bin/ctx-save`. Never assemble raw git commands for the context repo.
 - Full rules live in `~/.config/z-agent/.code/AGENTS.md`. Read it when needed.
@@ -80,7 +81,7 @@ If the skill is not loaded in this session (e.g., started before installation), 
 ## Do Not
 
 - Do not write outside the current branch directory (or bound topic directory in dir mode), including other workspaces, branches, or topics, without user approval.
-- Do not modify workspace-level `TODO.md` unless the user explicitly asks. Never add bootstrapped branches to an "in progress" list automatically.
+- Do not create, edit, or delete workspace `_backlog/` items unless the user explicitly asks. Save each one with `ctx-save --backlog <file>`.
 - Do not use `git log` to restore context. Read `history/` files instead.
 - Do not apply agent-context commit message conventions to code repositories. Follow each repository's own rules.
 - Do not self-promote tiers. Propose promotion and wait for user approval.

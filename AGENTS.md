@@ -17,7 +17,7 @@ Prerequisites are summarized at the top of `SETUP.md`.
 | # | Principle |
 |---|---|
 | P1 | **No narrative in HANDOFF.** Keep only status, next steps, guardrails, and links. Narrative belongs in `history/`. |
-| P2 | **TODO is a list only.** Each item lives in exactly one file. When starting an item, *move* it from workspace to branch (never copy). |
+| P2 | **TODO is a list only; the backlog is one file per item.** Each item lives in exactly one place. When starting a backlog item, *move* its file from `_backlog/` into the branch directory with `ctx-backlog take` (never copy). |
 | P3 | **history is immutable.** Never edit existing history files; append only. |
 | P4 | **Default to the `lite` tier.** Reach `full` only through `ctx-promote`. |
 | P5 | **Scripts compute numbers and checks.** Never rely on LLM memory for counts, cursors, or conditions. |
@@ -43,16 +43,18 @@ Prerequisites are summarized at the top of `SETUP.md`.
 ├── _template_branch_full/         Extra directories added on promotion
 ├── _template_strategy/            Strategy core principles and starter templates
 ├── _template_lesson.md            Workspace lesson template
+├── _template_backlog.md           Workspace backlog item template
 └── workspaces/                    Context data (lives in the .context repo)
     └── <workspace>/               Path-based name, e.g. ~/dev/my-app -> dev-my-app (see Workspace Names)
         ├── workspace.json         Owner path (~-relative) and main_branch, written by ctx-init
         ├── AGENTS.md              Workspace-specific instructions only (build/test commands, conventions)
-        ├── TODO.md                Cross-branch backlog
+        ├── _backlog/              Cross-branch backlog, one B<n>-<slug>.md per item not yet started
         ├── lessons/               Cross-branch conditional lessons, one per file, injected when conditions match
         ├── _archive/              Merged or abandoned branches
         └── <branch_dir>/          Worktree directory basename, or topic name in dir mode
             ├── HANDOFF.md         Single entry point for every new session
             ├── TODO.md
+            ├── B<n>-<slug>.md     Backlog items this context took on (optional)
             ├── history/           YYYY-MM-DD-<slug>.md
             ├── 00_playground/     Temporary scratch files (only shared/ is committed)
             └── (full) 01_research/ 02_analysis/ 03_design/ 04_plan/ 05_decision/
@@ -92,6 +94,7 @@ A subagent uses the context path and topic its caller passes, adding `--topic` t
    - If user selection is required (picking a topic in dir mode, confirming a topic switch for an already-bound session, handling a same-name context in an unlinked worktree, or confirming a fresh start where an archived context matches the checkout), it writes nothing, prints `ctx-start: choose a topic`, `ctx-start: confirm switching topic`, `ctx-start: choose how to handle existing context`, or `ctx-start: confirm starting fresh` with the options, and exits 0. The LLM prompts the user and runs the selected command.
    - `ctx-session` appends the session ID to `HANDOFF.md` frontmatter `sessions:` in block format (deduplicated; falls back to `YYYY-MM-DD-N` when no ID is given). Session count feeds promotion trigger #1.
    - `ctx-workspace` (shared workspace `AGENTS.md` plus matching lessons) and `ctx-status`.
+   - Backlog item files (`B<n>-*.md`) in the context directory are listed under `Files to read` right after `HANDOFF.md`.
    - Output fits within a 9,000-byte / 240-line budget. Overflowing blocks are written atomically to per-session `00_playground/ctx-start-<block>-<session>.txt` (or `ctx-start-<block>.txt` without a session ID) and listed under `Files to read` because tools truncate long outputs in the middle (Antigravity ~9.9KB, Codex 10KiB / 256 lines). A run removes its own spill file once the block fits inline again and sweeps stale `ctx-start-*` spill files older than 24 hours. The final line reports byte and line counts.
 2. Read every path under `Files to read` in order to the end. Read `.agent-context/HANDOFF.md` **first, always**.
    For strategy files (`STRATEGY.md`, `principles.md`), see [Strategy Layer](#strategy-layer).
@@ -235,17 +238,35 @@ Keep `## Dead Ends / Do Not Do` current. Repeating a failed attempt across sessi
 
 ### TODO.md — List Only
 
-Branch-level `TODO.md` holds execution items; workspace-level `TODO.md` is the **user-managed** cross-branch backlog.
-Every item exists in exactly one file. When starting work on a backlog item, **delete** it from workspace `TODO.md` and move it to branch `TODO.md`. Copying guarantees drift.
+Each branch or topic directory has a `TODO.md` with that context's execution items. Work that no context has started lives in the workspace backlog (next section).
+Every item exists in exactly one file. Copying guarantees drift.
 
 Keep details out of `TODO.md`; link to `history/` or `03_design/` instead.
 
-> [!IMPORTANT]
-> **Only modify workspace `TODO.md` when the user explicitly instructs you to.**
-> Multiple worktree sessions share that file, so unprompted edits risk overwriting another session's changes and violate P7.
-
 > [!NOTE]
 > **Active branch lists are never stored manually.** They are derived from `HANDOFF.md` frontmatter and printed by `ctx-status`, avoiding concurrent edit conflicts and stale entries after archiving.
+
+### workspaces/\<workspace\>/_backlog/B\<n\>-\<slug\>.md — Backlog Items, One per File
+
+The workspace backlog holds bugs and improvements that no context has started. Each item is one file built from [`_template_backlog.md`](_template_backlog.md), and the file's location is its state:
+
+| Location | State |
+|---|---|
+| `_backlog/B<n>-<slug>.md` | Not started (`status: open`), or on hold (`status: hold`, reason on the first body line) |
+| `<branch_dir>/B<n>-<slug>.md` | Taken on by that context. One context may hold several items it handles together |
+| `_archive/<name>/B<n>-<slug>.md` | Archived with its context, merged or abandoned |
+
+- **IDs.** A `B<n>` number is never reused. The next number is one more than the highest `B<n>-*.md` in `_backlog/`, the context directories, and `_archive/`. `ctx-backlog` prints it (P5).
+- **Fields.** `priority: P0|P1|P2`, `goal:` (a goal ID or `hygiene`), optional `refs:` (bug or PR IDs), and `checked: YYYY-MM-DD`, the last date someone confirmed the item still applies. Before picking an item with an old `checked:` date, confirm it still applies.
+- **Self-contained.** Copy the background an item needs into its file. Never link other context files (relative paths, `file://`, machine-local absolute paths), because contexts move into `_archive/`. URLs, bug IDs, and in-file anchors are fine. `ctx-backlog` reports forbidden links, missing or invalid fields, a file name that does not match `id:`, and duplicate numbers.
+- **Taking an item.** When starting work on an item, run `ctx-backlog take B<n>`. It moves the file into the current context directory and commits both paths in one commit. From then on `ctx-start` lists the file under `Files to read`, and a normal `ctx-save` covers edits to it.
+- **Archiving.** `ctx-archive` moves item files along with their context. Items of an abandoned context go to `_archive/` too; if the work is still wanted, the user registers it again as a new item.
+
+> [!IMPORTANT]
+> **Register, edit, or delete files in `_backlog/` only when the user explicitly instructs you to.**
+> Every session in the workspace shares `_backlog/` (P7). Commit each changed item alone with `ctx-save --backlog <file>`.
+
+Workspaces created before `_backlog/` may still have a top-level `TODO.md`. No script parses it. When the user asks, move its items by hand into `_backlog/` item files and delete it.
 
 ### workspaces/\<workspace\>/lessons/L\<n\>-\<slug\>.md — Conditional Lessons, One per File
 
@@ -301,7 +322,7 @@ If comparison fails (e.g., missing ref or no common ancestor), `ctx-status` disp
 - **merged**: `ctx-status` detects branches merged into main and reports them at session start (reporting `?` instead of `(none)` if checking `main_branch` fails, e.g., when the ref is missing). Run `ctx-archive --merged` after user approval.
   If `history/` has no valid `## ★ Impact:` entry (colon required, plus valid `KR`, `Change`, and `Evidence` fields), `ctx-archive` stops before moving anything (because detaching the worktree prevents a subsequent `ctx-save`). If there is genuinely no impact to record, confirm with the user and pass `--no-impact` (recorded in the commit message).
   Squash and rebase merges are not detected by `git branch --merged`; verify by diff and ask the user if unsure.
-- **abandoned**: User decides explicitly; run `ctx-archive --abandoned`.
+- **abandoned**: User decides explicitly; run `ctx-archive --abandoned`. Backlog item files the context took on move to `_archive/` with it.
 - **stale**: `ctx-status` also flags active worktree contexts whose local branch and worktree are both gone, skipping dir-mode topics and contexts recorded only on other hosts (contexts recorded on both this host and another note the other host). Confirm with the user whether each is merged or abandoned before running `ctx-archive`.
 - LLMs archive via the `/z-ctx-archive` skill (`$z-ctx-archive` in Codex) only when requested by the user (including natural-language requests), targeting the active session's context (worktree context or bound topic).
 - **Never delete context.** Archiving only moves it into `_archive/`.
@@ -391,10 +412,11 @@ If `.git/index.lock` exists without `.git/ctx-git.in-progress` (for example from
 Never run raw `git add` or `git commit` on the data repo: doing so bypasses the lock, sweeps in other sessions' work, or triggers `index.lock` failures. Always use `ctx-save`.
 
 Each session may write freely only inside **its own branch directory** (P7).
-Workspace-level files (`AGENTS.md`, `TODO.md`, `workspace.json`) are shared across sessions and excluded from default saves.
+Workspace-level files (`AGENTS.md`, `workspace.json`) are shared across sessions and excluded from default saves.
 Only the bootstrap commit of the `ctx-init` run that created the workspace, or of a later run finishing an interrupted bootstrap, adds them, and only files never committed, so other sessions' pending edits to them stay out.
 Save user-approved edits to them with `ctx-save --workspace`, which adds the workspace's top-level files to the current context's commit but never sibling contexts or `lessons/`.
 `ctx-archive` commits only the source and destination paths of the move.
+`_backlog/` is shared the same way. `ctx-save --backlog <file>` commits one item file, and `ctx-backlog take` commits only the two paths of its move.
 
 `ctx-init` builds a new workspace or context in a temporary directory under the data repo's `.git/`, fills in its placeholders there, and moves it into place while holding `.git/ctx-init.lock` (the link and hook wiring happen under the same lock).
 Parallel first starts in a new repository therefore never see or edit each other's files.
@@ -432,7 +454,7 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-promote` | Promotes a context from `lite` to `full`, undoing its changes if the save fails and finishing an uncommitted `tier: full` promotion on retry |
 | `ctx-impact` | Aggregates `## ★ Impact:` entries across all workspaces (including `_archive/`, skipping `abandoned` contexts) by goal ID, `rp:`, and branch, deduplicating matching titles per context (preferring `Measured`), labeling missing/unrecognized `Change` as `unknown`, and warning on lint issues. Validates `YYYY-MM-DD` on `--since`/`--until` and supports `--gaps` (resolves `promo_file` from `STRATEGY.md`, then `promo/checklist.md`, then `promo/*checklist*.md`). Read-only |
 | `ctx-archive` | Marks a context `merged` or `abandoned` and moves it to `_archive/` (suffixing `-2`, `-3` on collision). Detaches the linked checkout and cleans up branch/tracking refs by default (`--keep-worktree` to keep attached), first keeping a backup ref under `refs/z-agent/archived/` for any local commit that would become unreachable, keeping diverged or symbolic tracking refs intact, and reporting git errors if branch deletion fails. Requires a valid `## ★ Impact:` entry (colon and `KR`/`Change`/`Evidence` lint) for `--merged` (`--no-impact` to bypass). Checks everything before changing anything and undoes the move if the commit fails |
-| `ctx-save` | Stages and commits only the current branch or topic scope (flock + literal pathspecs), exiting 0 with `no changes` when staging leaves nothing to commit. Updates `updated:` when `HANDOFF.md` changed. Runs `ctx-decide` after committing and prints warnings without blocking. Rejects unknown, duplicate, or conflicting flags and extra arguments; supports `--workspace` (also commits the workspace's top-level files, for user-approved `AGENTS.md` or `TODO.md` edits), `--archived <ws>/<name>`, `--lesson <file>` (one file name; glob characters are refused), `--backlog <file>` (one file in workspace `_backlog/`, including its deletion, with the same name checks), and `--` before a message starting with `-` |
+| `ctx-save` | Stages and commits only the current branch or topic scope (flock + literal pathspecs), exiting 0 with `no changes` when staging leaves nothing to commit. Updates `updated:` when `HANDOFF.md` changed. Runs `ctx-decide` after committing and prints warnings without blocking. Rejects unknown, duplicate, or conflicting flags and extra arguments; supports `--workspace` (also commits the workspace's top-level files, for user-approved `AGENTS.md` edits), `--archived <ws>/<name>`, `--lesson <file>` (one file name; glob characters are refused), `--backlog <file>` (one file in workspace `_backlog/`, including its deletion, with the same name checks), and `--` before a message starting with `-` |
 | `ctx-backlog` | Lists the workspace `_backlog/` sorted by priority then number, with open/hold counts, the next `B<n>` (counting `_backlog/`, context directories, and `_archive/`), and checks (forbidden links, missing or invalid fields, file name vs `id:`, duplicate numbers). `--all` covers every workspace without an active context. `take B<n>` moves the item into the current context directory and commits both paths in one commit. Listing is read-only and exits 0 even with warnings |
 
 In dir mode, `ctx-status`, `ctx-decide`, `ctx-save`, `ctx-workspace`, `ctx-lessons`, `ctx-promote`, and `ctx-archive` accept `--topic <topic>`.
