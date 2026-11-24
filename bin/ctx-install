@@ -34,9 +34,10 @@ Install targets
   Hooks   ~/.gemini/config/hooks.json, ~/.claude/settings.json, ~/.codex/hooks.json
           (unrelated entries are preserved byte-for-byte)
 
-Codex reads the rules only through the block in ~/.codex/AGENTS.md. If that file is a symlink whose target
-has no z-agent block, ctx-install leaves it untouched, reports the Codex rules NOT loaded, and exits 3
-(with or without --check, unless --check exits 1).
+Codex reads rules only through the block in ~/.codex/AGENTS.md. When that file or a tool's
+rules or skills directory is a symlink whose target is broken, missing expected .code links,
+or still holding a disabled module link, ctx-install leaves the target untouched, reports
+what is not loaded or incomplete, and exits 3 (with or without --check, unless --check exits 1).
 """
 # Link individual rules and skills rather than parent directories so other sources coexist cleanly.
 # Codex only loads .rules policy files from ~/.codex/rules, so .md rules are referenced via ~/.codex/AGENTS.md.
@@ -187,6 +188,61 @@ def report_modules(tool, want, first, loaded=True):
     report("INFO", "%s modules: %s%s" % (TOOLS[tool][0], state, " (first install)" if first else ""))
 
 
+def inspect_symlink_dir(d, kind, names, drop=()):
+    """Inspect a symlinked rules or skills directory without writing."""
+    if not os.path.isdir(d):
+        return True, [], [(n, "missing") for n in names], []
+    src_dir = RULES if kind == "rules" else SKILLS
+    ok_names, bad_items, still_drop = [], [], []
+    for name in names:
+        want = os.path.join(CODE_LINK, kind, name)
+        src = os.path.join(src_dir, name)
+        link = os.path.join(d, name)
+        if os.path.islink(link):
+            if os.readlink(link) == want:
+                ok_names.append(name)
+            elif os.path.realpath(link) == os.path.realpath(src):
+                bad_items.append((name, "should point through .code"))
+            else:
+                bad_items.append((name, "points elsewhere: %s" % os.readlink(link)))
+        elif os.path.exists(link):
+            bad_items.append((name, "regular file or directory"))
+        else:
+            bad_items.append((name, "missing"))
+    for name in drop:
+        link = os.path.join(d, name)
+        if os.path.islink(link) and ours(link, kind):
+            still_drop.append(name)
+    return False, ok_names, bad_items, still_drop
+
+
+def report_symlink_modules(tool, want, first, ok_names, bad_items, still_drop):
+    ok_set = set(ok_names)
+    still_set = {m for m, f in MODULES.items() if f in still_drop}
+    if not ok_set and not still_set:
+        report_modules(tool, want, first, loaded=False)
+        return
+    if not bad_items and not still_set:
+        report_modules(tool, want, first, loaded=True)
+        return
+    on_loaded = ", ".join(m for m in sorted(MODULES) if m in want and MODULES[m] in ok_set) or "none"
+    not_loaded = ", ".join(m for m in sorted(MODULES) if m in want and MODULES[m] not in ok_set)
+    still_on = ", ".join(m for m in sorted(MODULES) if m in still_set)
+    off = ", ".join(m for m in sorted(MODULES) if m not in want and m not in still_set) or "none"
+    parts = ["on %s" % on_loaded]
+    if not_loaded:
+        parts.append("not loaded %s" % not_loaded)
+    if still_on:
+        parts.append("still linked %s" % still_on)
+    parts.append("off %s" % off)
+    suffix = ""
+    if CORE not in ok_set:
+        suffix += " (core rule not loaded)"
+    if first:
+        suffix += " (first install)"
+    report("INFO", "%s modules: %s%s" % (TOOLS[tool][0], " · ".join(parts), suffix))
+
+
 def install_code_link():
     """Point ~/.config/z-agent/.code to this clone. Returns True when rule/skill install can proceed."""
     shown = "code: ~/.config/z-agent/.code"
@@ -243,16 +299,72 @@ def is_other_clone_link(link, kind):
     return False
 
 
+def fmt_bad(bad_items):
+    return ", ".join(n if r == "missing" else "%s (%s)" % (n, r) for n, r in bad_items)
+
+
+def check_extra_links(tool, target, d, kind, names, drop, readonly):
+    src_dir, what = (RULES, "rule") if kind == "rules" else (SKILLS, "skill")
+    # Remove links to deleted entries in owned dirs and flag links into other clones.
+    for name in sorted(os.listdir(d)):
+        link = os.path.join(d, name)
+        if not os.path.islink(link) or name in names or (name in drop and ours(link, kind)):
+            continue
+        real = os.path.realpath(link)
+        if os.path.dirname(real) == os.path.realpath(src_dir) and not os.path.exists(real):
+            if readonly:
+                report("WARN", "%s: %s/%s points to a deleted %s (in symlink target; leaving untouched)"
+                       % (tool, target, name, what))
+            elif check:
+                report("TODO", "%s: %s/%s points to a deleted %s" % (tool, target, name, what))
+            else:
+                os.remove(link)
+                report("FIX", "%s: removed %s/%s (deleted %s)" % (tool, target, name, what))
+        elif is_other_clone_link(link, kind):
+            report("TODO", "%s: %s/%s points to another clone (%s). Leaving untouched"
+                   % (tool, target, name, os.readlink(link)))
+        elif kind == "rules" and name in MODULES.values() and not os.path.exists(link):
+            report("TODO", "%s: %s/%s points to a missing path (%s). Leaving untouched"
+                   % (tool, target, name, os.readlink(link)))
+
+
 def install_dir(tool, target, kind, names, drop=()):
+    """Install links in target dir. Return True when a symlink target needs manual updates."""
     src_dir, what = (RULES, "rule") if kind == "rules" else (SKILLS, "skill")
     d = os.path.expanduser(target)
     if os.path.islink(d):
-        report("WARN", "%s: %s is a directory symlink. Skipping without writing into its target" % (tool, target))
-        return
+        raw = os.readlink(d)
+        broken, ok_names, bad_items, still_drop = inspect_symlink_dir(d, kind, names, drop)
+        if broken:
+            why = "points to a non-directory (%s)" % raw if os.path.exists(d) else "is a broken symlink to %s" % raw
+            report("WARN", "%s: %s NOT loaded. %s %s. Leaving untouched. Confirm with the user "
+                   "and fix the symlink target" % (tool, kind, target, why))
+            return True
+        for name in ok_names:
+            report("OK", "%s: %s/%s" % (tool, target, name))
+        code_dir = short(os.path.join(CODE_LINK, kind))
+        if bad_items:
+            any_loaded = bool(ok_names) or any(r == "should point through .code" for _, r in bad_items)
+            if not any_loaded:
+                report("WARN", "%s: %s NOT loaded. %s is a symlink to %s without our %s links (%s). "
+                       "Leaving the link target untouched. To load them, confirm with the user and "
+                       "symlink them in the link target from %s/"
+                       % (tool, kind, target, raw, what, fmt_bad(bad_items), code_dir))
+            else:
+                report("WARN", "%s: %s incomplete. %s is a symlink to %s; leaving the link target untouched. "
+                       "Missing or not linked through .code: %s. Confirm with the user and symlink them "
+                       "in the link target from %s/"
+                       % (tool, kind, target, raw, fmt_bad(bad_items), code_dir))
+        if still_drop:
+            report("WARN", "%s: %s is a symlink to %s; leaving the link target untouched. "
+                   "Disabled module still linked: %s. Confirm with the user and remove it from the link target"
+                   % (tool, target, raw, ", ".join(still_drop)))
+        check_extra_links(tool, target, d, kind, names, drop, readonly=True)
+        return bool(bad_items or still_drop)
     if not os.path.isdir(d):
         if check:
             report("TODO", "%s: %s missing (not installed)" % (tool, target))
-            return
+            return False
         os.makedirs(d)
         report("FIX", "%s: created %s" % (tool, target))
 
@@ -293,24 +405,8 @@ def install_dir(tool, target, kind, names, drop=()):
             os.remove(link)
             report("FIX", "%s: removed %s/%s (disabled module)" % (tool, target, name))
 
-    # Clean up links to deleted entries here and flag links into other clones.
-    for name in sorted(os.listdir(d)):
-        link = os.path.join(d, name)
-        if not os.path.islink(link) or name in names or (name in drop and ours(link, kind)):
-            continue
-        real = os.path.realpath(link)
-        if os.path.dirname(real) == os.path.realpath(src_dir) and not os.path.exists(real):
-            if check:
-                report("TODO", "%s: %s/%s points to a deleted %s" % (tool, target, name, what))
-            else:
-                os.remove(link)
-                report("FIX", "%s: removed %s/%s (deleted %s)" % (tool, target, name, what))
-        elif is_other_clone_link(link, kind):
-            report("TODO", "%s: %s/%s points to another clone (%s). Leaving untouched"
-                   % (tool, target, name, os.readlink(link)))
-        elif kind == "rules" and name in MODULES.values() and not os.path.exists(link):
-            report("TODO", "%s: %s/%s points to a missing path (%s). Leaving untouched"
-                   % (tool, target, name, os.readlink(link)))
+    check_extra_links(tool, target, d, kind, names, drop, readonly=False)
+    return False
 
 
 def codex_block(names):
@@ -738,25 +834,35 @@ def main():
     report_tools(tools, bool(chosen))
     drop = [MODULES[m] for m in sorted(off)]
     has_strategy = os.path.isdir(os.path.join(ROOT, ".strategy"))
-    # Install never edits a symlink target, so only the user can fix this.
-    # ctx-setup reads exit 3 to tell it apart from TODO.
-    unloaded = "codex" in tools and codex_rules_unloaded()
+    # Install never edits a symlink target, so only the user can fix unloaded items.
+    # ctx-setup reads exit 3 to tell them apart from TODO.
+    codex_md_unloaded = "codex" in tools and codex_rules_unloaded()
+    unloaded = codex_md_unloaded
     rules = {}
     for t in tools:
         # Inspect existing links before writing so first-install defaults apply accurately.
         want, first = modules_for(t, on, off)
-        report_modules(t, want, first, not (t == "codex" and unloaded))
+        rules[t] = rule_names(want)
+        d = os.path.expanduser(TOOLS[t][2])
+        if t == "codex" and codex_md_unloaded:
+            report_modules(t, want, first, loaded=False)
+        elif os.path.islink(d):
+            _, ok_names, bad_items, still_drop = inspect_symlink_dir(d, "rules", rules[t], drop)
+            report_symlink_modules(t, want, first, ok_names, bad_items, still_drop)
+        else:
+            report_modules(t, want, first, loaded=True)
         if has_strategy and "strategy" not in want:
             report("WARN", "%s: strategy layer is configured, but the strategy module is off. Enable with %s --with strategy"
                    % (TOOLS[t][0], short(os.path.join(ROOT, "bin", "ctx-install"))))
-        rules[t] = rule_names(want)
-        install_dir(TOOLS[t][0], TOOLS[t][2], "rules", rules[t], drop)
+        if install_dir(TOOLS[t][0], TOOLS[t][2], "rules", rules[t], drop):
+            unloaded = True
     if "codex" in tools:
         install_codex_md(rules["codex"])
     for t in tools:
         install_hook(t)
     for t in tools:
-        install_dir(TOOLS[t][0], TOOLS[t][3], "skills", skill_names())
+        if install_dir(TOOLS[t][0], TOOLS[t][3], "skills", skill_names()):
+            unloaded = True
     sys.exit(1 if check and dirty else 3 if unloaded else 0)
 
 

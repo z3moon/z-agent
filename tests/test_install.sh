@@ -307,8 +307,11 @@ if [ $rc -eq 0 ] && [ "$(head -1 "$H/.codex/AGENTS.md")" = "# mine" ] \
    && [ ! -L "$H/.claude/rules/deleted_rule.md" ] && [ -f "$H/.claude/rules/other.md" ]; then
   ok "preserves user files and removes deleted rule symlinks"; else bad "existing files rc=$rc $out"; fi
 
-H=$S/linked; mkdir -p "$H/.codex" "$H/elsewhere/rules" "$H/.claude"
+H=$S/linked; mkdir -p "$H/.codex" "$H/elsewhere/rules" "$H/.claude" "$H/.agents/rules" "$H/dev/z-agent-ext/rules" "$H/.config/z-agent-ext"
 printf '# cfg\n' > "$H/elsewhere/AGENTS.md"
+printf 'dot\n' > "$H/.agents/rules/cfg.md"
+printf 'ext\n' > "$H/dev/z-agent-ext/rules/agent_context_ext.md"
+ln -s "$H/dev/z-agent-ext" "$H/.config/z-agent-ext/.code"
 ln -s ../elsewhere/AGENTS.md "$H/.codex/AGENTS.md"
 ln -s ../elsewhere/rules "$H/.claude/rules"
 out=$(HOME=$H "$BIN/ctx-install" 2>&1); rc=$?
@@ -318,21 +321,61 @@ if [ $rc -eq 3 ] && [ "$(cat "$H/elsewhere/AGENTS.md")" = "# cfg" ] \
 out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
 if [ $rc -eq 3 ] && grep -qx 'INFO Codex modules: not loaded (enabled publishing_approval · off strategy)' <<<"$out" \
    && grep -q '^WARN Codex: rules NOT loaded\. ~/\.codex/AGENTS\.md is a symlink to \.\./elsewhere/AGENTS\.md' <<<"$out" \
+   && grep -qx 'INFO Claude modules: not loaded (enabled publishing_approval · off strategy) (first install)' <<<"$out" \
+   && grep -q '^WARN Claude: rules NOT loaded\. ~/\.claude/rules is a symlink to \.\./elsewhere/rules' <<<"$out" \
    && [ "$(cat "$H/elsewhere/AGENTS.md")" = "# cfg" ]; then
-  ok "symlinked Codex AGENTS.md without a block reports rules NOT loaded and exits 3"; else bad "codex not loaded rc=$rc $out"; fi
+  ok "symlinked Codex AGENTS.md and empty symlinked rules dir both report rules NOT loaded and exit 3"; else bad "symlink not loaded rc=$rc $out"; fi
 sed -n '/^<!-- z-agent:begin/,/^<!-- z-agent:end -->$/p' <<<"$out" >>"$H/elsewhere/AGENTS.md"
 cp "$H/elsewhere/AGENTS.md" "$S/cfg.1"
 out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
 HOME=$H "$BIN/ctx-install" >/dev/null 2>&1; rc2=$?
-if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && grep -qx 'INFO Codex modules: on publishing_approval · off strategy' <<<"$out" \
-   && grep -qx 'OK   Codex: ~/.codex/AGENTS.md block' <<<"$out" && grep -q '^WARN Claude: ~/.claude/rules is a directory symlink' <<<"$out" \
-   && cmp -s "$S/cfg.1" "$H/elsewhere/AGENTS.md"; then
-  ok "block in the link target loads Codex rules, and other symlink warnings do not fail --check"; else bad "symlink warn rc=$rc/$rc2 $out"; fi
-out=$(HOME=$H "$BIN/ctx-install" --with strategy 2>&1); rc=$?
+if [ $rc -eq 3 ] && [ $rc2 -eq 3 ] && grep -qx 'INFO Codex modules: on publishing_approval · off strategy' <<<"$out" \
+   && grep -qx 'OK   Codex: ~/.codex/AGENTS.md block' <<<"$out" \
+   && grep -qx 'INFO Claude modules: not loaded (enabled publishing_approval · off strategy) (first install)' <<<"$out" \
+   && grep -q '^WARN Claude: rules NOT loaded\. ~/\.claude/rules is a symlink to \.\./elsewhere/rules' <<<"$out" \
+   && [ -z "$(ls "$H/elsewhere/rules")" ] && cmp -s "$S/cfg.1" "$H/elsewhere/AGENTS.md"; then
+  ok "block loads Codex rules while empty symlinked Claude rules dir still reports NOT loaded and exits 3"; else bad "claude empty symlink rc=$rc/$rc2 $out"; fi
+for n in $names; do ln -s "$H/.config/z-agent/.code/rules/$n" "$H/elsewhere/rules/$n"; done
+ln -s ../../.agents/rules/cfg.md "$H/elsewhere/rules/cfg.md"
+ln -s "$H/.config/z-agent-ext/.code/rules/agent_context_ext.md" "$H/elsewhere/rules/agent_context_ext.md"
+out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
+out2=$(HOME=$H "$BIN/ctx-install" 2>&1); rc2=$?
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && grep -qx 'INFO Claude modules: on publishing_approval · off strategy' <<<"$out" \
+   && grep -qx "OK   Claude: ~/.claude/rules/$first" <<<"$out" \
+   && grep -qx 'OK   Claude: ~/.claude/rules/publishing_approval.md' <<<"$out" \
+   && ! grep -q '^WARN' <<<"$out" && ! grep -q '^WARN' <<<"$out2"; then
+  ok "symlinked rules dir with all expected .code links reports OK and ignores dotfiles and companion extensions"; else bad "symlink rules ok rc=$rc/$rc2 $out ---- $out2"; fi
+out=$(HOME=$H "$BIN/ctx-install" --tools codex --with strategy 2>&1); rc=$?
 if [ $rc -eq 0 ] && grep -qx 'INFO Codex modules: on publishing_approval, strategy · off none' <<<"$out" \
    && grep -q '^WARN Codex: ~/\.codex/AGENTS\.md is a symlink to \.\./elsewhere/AGENTS\.md whose z-agent block is out of date' <<<"$out" \
    && ! grep -q 'NOT loaded' <<<"$out" && cmp -s "$S/cfg.1" "$H/elsewhere/AGENTS.md"; then
   ok "an older block in the link target is reported out of date, not NOT loaded"; else bad "codex stale block rc=$rc $out"; fi
+out=$(HOME=$H "$BIN/ctx-install" --tools claude --with strategy 2>&1); rc=$?
+out2=$(HOME=$H "$BIN/ctx-install" --check --tools claude --with strategy 2>&1); rc2=$?
+out3=$(HOME=$H "$BIN/ctx-install" --tools claude --without publishing_approval 2>&1); rc3=$?
+rm -f "$H/elsewhere/rules/$first"
+out4=$(HOME=$H "$BIN/ctx-install" --check --tools claude 2>&1); rc4=$?
+if [ $rc -eq 3 ] && [ $rc2 -eq 3 ] && [ ! -e "$H/elsewhere/rules/agent_strategy.md" ] \
+   && grep -qx 'INFO Claude modules: on publishing_approval · not loaded strategy · off none' <<<"$out" \
+   && grep -q '^WARN Claude: rules incomplete\.' <<<"$out" \
+   && grep -q 'agent_strategy\.md' <<<"$out" \
+   && [ $rc3 -eq 3 ] && [ -L "$H/elsewhere/rules/publishing_approval.md" ] \
+   && grep -qx 'INFO Claude modules: on none · still linked publishing_approval · off strategy' <<<"$out3" \
+   && grep -q 'Disabled module still linked: publishing_approval\.md' <<<"$out3" \
+   && [ $rc4 -eq 3 ] && grep -q 'core rule not loaded' <<<"$out4" && grep -q '^WARN Claude: rules incomplete\.' <<<"$out4"; then
+  ok "partial symlinked rules dir reports unloaded optional, still-linked disabled, and missing core rules with exit 3"; else bad "partial symlink rules rc=$rc/$rc2/$rc3/$rc4 [$out] [$out3] [$out4]"; fi
+ln -sfn ../missing-rules "$H/.claude/rules"
+out=$(HOME=$H "$BIN/ctx-install" --check --tools claude 2>&1); rc=$?
+out2=$(HOME=$H "$BIN/ctx-install" --tools claude 2>&1); rc2=$?
+rm -f "$H/.codex/hooks.json"
+out3=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc3=$?
+out4=$(HOME=$H "$BIN/ctx-install" 2>&1); rc4=$?
+out5=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc5=$?
+if [ $rc -eq 3 ] && [ $rc2 -eq 3 ] && [ -L "$H/.claude/rules" ] && [ "$(readlink "$H/.claude/rules")" = "../missing-rules" ] \
+   && grep -qx 'INFO Claude modules: not loaded (enabled publishing_approval · off strategy) (first install)' <<<"$out" \
+   && grep -q '^WARN Claude: rules NOT loaded\. ~/\.claude/rules is a broken symlink to \.\./missing-rules' <<<"$out" \
+   && [ $rc3 -eq 1 ] && [ $rc4 -eq 3 ] && [ $rc5 -eq 3 ]; then
+  ok "broken symlinked rules dir exits 3 while --check exit 1 takes precedence for install-fixable TODO"; else bad "broken symlink rules rc=$rc/$rc2/$rc3/$rc4/$rc5 [$out] [$out3]"; fi
 
 # Direct rule link migrates through .code
 H=$S/legacy; mkdir -p "$H/dev" "$H/.gemini/config/rules"
@@ -376,11 +419,23 @@ printf 'mine\n' > "$H/.agents/skills/z-ctx-on/SKILL.md"
 ln -s ../elsewhere/skills "$H/.claude/skills"
 ln -s "$H/elsewhere/other" "$H/.gemini/config/skills/z-ctx-off"
 out=$(HOME=$H "$BIN/ctx-install" 2>&1); rc=$?
-if [ $rc -eq 0 ] && [ ! -L "$H/.agents/skills/z-ctx-on" ] && [ "$(cat "$H/.agents/skills/z-ctx-on/SKILL.md")" = mine ] \
+out_c=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc_c=$?
+if [ $rc -eq 3 ] && [ $rc_c -eq 1 ] && [ ! -L "$H/.agents/skills/z-ctx-on" ] && [ "$(cat "$H/.agents/skills/z-ctx-on/SKILL.md")" = mine ] \
    && [ -z "$(ls "$H/elsewhere/skills")" ] && [ "$(readlink "$H/.gemini/config/skills/z-ctx-off")" = "$H/elsewhere/other" ] \
    && [ "$(readlink "$H/.agents/skills/z-ctx-off")" = "$H/.config/z-agent/.code/skills/z-ctx-off" ] \
-   && grep -q '^WARN Codex: ~/.agents/skills/z-ctx-on' <<<"$out" && grep -q '^WARN Claude: ~/.claude/skills' <<<"$out"; then
-  ok "protects user skill directories and symlinked skills dirs"; else bad "skill protect rc=$rc $out"; fi
+   && grep -q '^WARN Codex: ~/.agents/skills/z-ctx-on' <<<"$out" \
+   && grep -q '^WARN Claude: skills NOT loaded\. ~/\.claude/skills is a symlink to \.\./elsewhere/skills' <<<"$out"; then
+  ok "protects user skill directories and reports empty symlinked skills dir with exit 3"; else bad "skill protect rc=$rc/$rc_c $out"; fi
+ln -s "$H/.config/z-agent/.code/skills/$sfirst" "$H/elsewhere/skills/$sfirst"
+out_p=$(HOME=$H "$BIN/ctx-install" --check --tools claude 2>&1); rc_p=$?
+for n in $snames; do ln -sfn "$H/.config/z-agent/.code/skills/$n" "$H/elsewhere/skills/$n"; done
+out_ok=$(HOME=$H "$BIN/ctx-install" --check --tools claude 2>&1); rc_ok=$?
+ln -sfn ../missing-skills "$H/.claude/skills"
+out_bk=$(HOME=$H "$BIN/ctx-install" --check --tools claude 2>&1); rc_bk=$?
+if [ $rc_p -eq 3 ] && grep -qx "OK   Claude: ~/.claude/skills/$sfirst" <<<"$out_p" && grep -q '^WARN Claude: skills incomplete\.' <<<"$out_p" \
+   && [ $rc_ok -eq 0 ] && ! grep -q '^WARN' <<<"$out_ok" && grep -qx "OK   Claude: ~/.claude/skills/$sfirst" <<<"$out_ok" \
+   && [ $rc_bk -eq 3 ] && grep -q '^WARN Claude: skills NOT loaded\. ~/\.claude/skills is a broken symlink to \.\./missing-skills' <<<"$out_bk"; then
+  ok "symlinked skills dir handles partial, complete, and broken states cleanly"; else bad "symlink skills rc=$rc_p/$rc_ok/$rc_bk [$out_p] [$out_ok] [$out_bk]"; fi
 
 H=$S/skillgone; tools3 "$H"
 HOME=$H "$BIN/ctx-install" >/dev/null 2>&1

@@ -363,11 +363,11 @@ fi
 echo
 CODE_LINK="$HOME/.config/z-agent/.code"
 code_real="$(cd "$CODE_LINK" 2>/dev/null && pwd -P || true)"
-# ctx-install exits 3 when everything else is installed but Codex cannot load the rules.
+# ctx-install exits 3 when a symlink target leaves rules or skills unloaded or incomplete.
 installed() {
   case "$1" in
     0) ok "rules, skills, and hooks installed (any WARN lines above were intentionally skipped; notify the user)" ;;
-    3) warn "Codex rules NOT loaded, so Codex sessions run without the HANDOFF rules (agent_context.md) and the publishing-approval rule (publishing_approval.md). Everything else is installed (any other WARN lines above were intentionally skipped; notify the user)" ;;
+    3) warn "some rules or skills are NOT loaded or incomplete (see WARN lines above). Symlink targets were left untouched, so affected sessions run without those rules (such as HANDOFF and publishing-approval) or skills until updated manually. Everything else is installed" ;;
     *) return 1 ;;
   esac
 }

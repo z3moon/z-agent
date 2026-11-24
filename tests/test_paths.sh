@@ -496,11 +496,33 @@ out=$(HOME=$H4 "$C9/bin/ctx-setup" --install 2>&1); rc=$?
 out2=$(HOME=$H4 "$C9/bin/ctx-setup" 2>&1); rc2=$?
 good=1
 for o in "$out" "$out2"; do
-  grep -q '^WARN Codex rules NOT loaded, so Codex sessions run without the HANDOFF rules (agent_context.md) and the publishing-approval rule (publishing_approval.md)' <<<"$o" || good=0
+  grep -q '^WARN Codex: rules NOT loaded\.' <<<"$o" || good=0
+  grep -q '^WARN some rules or skills are NOT loaded or incomplete' <<<"$o" || good=0
   ! grep -qE '^OK   rules, skills, and hooks installed|not installed or incomplete|^FAIL' <<<"$o" || good=0
 done
 if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ $good -eq 1 ] && [ "$(cat "$H4/dot/AGENTS.md")" = "# dotfiles" ]; then
   ok "ctx-setup reports Codex rules that cannot load as WARN with the consequence"; else bad "codex not loaded rc=$rc/$rc2 $out ---- $out2"; fi
+
+H4B=$S/home4b; mkdir -p "$H4B/.claude" "$H4B/dot/rules" "$H4B/dot/skills"
+ln -s ../dot/rules "$H4B/.claude/rules"
+out=$(HOME=$H4B "$C9/bin/ctx-setup" --install 2>&1); rc=$?
+out2=$(HOME=$H4B "$C9/bin/ctx-setup" 2>&1); rc2=$?
+good=1
+for o in "$out" "$out2"; do
+  grep -q '^WARN Claude: rules NOT loaded\.' <<<"$o" || good=0
+  grep -q '^WARN some rules or skills are NOT loaded or incomplete' <<<"$o" || good=0
+  ! grep -qE '^OK   rules, skills, and hooks installed|Codex rules NOT loaded|not installed or incomplete|^FAIL' <<<"$o" || good=0
+done
+for n in agent_context.md publishing_approval.md; do ln -s "$H4B/.config/z-agent/.code/rules/$n" "$H4B/dot/rules/$n"; done
+out3=$(HOME=$H4B "$C9/bin/ctx-setup" 2>&1); rc3=$?
+rm -rf "$H4B/.claude/skills" && ln -s ../dot/skills "$H4B/.claude/skills"
+out4=$(HOME=$H4B "$C9/bin/ctx-setup" 2>&1); rc4=$?
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ $good -eq 1 ] && [ $rc3 -eq 0 ] \
+   && grep -q '^OK   rules, skills, and hooks installed' <<<"$out3" \
+   && [ $rc4 -eq 0 ] && grep -q '^WARN Claude: skills NOT loaded\.' <<<"$out4" \
+   && grep -q '^WARN some rules or skills are NOT loaded or incomplete' <<<"$out4" \
+   && ! grep -q '^OK   rules, skills, and hooks installed' <<<"$out4"; then
+  ok "ctx-setup reports unloaded symlinked rule and skill directories as WARN and OK once linked"; else bad "symlink dir setup rc=$rc/$rc2/$rc3/$rc4 [$out] [$out3] [$out4]"; fi
 
 H5=$S/home5; mkdir -p "$H5"
 HOME=$H5 "$C9/bin/ctx-install" >/dev/null 2>&1
