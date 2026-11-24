@@ -10,7 +10,7 @@ S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
 unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID CTX_HOOK_LIMIT
-unset Z_AGENT_CONTEXT Z_AGENT_STRATEGY AGENT_CONTEXT_DATA AGENT_CONTEXT_STRATEGY AGENT_CONTEXT_ROOT CTX_STRATEGY
+unset Z_AGENT_CONTEXT Z_AGENT_STRATEGY
 export HOME=$S/home
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 pass=0; fail=0
@@ -128,9 +128,9 @@ for inp in '{"conversationId": "s"}' '{"conversationId": "s", "workspacePaths": 
   hk antigravity "$inp"
   [ $rc -eq 0 ] && [ "$out" = "{}" ] || { good=0; echo "  antigravity [$inp] rc=$rc [$out]"; }
 done
-hk bogus "$(std s "$WT")"; [ $rc -eq 0 ] && [ -z "$out" ] || good=0
+hk bogus "$(std s "$WT")"; [ $rc -eq 0 ] && [ -z "$out" ] && lastlog | grep -q ' ? error ' || good=0
 if [ $good -eq 1 ] && [ "$(cat "$H")" = "$before" ] && grep -q ' badinput ' "$LOG" && grep -q ' antigravity nodir ' "$LOG"; then
-  ok "invalid stdin and missing path/ID exit 0 without injecting"; else bad "bad input $(tail -n 5 "$LOG")"; fi
+  ok "invalid stdin, unknown tool, and missing path/ID exit 0 without injecting"; else bad "bad input $(tail -n 5 "$LOG")"; fi
 
 # ctx-start failure and timeout
 C2=$S/code2; mkcode "$C2"

@@ -78,7 +78,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | `FAIL .../.code points to a missing path` | Code clone moved. Run `ctx-setup --install` to relink `.code` |
 | `FAIL .../.code points to another clone` | Confirm with the user, remove `.code`, and re-run |
 | `FAIL git user.name / user.email` | Ask for name, email, and scope (repo / global) and configure |
-| `WARN env ...` | A test override (`Z_AGENT_CONTEXT`, `Z_AGENT_STRATEGY`) or retired variable is set. Unset for normal use |
+| `WARN env ...` | A test override (`Z_AGENT_CONTEXT`, `Z_AGENT_STRATEGY`) is set. Unset for normal use |
 | `WARN core.hooksPath is already set` | The context repo has a custom `core.hooksPath` (local or global), so `ctx-setup` left it untouched. Ask the user before replacing it or chain `.githooks/pre-commit` from their hook |
 | `WARN ... strategy module is off` | `.strategy` is linked while the `strategy` rule module is disabled. Run `ctx-install --with strategy` |
 | `WARN Codex rules NOT loaded` | `~/.codex/AGENTS.md` is a symlink (e.g., managed by dotfiles) whose target has no z-agent block, so Codex sessions run without any z-agent rule. Tell the user; changing the link target needs their approval |
@@ -104,7 +104,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 - **Optional modules.** `strategy` (`agent_strategy.md`) and `publishing_approval` (`publishing_approval.md`, default on first install) are linked only when enabled; `agent_context.md` is always linked. Installed symlinks per tool are the state.
 - **SessionStart hook.** Runs `~/.config/z-agent/.code/bin/ctx-hook <tool>` with a 6-second timeout. Unrelated entries in the same JSON file are preserved byte-for-byte. Logs go to `~/.local/state/z-agent/hook.log`.
 - **Codex rules.** Codex reads the rules only through the block in `~/.codex/AGENTS.md`. If that file is a symlink, `ctx-install` leaves its target untouched and prints the block. When the target has no z-agent block, it reports `Codex: rules NOT loaded` (module line `not loaded`) and exits 3.
-- **`--check`** reports status without modifying files and exits 1 when no tools are detected or when links or hooks are missing, drifted, shadowed, or point to another or legacy clone (exit 1 takes precedence over exit 3).
+- **`--check`** reports status without modifying files and exits 1 when no tools are detected or when links or hooks are missing, drifted, shadowed, or point to another clone (exit 1 takes precedence over exit 3).
 - **Skills.** Write-gated skills (`/z-ctx-on`, `/z-str-init`, `/z-str-update`) are user-invoked only (`disable-model-invocation: true` / `allow_implicit_invocation: false`). Read-only and confirmation-gated skills (`/z-ctx-off`, `/z-ctx-archive`, `/z-str-next`, `/z-str-review`, `/z-str-check`) can also be triggered by natural-language requests.
 - **`--uninstall`** removes only symlinks, the Codex block, hook entries, and `~/.config/z-agent/.code`. `.context`, `.strategy`, and all data repos stay untouched. It removes only our handler from mixed hook entries, deletes a hook config file only when `ctx-install` created it, and keeps `~/.config/z-agent/.code` (exiting 1) if any hook config still references `ctx-hook`.
 

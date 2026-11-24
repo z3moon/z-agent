@@ -6,7 +6,7 @@ Usage
 
   No flags     Detect installed tools and install. Creates missing target directories.
   --check      Report status without modifying files. Exits 1 when no tools are detected or when
-               links or hooks are missing, drifted, shadowed, or point to another or legacy clone.
+               links or hooks are missing, drifted, shadowed, or point to another clone.
   --uninstall  Remove only links, Codex block, SessionStart hook entries, and ~/.config/z-agent/.code
                managed by this clone. Keeps .context/.strategy and data files untouched.
                Refuses to modify anything and exits 1 if .code points to another clone.
@@ -70,12 +70,11 @@ TOOLS = {
     "codex": ("Codex", ("~/.codex",), "~/.codex/rules", "~/.agents/skills"),
 }
 ORDER = ("antigravity", "claude", "codex")
-CLONE_DIRS = ("z-agent", "agent-context", "z-agent-context")
-LEGACY_CONFIG_DIRS = ("agent-context", "z-agent-context")
+CLONE_DIR = "z-agent"
 CODEX_MD = "~/.codex/AGENTS.md"
 BEGIN = "<!-- z-agent:begin (managed by ctx-install; do not edit) -->"
 END = "<!-- z-agent:end -->"
-BLOCK = re.compile(r"<!-- (?:z-agent|agent-context):begin[^\n]*-->.*?<!-- (?:z-agent|agent-context):end -->\n?", re.S)
+BLOCK = re.compile(r"<!-- z-agent:begin[^\n]*-->.*?<!-- z-agent:end -->\n?", re.S)
 # Must exceed ctx-hook's LIMIT + 2 * GRACE so ctx-hook exits cleanly before the tool kills it.
 HOOK_TIMEOUT = 6
 # Use ~ so hook config stays identical across machines with different HOME paths.
@@ -217,7 +216,7 @@ def install_code_link():
 
 
 def is_other_clone_link(link, kind):
-    """Return True if a symlink points into another or legacy z-agent clone."""
+    """Return True if a symlink points into another z-agent clone."""
     raw = os.readlink(link)
     target = os.path.normpath(os.path.join(os.path.dirname(link), raw))
     if os.path.basename(os.path.dirname(target)) != kind:
@@ -235,11 +234,9 @@ def is_other_clone_link(link, kind):
             continue
         base = os.path.basename(p)
         up = os.path.basename(os.path.dirname(p))
-        if base == ".code" and up in LEGACY_CONFIG_DIRS:
+        if base == CLONE_DIR:
             return True
-        if base in CLONE_DIRS:
-            return True
-        if up in CLONE_DIRS and os.path.basename(os.path.dirname(os.path.dirname(p))) == "worktrees":
+        if up == CLONE_DIR and os.path.basename(os.path.dirname(os.path.dirname(p))) == "worktrees":
             return True
         if os.path.isfile(os.path.join(p, "rules", CORE)) or os.path.isfile(os.path.join(p, "bin", "ctx-install")):
             return True
@@ -271,7 +268,7 @@ def install_dir(tool, target, kind, names, drop=()):
             if os.path.realpath(link) != os.path.realpath(src):
                 report("TODO", "%s points elsewhere (%s). Leaving untouched" % (shown, os.readlink(link)))
                 continue
-            # Migrate legacy direct clone links through .code so moving the clone only updates one symlink.
+            # Relink direct clone symlinks through .code so moving the clone only updates one symlink.
             if check:
                 report("TODO", "%s should point through .code" % shown)
             else:
@@ -296,7 +293,7 @@ def install_dir(tool, target, kind, names, drop=()):
             os.remove(link)
             report("FIX", "%s: removed %s/%s (disabled module)" % (tool, target, name))
 
-    # Clean up links to deleted entries here and flag links into other or legacy clones.
+    # Clean up links to deleted entries here and flag links into other clones.
     for name in sorted(os.listdir(d)):
         link = os.path.join(d, name)
         if not os.path.islink(link) or name in names or (name in drop and ours(link, kind)):
@@ -309,7 +306,7 @@ def install_dir(tool, target, kind, names, drop=()):
                 os.remove(link)
                 report("FIX", "%s: removed %s/%s (deleted %s)" % (tool, target, name, what))
         elif is_other_clone_link(link, kind):
-            report("TODO", "%s: %s/%s points to another or legacy clone (%s). Leaving untouched"
+            report("TODO", "%s: %s/%s points to another clone (%s). Leaving untouched"
                    % (tool, target, name, os.readlink(link)))
         elif kind == "rules" and name in MODULES.values() and not os.path.exists(link):
             report("TODO", "%s: %s/%s points to a missing path (%s). Leaving untouched"

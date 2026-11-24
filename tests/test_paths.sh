@@ -7,7 +7,7 @@ SRC="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
-unset Z_AGENT_CONTEXT Z_AGENT_STRATEGY AGENT_CONTEXT_DATA AGENT_CONTEXT_STRATEGY AGENT_CONTEXT_ROOT CTX_STRATEGY
+unset Z_AGENT_CONTEXT Z_AGENT_STRATEGY
 unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID
 export HOME=$S/home XDG_CONFIG_HOME=$S/home/.config GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -39,8 +39,8 @@ if [ "$out" = "$S/ov"$'\n'"$S/ovs" ] && grep -q Z_AGENT_CONTEXT "$S/err" && grep
   ok "announces and applies test overrides"; else bad "override [$out] $(cat "$S/err")"; fi
 
 out=$(AGENT_CONTEXT_ROOT=$S/old AGENT_CONTEXT_DATA=$S/dold AGENT_CONTEXT_STRATEGY=$S/sold CTX_STRATEGY=$S/olds where "$C1" 2>"$S/err")
-if [ "$out" = "$S/d1"$'\n'"$C1/.strategy" ] && grep -q AGENT_CONTEXT_ROOT "$S/err" && grep -q AGENT_CONTEXT_DATA "$S/err" && grep -q CTX_STRATEGY "$S/err"; then
-  ok "warns and ignores retired env vars"; else bad "retired env [$out] $(cat "$S/err")"; fi
+if [ "$out" = "$S/d1"$'\n'"$C1/.strategy" ] && [ ! -s "$S/err" ]; then
+  ok "ignores pre-rename env vars without stderr noise"; else bad "pre-rename env [$out] $(cat "$S/err")"; fi
 
 C2=$S/c2; mkcode "$C2"; ln -s "$S/gone" "$C2/.context"
 out=$(where "$C2" 2>&1); rc=$?
@@ -334,11 +334,14 @@ if [ $rc -eq 0 ] && grep -q '^FIX' <<<"$out" && [ -d "$S/data3/.git" ] \
 out=$(HOME=$H3 Z_AGENT_CONTEXT=$S/data3 Z_AGENT_STRATEGY=$S/strat AGENT_CONTEXT_ROOT=$S/x CTX_STRATEGY=$S/y \
   "$C7/bin/ctx-setup" 2>&1); rc=$?
 good=1
-for v in Z_AGENT_CONTEXT Z_AGENT_STRATEGY AGENT_CONTEXT_ROOT CTX_STRATEGY; do
+for v in Z_AGENT_CONTEXT Z_AGENT_STRATEGY; do
   grep -q "^WARN env $v" <<<"$out" || good=0
 done
+for v in AGENT_CONTEXT_ROOT AGENT_CONTEXT_DATA AGENT_CONTEXT_STRATEGY CTX_STRATEGY; do
+  ! grep -q "env $v" <<<"$out" || good=0
+done
 if [ $rc -eq 0 ] && [ $good -eq 1 ]; then
-  ok "ctx-setup flags stray env overrides and retired variables"; else bad "env check rc=$rc $out"; fi
+  ok "ctx-setup flags stray test env overrides without pre-rename compat warnings"; else bad "env check rc=$rc $out"; fi
 
 mv "$C7" "$S/c7m"; C7=$S/c7m
 out=$(setup3 "$C7/bin/ctx-setup"); rc=$?

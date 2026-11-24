@@ -11,12 +11,6 @@ CTX_CODE="$(dirname "$CTX_BIN")"
 
 die() { printf 'ctx: %s\n' "$*" >&2; exit 1; }
 
-# Warn on retired variables instead of silently ignoring them.
-[ -z "${AGENT_CONTEXT_ROOT-}" ] || printf 'ctx: ignoring AGENT_CONTEXT_ROOT; set location via %s/.context symlink (ctx-setup)\n' "$CTX_CODE" >&2
-[ -z "${AGENT_CONTEXT_DATA-}" ] || printf 'ctx: ignoring AGENT_CONTEXT_DATA; use Z_AGENT_CONTEXT for test overrides\n' >&2
-[ -z "${AGENT_CONTEXT_STRATEGY-}" ] || printf 'ctx: ignoring AGENT_CONTEXT_STRATEGY; use Z_AGENT_STRATEGY for test overrides\n' >&2
-[ -z "${CTX_STRATEGY-}" ] || printf 'ctx: ignoring CTX_STRATEGY; set location via %s/.strategy symlink (ctx-setup)\n' "$CTX_CODE" >&2
-
 # Test overrides must announce themselves so storage paths do not shift silently.
 if [ -n "${Z_AGENT_CONTEXT-}" ]; then
   CTX_DATA="$Z_AGENT_CONTEXT"

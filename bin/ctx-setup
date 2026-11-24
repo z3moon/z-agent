@@ -18,8 +18,6 @@
 #   FAIL  Must be fixed before use (exits 1)
 #   INFO  Optional feature status
 set -uo pipefail
-# Capture caller-provided CTX_STRATEGY before _ctx-lib.sh overwrites it.
-ENV_CTX_STRATEGY="${CTX_STRATEGY-}"
 # Allow broken .context so ctx-setup can report it as FAIL and repair it via --context.
 CTX_ALLOW_BROKEN_DATA=1
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
@@ -233,10 +231,6 @@ echo
 
 [ -z "${Z_AGENT_CONTEXT-}" ] || warn "env Z_AGENT_CONTEXT is set ($Z_AGENT_CONTEXT). Test override; unset for normal use"
 [ -z "${Z_AGENT_STRATEGY-}" ] || warn "env Z_AGENT_STRATEGY is set ($Z_AGENT_STRATEGY). Test override; unset for normal use"
-[ -z "${AGENT_CONTEXT_DATA-}" ] || warn "env AGENT_CONTEXT_DATA is set ($AGENT_CONTEXT_DATA). Retired variable; unset it"
-[ -z "${AGENT_CONTEXT_STRATEGY-}" ] || warn "env AGENT_CONTEXT_STRATEGY is set ($AGENT_CONTEXT_STRATEGY). Retired variable; unset it"
-[ -z "${AGENT_CONTEXT_ROOT-}" ] || warn "env AGENT_CONTEXT_ROOT is set ($AGENT_CONTEXT_ROOT). Retired variable; unset it"
-[ -z "$ENV_CTX_STRATEGY" ] || warn "env CTX_STRATEGY is set ($ENV_CTX_STRATEGY). Retired variable; unset it"
 
 case "$os" in
   Darwin) hint_git="xcode-select --install"; hint_py="xcode-select --install (or brew install python)" ;;

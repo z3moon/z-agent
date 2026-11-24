@@ -426,7 +426,22 @@ else
   bad "shadowed rule/skill rc=$rc/$rc2/$rc3 $out $out3"
 fi
 
-# Stale links into legacy or other clones fail --check; dotfiles and companion extensions pass
+# Pre-rename agent-context Codex markers are treated as unrelated user text
+H=$S/preblock; mkdir -p "$H/.codex"
+printf '<!-- agent-context:begin -->\nold note\n<!-- agent-context:end -->\n' >"$H/.codex/AGENTS.md"
+cp "$H/.codex/AGENTS.md" "$S/preblock.0"
+out=$(HOME=$H "$BIN/ctx-install" 2>&1); rc=$?
+after_install=$(cat "$H/.codex/AGENTS.md")
+out2=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc2=$?
+if [ $rc -eq 0 ] && [ $rc2 -eq 0 ] \
+   && grep -q 'agent-context:begin' <<<"$after_install" && grep -q 'z-agent:begin' <<<"$after_install" \
+   && cmp -s "$S/preblock.0" "$H/.codex/AGENTS.md"; then
+  ok "treats pre-rename agent-context Codex markers as unrelated user text"
+else
+  bad "pre-rename codex marker rc=$rc/$rc2 [$after_install] $out $out2"
+fi
+
+# Stale links into other z-agent clones fail --check; dotfiles, companion extensions, and pre-rename paths pass
 H=$S/stale; tools3 "$H"
 mkdir -p "$H/.agents/rules" "$H/dev/z-agent-ext/rules" "$H/.config/z-agent-ext" "$S/other-copy/rules"
 printf 'dot\n' >"$H/.agents/rules/cfg.md"
@@ -438,41 +453,39 @@ HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
 ln -s ../../.agents/rules/cfg.md "$H/.claude/rules/cfg.md"
 ln -s "$H/dev/z-agent-ext/rules/agent_context_ext.md" "$H/.claude/rules/agent_context_ext.md"
 ln -s "$H/.config/z-agent-ext/.code/rules/agent_context_ext.md" "$H/.codex/rules/agent_context_ext.md"
-out0=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc0=$?
-
 ln -s "$H/.config/agent-context/.code/rules/agent_context_legacy.md" "$H/.claude/rules/agent_context_legacy.md"
-out1=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc1=$?
-HOME=$H "$BIN/ctx-install" >/dev/null 2>&1; rc1i=$?
-kept1=$( [ -L "$H/.claude/rules/agent_context_legacy.md" ] && echo 1 || echo 0 )
-rm -f "$H/.claude/rules/agent_context_legacy.md"
+ln -s "$H/dev/z-agent-context/skills/z-ctx-old" "$H/.claude/skills/z-ctx-old"
+out0=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc0=$?
+rm -f "$H/.claude/rules/agent_context_legacy.md" "$H/.claude/skills/z-ctx-old"
 
 ln -s "$S/other-copy/rules/agent_strategy.md" "$H/.claude/rules/agent_strategy.md"
-out2=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc2=$?
+out1=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc1=$?
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1; rc1i=$?
+kept1=$( [ -L "$H/.claude/rules/agent_strategy.md" ] && echo 1 || echo 0 )
 rm -f "$H/.claude/rules/agent_strategy.md"
 
-ln -s "$H/dev/z-agent-context/skills/z-ctx-old" "$H/.claude/skills/z-ctx-old"
-out3=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc3=$?
+ln -s "$H/dev/z-agent/skills/z-ctx-old" "$H/.claude/skills/z-ctx-old"
+out2=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc2=$?
 rm -f "$H/.claude/skills/z-ctx-old"
 
 ln -s "$H/worktrees/z-agent/w-old/rules/old_rule.md" "$H/.claude/rules/old_rule.md"
-out4=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc4=$?
+out3=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc3=$?
 rm -f "$H/.claude/rules/old_rule.md"
 
 ln -s "$H/gone/agent_strategy.md" "$H/.claude/rules/agent_strategy.md"
-out5=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc5=$?
+out4=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc4=$?
 rm -f "$H/.claude/rules/agent_strategy.md"
 
-out6=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc6=$?
+out5=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc5=$?
 if [ $rc0 -eq 0 ] && [ $rc1 -eq 1 ] && [ $rc1i -eq 0 ] && [ "$kept1" = 1 ] \
-   && [ $rc2 -eq 1 ] && [ $rc3 -eq 1 ] && [ $rc4 -eq 1 ] && [ $rc5 -eq 1 ] && [ $rc6 -eq 0 ] \
-   && grep -q 'agent_context_legacy.md points to another or legacy clone' <<<"$out1" \
-   && grep -q 'agent_strategy.md points to another or legacy clone' <<<"$out2" \
-   && grep -q 'z-ctx-old points to another or legacy clone' <<<"$out3" \
-   && grep -q 'old_rule.md points to another or legacy clone' <<<"$out4" \
-   && grep -q 'agent_strategy.md points to a missing path' <<<"$out5"; then
-  ok "--check flags stale legacy/other-clone links without false positives on dotfiles or companion extensions"
+   && [ $rc2 -eq 1 ] && [ $rc3 -eq 1 ] && [ $rc4 -eq 1 ] && [ $rc5 -eq 0 ] \
+   && grep -q 'agent_strategy.md points to another clone' <<<"$out1" \
+   && grep -q 'z-ctx-old points to another clone' <<<"$out2" \
+   && grep -q 'old_rule.md points to another clone' <<<"$out3" \
+   && grep -q 'agent_strategy.md points to a missing path' <<<"$out4"; then
+  ok "--check flags other-clone links without false positives on dotfiles, companion extensions, or pre-rename names"
 else
-  bad "stale links rc=$rc0/$rc1/$rc1i/$kept1/$rc2/$rc3/$rc4/$rc5/$rc6 [$out0] [$out1] [$out2] [$out3] [$out4] [$out5]"
+  bad "stale links rc=$rc0/$rc1/$rc1i/$kept1/$rc2/$rc3/$rc4/$rc5 [$out0] [$out1] [$out2] [$out3] [$out4]"
 fi
 
 # Exit code 1 takes precedence over exit code 3 (Codex rules not loaded)

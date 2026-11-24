@@ -42,7 +42,7 @@ st() {
   fi
   rc=$?
   out=$(cat "$S/out")
-  err=$(grep -v '^ctx: .* overridden by AGENT_CONTEXT_' "$S/err" || true)
+  err=$(grep -v '^ctx: .* overridden by Z_AGENT_' "$S/err" || true)
 }
 ids() {
   python3 - "$1" <<'PY'
