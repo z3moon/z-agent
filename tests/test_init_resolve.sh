@@ -52,6 +52,15 @@ if [ $rc -eq 0 ] && grep -qxF 'branch: {{BRANCH}}' "$OLD" && grep -qx 'branch: w
    && ! grep -rqF '{{' "$NEW" && grep -qx '# repo' "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md"; then
   ok "placeholders substituted only in newly created files"; else bad "placeholder scope rc=$rc $out $(cat "$OLD")"; fi
 
+if grep -qF '~/.config/z-agent/.code/AGENTS.md' "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md" \
+   && ! grep -qF '../../AGENTS.md' "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md" \
+   && grep -qF '~/.config/z-agent/.code/AGENTS.md' "$NEW/HANDOFF.md" \
+   && ! grep -qF '../../AGENTS.md' "$NEW/HANDOFF.md"; then
+  ok "bootstrapped AGENTS.md and HANDOFF.md point to installed shared AGENTS.md"
+else
+  bad "shared AGENTS.md link ws=$(grep -n AGENTS.md "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md") handoff=$(grep -n AGENTS.md "$NEW/HANDOFF.md")"
+fi
+
 out=$(cd "$S/wt/wt-a" && "$BIN/ctx-status" 2>&1); rc=$?
 if [ $rc -eq 0 ] && grep -q '(none)' <<<"$out"; then
   ok "ctx-status works without strategy layer"; else bad "no strategy rc=$rc $out"; fi

@@ -15,7 +15,7 @@ worktrees:
 ---
 
 <!--
-  Single entry point for new sessions. Full rules are in ../../../AGENTS.md.
+  Single entry point for new sessions. Full rules are in ~/.config/z-agent/.code/AGENTS.md.
   - Overwrite in place. Limit 150 lines excluding frontmatter (target 60 to 80). Keep the section structure.
   - Put narratives and failure logs in history/ and link to them here.
   - Update whenever a verified conclusion lands, right before a long build or test, or when a design decision changes.

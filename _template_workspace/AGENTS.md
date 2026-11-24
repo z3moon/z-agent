@@ -1,6 +1,6 @@
 # {{WORKSPACE}}
 
-Workspace-specific notes only. Shared rules live in [`../../AGENTS.md`](../../AGENTS.md).
+Workspace-specific notes only. Shared rules live in `~/.config/z-agent/.code/AGENTS.md`.
 
 ## Target Metrics
 
