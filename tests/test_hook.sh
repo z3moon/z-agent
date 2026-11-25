@@ -482,15 +482,21 @@ m3=$(amsg "$out")
 hkt antigravity "$(agy sid-t6 "$WT" ', "executionId": "e1", "parentConversationId": "p"')"
 if [ $rc1 -eq 0 ] && grep -q '^\[z-agent turn\]' <<<"$m1" && [ "$o2" = "{}" ] && [ "$n1" -eq "$n0" ] \
    && grep -q '^\[z-agent turn\]' <<<"$m3" && [ "$out" = "{}" ] && [ -f "$HOME/.local/state/z-agent/turn/sid-t5" ] \
-   && lastlog | grep -q ' antigravity subagent parent=yes '; then
+   && lastlog | grep -q ' antigravity turn-subagent parent=yes '; then
   ok "Antigravity turn hook injects once per executionId and skips subagents"; else bad "agy turn [$m1] [$o2] [$m3] [$out] $n0/$n1"; fi
 
 hkt antigravity "$(agy sid-t7 "$WT" ', "lastUserInput": "a"')"; m1=$(amsg "$out")
 hkt antigravity "$(agy sid-t7 "$WT" ', "lastUserInput": "a"')"; o2=$out
 hkt antigravity "$(agy sid-t8 "$WT")"; o3=$out
 if grep -q '^\[z-agent turn\]' <<<"$m1" && [ "$o2" = "{}" ] && [ "$o3" = "{}" ] \
-   && lastlog | grep -q ' antigravity nokey parent=no sid=sid-t8 '; then
+   && lastlog | grep -q ' antigravity turn-nokey parent=no sid=sid-t8 '; then
   ok "Antigravity turn hook falls back to lastUserInput and skips without either key"; else bad "agy turn keys [$m1] [$o2] [$o3]"; fi
+
+CS=$S/code-slow; mkcode "$CS"
+printf '#!/usr/bin/env bash\nsleep 5\n' >"$CS/bin/ctx-remind"
+out=$(printf '%s' "$(std sid-t9 "$WT")" | CTX_HOOK_LIMIT=0.5 "$CS/bin/ctx-hook" claude turn 2>/dev/null); rc=$?
+if [ $rc -eq 0 ] && [ -z "$out" ] && lastlog | grep -q ' claude turn-timeout parent=- sid=sid-t9 '; then
+  ok "turn hook failures are logged with a turn- prefix"; else bad "turn timeout rc=$rc [$out] $(lastlog)"; fi
 
 if grep -qF '`[z-agent turn]`' "$SRC/rules/agent_context.md" && grep -qF '`[z-agent turn]`' "$SRC/rules/agent_strategy.md" \
    && grep -qF '[z-agent turn]' "$SRC/bin/ctx-remind"; then

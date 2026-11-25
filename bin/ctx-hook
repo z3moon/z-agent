@@ -21,9 +21,9 @@ Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hoo
                   UserPromptSubmit). Runs in any directory because the strategy part needs no context.
                   PreInvocation fires on every model call, so Antigravity injects only when
                   executionId (or lastUserInput without it) changes, tracked per conversation under
-                  ~/.local/state/z-agent/turn/, and skips when both are missing (logged as nokey).
+                  ~/.local/state/z-agent/turn/, and skips when both are missing (logged as turn-nokey).
                   Skips without spawning when no context or STRATEGY.md can apply. Only failures are
-                  logged so per-turn lines do not push SessionStart lines out of the log.
+                  logged, prefixed turn-, so per-turn lines do not push SessionStart lines out of the log.
   CTX_HOOK_LIMIT  Test override for the ctx-start and ctx-remind timeout in seconds.
 """
 import hashlib
@@ -281,7 +281,8 @@ def main():
         action = "error"
     emit(tool, text)
     if action not in QUIET:
-        log(tool, action, f, t0)
+        # Both modes share the log, so the prefix tells a turn failure from a SessionStart one.
+        log(tool, "turn-" + action if turn else action, f, t0)
 
 
 if __name__ == "__main__":
