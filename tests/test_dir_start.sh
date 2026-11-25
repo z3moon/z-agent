@@ -98,12 +98,52 @@ N=$HOME/notes
 mkdir -p "$N"
 on "$N"
 HM=$W/notes/main/HANDOFF.md
+NT=$HOME/.local/state/z-agent/no-topic
+cp "$HM" "$S/hm.before"
 st sid-a "$N" --session sid-a
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose a topic (notes, this session is not bound to a topic)" ] \
+   && grep -q '^  main  ' <<<"$out" \
+   && grep -qxF "      To proceed without a topic, run $START --session sid-a --no-topic." <<<"$out" \
+   && cmp -s "$HM" "$S/hm.before"; then
+  ok "single topic asks instead of binding"; else bad "single ask rc=$rc $out $err"; fi
+
+# --no-topic
+st sid-a "$N" --session sid-a --no-topic
+rc1=$rc; o1=$out
+st sid-a "$N" --session sid-a
+rc2=$rc; o2=$out
+s=$(ag sid-a "$N" ctx-status); rcs=$?
+v=$(ag sid-a "$N" ctx-save --topic main "x"); rcv=$?
+st - "$N" --no-topic
+if [ $rc1 -eq 0 ] && [ "$o1" = "ctx-start: skip (no topic for this session) $N" ] && [ -f "$NT/sid-a" ] \
+   && [ $rc2 -eq 0 ] && [ "$o2" = "ctx-start: skip (no topic for this session) $N" ] \
+   && [ $rcs -ne 0 ] && grep -q 'session sid-a chose to proceed without a topic' <<<"$s" \
+   && [ $rcv -ne 0 ] && grep -q 'session sid-a chose to proceed without a topic' <<<"$v" \
+   && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: skip (no topic for this session) $N" ] \
+   && grep -q '^No session ID, so nothing was recorded' <<<"$out" && [ "$(ls "$NT")" = sid-a ] \
+   && cmp -s "$HM" "$S/hm.before"; then
+  ok "--no-topic skips this and later starts, and other ctx-* commands stop without writing"
+else bad "no-topic rc=$rc1/$rc2/$rcs/$rcv/$rc [$o1] [$o2] [$s] [$v] [$out] [$(ls "$NT")]"; fi
+st sid-z "$N" --session sid-z --no-topic --topic main
+if [ $rc -ne 0 ] && grep -qF -- '--no-topic cannot be combined with --topic' <<<"$err" && [ ! -e "$NT/sid-z" ]; then
+  ok "rejects --no-topic with --topic"; else bad "no-topic + topic rc=$rc $out $err"; fi
+st env-b "$N" --session sid-r --no-topic
+s=$(ag env-b "$N" ctx-status); rcs=$?
+st env-b "$N" --session sid-r --topic main
+rc1=$rc; o1=$out
+set_sessions "$HM" 'sessions: []'
+if [ $rcs -ne 0 ] && grep -q 'session env-b chose to proceed without a topic' <<<"$s" \
+   && [ $rc1 -eq 0 ] && [ "$(first "$o1")" = "ctx-start: notes/main" ] && [ ! -e "$NT/sid-r" ] && [ ! -e "$NT/env-b" ]; then
+  ok "--no-topic also records a differing env session ID, and --topic clears both"
+else bad "no-topic env rc=$rcs/$rc1 [$s] [$o1] [$(ls "$NT")]"; fi
+
+st sid-a "$N" --session sid-a --topic main
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: notes/main" ] && grep -qx 'ctx-session: sid-a added (topic main)' <<<"$out" \
    && [ "$(ids "$HM")" = "sid-a" ] && grep -qF "1. $N/.agent-context/main/HANDOFF.md (" <<<"$out" \
    && grep -qF "$Z_AGENT_STRATEGY/STRATEGY.md" <<<"$out" && [ "$(topic_of "$out")" = main ] \
-   && grep -q '^--- workspace AGENTS.md' <<<"$out" && grep -qF -- 'Pass --topic main to ctx-*' <<<"$out"; then
-  ok "single topic binds and prints HANDOFF, strategy, workspace, and status"; else bad "single topic rc=$rc $out $err"; fi
+   && grep -q '^--- workspace AGENTS.md' <<<"$out" && grep -qF -- 'Pass --topic main to ctx-*' <<<"$out" \
+   && [ ! -e "$NT/sid-a" ]; then
+  ok "--topic clears --no-topic, binds, and prints HANDOFF, strategy, workspace, and status"; else bad "single topic rc=$rc $out $err"; fi
 n=$(footer_bytes "$out"); real=$(wc -c <"$S/out" | tr -d ' ')
 if [ -n "$n" ] && [ "$n" = "$real" ]; then
   ok "footer byte count matches actual output ($real)"; else bad "byte count shown=[$n] real=$real"; fi
@@ -112,11 +152,11 @@ st sid-a "$N" --session sid-a
 if [ $rc -eq 0 ] && grep -qx 'ctx-session: sid-a already present (topic main)' <<<"$out" && [ "$(ids "$HM")" = "sid-a" ]; then
   ok "repeat start keeps binding idempotent"; else bad "repeat start rc=$rc $out $err"; fi
 
-st sid-e "$N"
+st sid-e "$N" --topic main
 if [ $rc -eq 0 ] && grep -qx 'ctx-session: sid-e added (topic main)' <<<"$out" && [ "$(ids "$HM")" = "sid-a sid-e" ]; then
   ok "uses env session ID when --session is omitted"; else bad "env ID rc=$rc $out $err"; fi
 
-st - "$N"
+st - "$N" --topic main
 if [ $rc -eq 0 ] && grep -qx "ctx-session: $today-1 added (topic main)" <<<"$out" && [ "$(ids "$HM")" = "sid-a sid-e $today-1" ]; then
   ok "generates date ID when no session ID is present"; else bad "date ID rc=$rc $out $err"; fi
 set_sessions "$HM" 'sessions:' '  - sid-a'
@@ -350,14 +390,14 @@ on "$N2"
 mv "$W/notes2/main" "$W/notes2/_archive/main"
 st sid-q "$N2" --session sid-q
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose a topic (notes2, no topics exist)" ] && grep -qx '  (none)' <<<"$out" \
-   && grep -qF '/z-ctx-on <topic>' <<<"$out"; then
-  ok "empty topic list shows (none) and /z-ctx-on hint"; else bad "no topics rc=$rc $out $err"; fi
+   && grep -qF '/z-ctx-on <topic>' <<<"$out" && grep -qF "$START --session sid-q --no-topic" <<<"$out"; then
+  ok "empty topic list shows (none), /z-ctx-on hint, and --no-topic"; else bad "no topics rc=$rc $out $err"; fi
 
 # Git checkout dir mode and worktree rejection
 P=$HOME/dev/proj
 git init -q -b main "$P" && mkdir -p "$P/src" && git -C "$P" commit -q --allow-empty -m init
 on "$P/src"
-st sid-p "$P/src" --session sid-p
+st sid-p "$P/src" --session sid-p --topic main
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dev-proj/main" ] && grep -qF "1. $P/.agent-context/main/HANDOFF.md (" <<<"$out" \
    && [ "$(ids "$W/dev-proj/main/HANDOFF.md")" = "sid-p" ]; then
   ok "git subdir binds to repo root topic"; else bad "git dir rc=$rc $out $err"; fi
@@ -367,11 +407,14 @@ rc1=$rc; e1=$err
 st sid-p "$S/wt/wt-x" --session sid-p --topic main --rebind
 rc2=$rc; e2=$err
 st sid-p "$S/wt/wt-x" --session sid-p --rebind
+rc3=$rc; e3=$err
+st sid-p "$S/wt/wt-x" --session sid-p --no-topic
 if [ $rc1 -ne 0 ] && grep -q 'worktrees do not use topics' <<<"$e1" \
    && [ $rc2 -ne 0 ] && grep -q 'worktrees do not use topics' <<<"$e2" \
-   && [ $rc -ne 0 ] && grep -qF -- '--rebind requires --topic' <<<"$err" \
+   && [ $rc3 -ne 0 ] && grep -qF -- '--rebind requires --topic' <<<"$e3" \
+   && [ $rc -ne 0 ] && grep -qF 'worktrees do not use topics (--no-topic)' <<<"$err" \
    && [ ! -e "$S/wt/wt-x/.agent-context" ]; then
-  ok "worktree ctx-start rejects --topic and --rebind"; else bad "worktree --topic/--rebind rc=$rc1/$rc2/$rc $e1 $e2 $err"; fi
+  ok "worktree ctx-start rejects --topic, --rebind, and --no-topic"; else bad "worktree --topic/--rebind/--no-topic rc=$rc1/$rc2/$rc3/$rc $e1 $e2 $e3 $err"; fi
 
 # Ancestor context warnings (D41) warn naming all enabled ancestors without attaching
 mkdir -p "$N/plain-sub"
@@ -407,7 +450,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: warning (ancestor context 
 
 # Once the sub-git-repo is enabled with --nested, its root and subdirs attach normally without warning
 on "$AOSP/pkgs/core" --nested
-st sid-w3 "$AOSP/pkgs/core/src" --session sid-w3
+st sid-w3 "$AOSP/pkgs/core/src" --session sid-w3 --topic main
 if [ $rc -eq 0 ] && [ "$(first "$out")" != "ctx-start: warning (ancestor context exists, not attached)" ] \
    && grep -q '^Topic for this session: main' <<<"$out"; then
   ok "enabled sub-git-repo subdir attaches to its own workspace without warning"; else bad "enabled nested subdir rc=$rc $out $err"; fi
@@ -504,7 +547,7 @@ git init -q -b main "$DK2" && git -C "$DK2" commit -q --allow-empty -m init
 kill_on "$DK2" after
 pre_ok=0
 [ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ -L "$DK2/.agent-context" ] && [ -n "$(dm_clean workspaces/dk-ln)" ] && pre_ok=1
-out=$(cd "$DK2" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk2 2>&1); rc=$?
+out=$(cd "$DK2" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk2 --topic main 2>&1); rc=$?
 st2=$(dm_clean workspaces/dk-ln | grep -vxF " M workspaces/dk-ln/main/HANDOFF.md" || true)
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-ln/main" ] \
    && [ -z "$st2" ] && [ -z "$(git -C "$DK2" status --porcelain)" ] \
@@ -534,7 +577,7 @@ mkdir -p "$DK4"
 kill_on "$DK4" commit
 pre_ok=0
 [ $krc -ne 0 ] && [ ! -e "$DMK/kill.commit" ] && git -C "$DMK/data" status --porcelain -- workspaces/dk-add2 | grep -q '^A' && pre_ok=1
-out=$(cd "$DK4" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk4 2>&1); rc=$?
+out=$(cd "$DK4" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk4 --topic main 2>&1); rc=$?
 st4=$(dm_clean workspaces/dk-add2 | grep -vxF " M workspaces/dk-add2/main/HANDOFF.md" || true)
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-add2/main" ] \
    && [ -z "$st4" ] && [ ! -e "$DMK/data/workspaces/dk-add2/main/00_playground/.bootstrap-incomplete" ] \

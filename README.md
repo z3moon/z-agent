@@ -40,7 +40,7 @@ In any **git linked worktree**, the SessionStart hook (`bin/ctx-hook`) runs `bin
 
 Branches start in `lite` tier and promote to `full` (`01_research/` through `05_decision/`) via `ctx-promote`. Finish with `/z-ctx-archive` (`$z-ctx-archive` in Codex).
 
-Outside linked worktrees (main checkouts, regular branches, non-git directories), `ctx-start` skips by default. Opt in per directory with `/z-ctx-on [topic]` and disable with `/z-ctx-off`.
+Outside linked worktrees (main checkouts, regular branches, non-git directories), `ctx-start` skips by default. Opt in per directory with `/z-ctx-on [topic]` and disable with `/z-ctx-off`. In an enabled directory, a new session picks a topic or proceeds without one.
 
 ### 2. Strategy Layer (`.strategy` -> `~/z-agent-data/strategy`)
 

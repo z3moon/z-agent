@@ -46,5 +46,6 @@ The user chose to enable agent-context in this directory. Enabling happens once 
    ```
 
    If `ctx-start` prints `ctx-start: confirm switching topic`, follow the Choice Prompts section of the `agent_context` rule (ask Yes or No, commit uncommitted changes in the old topic when dirty, and re-run with `--rebind`; if No, stay on the old topic and note that any newly created topic directory remains unused). Report any error as printed.
+   Binding also clears an earlier choice to proceed without a topic in this session.
 5. Read the `ctx-start` output following the Session Start procedure in the `agent_context` rule (`HANDOFF.md` first). Pass `--topic <topic>` to every subsequent `ctx-*` command.
 6. Tell the user the enabled directory, the topic name, and whether it was a `new topic` or `joined existing topic` (shown in parentheses in `ctx-init` output). Note that `/z-ctx-off` disables it.

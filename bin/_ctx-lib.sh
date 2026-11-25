@@ -974,6 +974,11 @@ ctx_session_id() {
   printf '%s\n' "$v"
 }
 
+# Marks a dir-mode session that chose no topic. Local state, never committed.
+ctx_no_topic_file() {
+  printf '%s/.local/state/z-agent/no-topic/%s\n' "$HOME" "$1"
+}
+
 # Query dir-mode topics (subdirectories whose HANDOFF frontmatter defines topic).
 # Modes are list, find, pick, and table.
 ctx_topic() {
@@ -1060,8 +1065,6 @@ if mode == "pick":
         sys.exit(0)
     if not want and len(bound) == 1:
         want = bound[0]
-    elif not want and not bound and len(names) == 1:
-        want = names[0]
     print(want)
     sys.exit(0)
 if len(bound) > 1:
@@ -1108,6 +1111,9 @@ ctx_resolve_ctx() {
   ctx_resolve_dir_on
   [ -z "${1-}" ] || ctx_check_topic "$1"
   sid="$(ctx_session_id)" || exit 1
+  [ -z "$sid" ] || [ ! -e "$(ctx_no_topic_file "$sid")" ] \
+    || die "session $sid chose to proceed without a topic, so agent-context is off for this session.
+  To attach it, run ctx-start --session $sid --topic <topic>."
   CTX_TOPIC="$(ctx_topic find "$CTX_WS_DIR" "${1-}" "$sid")" || exit 1
   CTX_MODE=dir
   # Reuse CTX_BRANCH_DIR for the topic so commit scopes and messages share one code path.

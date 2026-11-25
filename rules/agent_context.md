@@ -34,8 +34,8 @@ In that case, do not run `ctx-start` again; use that output for the rest of step
 
 When the first line is one of the prompts above, `ctx-start` has not bound or written anything yet. Hold the user's first request until this choice is resolved.
 
-- `ctx-start: choose a topic` is dir mode. Present every topic from the output as an option. Put the topic matching the first request first; otherwise keep the top item (most recently updated) first.
-  Let the user know they can create a new topic with `/z-ctx-on <topic>` (the model cannot invoke that skill). If the list is empty, tell the user that and wait.
+- `ctx-start: choose a topic` is dir mode. Present every topic from the output as an option, then proceeding without a topic as the last option. Put the topic matching the first request first; otherwise keep the top item (most recently updated) first.
+  Let the user know they can create a new topic with `/z-ctx-on <topic>` (the model cannot invoke that skill). If the list is empty, tell the user that and offer only proceeding without a topic.
 - `ctx-start: choose how to handle existing context` occurs when an unlinked worktree meets a context of the same name. Present the three options from the output in the same order; the first option is recommended.
 - `ctx-start: confirm switching topic` occurs when this session is already bound to another topic. Report the current topic, the requested topic, and any uncommitted changes listed, then ask Yes or No.
 - `ctx-start: confirm starting fresh` occurs when an unlinked worktree has no same-name context but an archived context matches its path or branch. Report the archived context, then ask Yes or No.
@@ -45,6 +45,7 @@ Once the user answers, run the command from the `Next:` line (substituting the c
 For the option that archives the existing context, follow the Archiving section below, judging merged status against the existing context's branch rather than the current HEAD (ask the user if unsure).
 For `ctx-start: confirm switching topic`, if the user chooses Yes, commit uncommitted changes in the old topic first using the shown `ctx-save` command (when dirty) and then run the `--rebind` command; if No, keep the current topic and run nothing.
 For `ctx-start: confirm starting fresh`, if the user chooses Yes, run the `--existing fresh` command; if No, run nothing and work without a context this session.
+For `ctx-start: choose a topic`, if the user proceeds without a topic, run the `--no-topic` command from the output. It prints `ctx-start: skip`, so ignore the rest of this rule for the session.
 Use the resulting output to finish steps 2–3 of Session Start, then handle the held user request.
 
 ## Dir Mode
@@ -55,6 +56,7 @@ Dir mode applies to directories outside a linked worktree where the user enabled
   When an ancestor directory already has dir mode enabled, `/z-ctx-on` prompts before creating a nested workspace (`ctx-init: confirm nested workspace`).
   When the user asks to disable agent-context in this directory, use the `/z-ctx-off` skill.
 - Once bound, `ctx-start` prints `Topic for this session: <topic>`. Pass `--topic <topic>` to every subsequent `ctx-*` command.
+- A session that proceeded without a topic stays unattached. Later `ctx-start` runs print `ctx-start: skip`, and `ctx-*` commands that need a topic stop. If the user later asks to attach, run `ctx-start --session <conversation ID> --topic <topic>`.
 - Read `.agent-context/` in this rule as `.agent-context/<topic>/`. Edit context files only under that directory.
 - If you forget the active topic, run `ctx-status` without `--topic`. It prints the topic bound to the session ID (or the sole topic) and its path. If a `ctx-*` command stops because it cannot determine the topic, ask the user instead of guessing.
 - If `ctx-save` reports unsaved changes in another topic, follow its message; ignore files this session did not edit.

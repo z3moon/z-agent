@@ -91,18 +91,23 @@ if [ $rc -eq 0 ] && marked "$out" && [ "${l2#ctx-start: choose a topic}" != "$l2
 
 N1=$HOME/one; mkdir -p "$N1"
 (cd "$N1" && "$C/bin/ctx-init" --on >/dev/null 2>&1)
+H1=$S/data/workspaces/one/main/HANDOFF.md
 hk codex "$(std sid-q "$N1")"
-if [ $rc -eq 0 ] && marked "$out" && grep -q '^Topic for this session: main' <<<"$out" && grep -qx '  - sid-q' "$S/data/workspaces/one/main/HANDOFF.md"; then
-  ok "single topic binds automatically with session ID"; else bad "dir mode bind rc=$rc $out"; fi
+if [ $rc -eq 0 ] && marked "$out" && grep -qF -- '--session sid-q --no-topic' <<<"$out" && ! grep -qx '  - sid-q' "$H1"; then
+  ok "single topic asks instead of binding"; else bad "dir mode single rc=$rc $out"; fi
+
+(cd "$N1" && "$C/bin/ctx-start" --session sid-q --no-topic >/dev/null 2>&1)
+hk codex "$(std sid-q "$N1")"
+if [ $rc -eq 0 ] && [ -z "$out" ] && lastlog | grep -q ' codex skip parent=- sid=sid-q '; then
+  ok "session that chose no topic gets nothing injected on the next start"; else bad "no-topic hook rc=$rc $out $(lastlog)"; fi
 
 out=$(std sid-e "$N1" | ANTIGRAVITY_CONVERSATION_ID=other "$C/bin/ctx-hook" codex 2>/dev/null); rc=$?
 out_cl=$(std sid-e2 "$N1" | ANTIGRAVITY_CONVERSATION_ID=other CODEX_THREAD_ID=other2 "$C/bin/ctx-hook" claude 2>/dev/null); rc_cl=$?
 out_ag=$(agy sid-e3 "$N1" | CLAUDE_CODE_SESSION_ID=other CODEX_THREAD_ID=other2 "$C/bin/ctx-hook" antigravity 2>/dev/null); rc_ag=$?
 msg_ag=$(amsg "$out_ag" 2>/dev/null); jrc_ag=$?
-if [ $rc -eq 0 ] && marked "$out" && grep -q '^Topic for this session: main' <<<"$out" \
-   && grep -qx '  - sid-e' "$S/data/workspaces/one/main/HANDOFF.md" \
-   && [ $rc_cl -eq 0 ] && marked "$out_cl" && grep -qx '  - sid-e2' "$S/data/workspaces/one/main/HANDOFF.md" \
-   && [ $rc_ag -eq 0 ] && [ $jrc_ag -eq 0 ] && marked "$msg_ag" && grep -qx '  - sid-e3' "$S/data/workspaces/one/main/HANDOFF.md"; then
+if [ $rc -eq 0 ] && marked "$out" && grep -qF -- '--session sid-e --topic <topic>' <<<"$out" \
+   && [ $rc_cl -eq 0 ] && marked "$out_cl" && grep -qF -- '--session sid-e2 --topic <topic>' <<<"$out_cl" \
+   && [ $rc_ag -eq 0 ] && [ $jrc_ag -eq 0 ] && marked "$msg_ag" && grep -qF -- '--session sid-e3 --topic <topic>' <<<"$msg_ag"; then
   ok "hook clears foreign tools' inherited session env vars in dir mode"
 else bad "foreign env rc=$rc/$rc_cl/$rc_ag/$jrc_ag out=[$out] cl=[$out_cl] ag=[$out_ag] $(lastlog)"; fi
 
@@ -260,7 +265,7 @@ if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: warning ' <<<"$out" \
 
 hk claude "$(std sid-aw4 "$AOSP/pkgs/core/src")"
 if [ $rc -eq 0 ] && marked "$out" && ! grep -q '^ctx-start: warning ' <<<"$out" \
-   && grep -q '^Topic for this session: main' <<<"$out" && lastlog | grep -q ' claude start '; then
+   && grep -q '^ctx-start: choose a topic (' <<<"$out" && grep -q '^  main  ' <<<"$out" && lastlog | grep -q ' claude start '; then
   ok "hook attaches normally inside a regular subdir of an enabled sub-git-repo"; else bad "hook sub-repo subdir rc=$rc [$out] $(lastlog)"; fi
 
 # Log rotation and error tolerance
@@ -471,6 +476,12 @@ if [ $rc -eq 0 ] && grep -q '^- Goal: metrics G1\. Stay within the focus below' 
 hkt claude "$(std sid-t4 "$S/plain")"
 if [ $rc -eq 0 ] && grep -q '^- Goal: stay within the focus below' <<<"$out" && ! grep -q 'TODO' <<<"$out"; then
   ok "turn hook shows only the strategy part outside a context"; else bad "turn strategy-only rc=$rc [$out]"; fi
+
+hkt claude "$(std sid-q "$N1")"
+o1=$out
+hkt claude "$(std sid-t6 "$N1")"
+if grep -q '^- Goal: stay within the focus below' <<<"$o1" && ! grep -q 'TODO' <<<"$o1" && grep -q '^- TODO: ' <<<"$out"; then
+  ok "turn hook drops the topic part for a session that chose no topic"; else bad "turn no-topic [$o1] [$out]"; fi
 
 n0=$(wc -l <"$LOG")
 hkt antigravity "$(agy sid-t5 "$WT" ', "executionId": "e1", "initialNumSteps": 1, "lastUserInput": "a"')"

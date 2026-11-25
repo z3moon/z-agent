@@ -3,10 +3,12 @@
 # Enforces an output budget (9000 bytes, 240 lines) so agent tools do not truncate the middle.
 # Blocks over budget spill into 00_playground/ctx-start-*.txt and are listed under Files to read.
 #
-# Usage  ctx-start [--session <conversation-ID>] [--topic <topic>] [--rebind] [--existing continue|keep|fresh]
+# Usage  ctx-start [--session <conversation-ID>] [--topic <topic> [--rebind] | --no-topic] [--existing continue|keep|fresh]
 #   --session   ID written to HANDOFF sessions (omitting generates YYYY-MM-DD-N).
-#   --topic     Topic to bind in dir mode (disallowed in worktrees).
+#   --topic     Topic to bind in dir mode (disallowed in worktrees). Clears an earlier --no-topic.
 #   --rebind    Confirm moving an already-bound session ID to --topic (dir mode only).
+#   --no-topic  Proceed without a topic in dir mode. Prints "ctx-start: skip", and later starts of the
+#               same session ID without --topic skip too.
 #   --existing  User choice when an unlinked worktree meets a same-name or archived context (forwarded to ctx-init).
 #
 #   When user selection is needed, nothing is written and exit code is 0 with first line
@@ -27,17 +29,20 @@ SESSION=""
 TOPIC=""
 EXISTING=""
 REBIND=0
+NO_TOPIC=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --session) [ $# -ge 2 ] || die "--session requires an ID."; SESSION="$2"; shift 2 ;;
     --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
     --rebind) REBIND=1; shift ;;
+    --no-topic) NO_TOPIC=1; shift ;;
     --existing) [ $# -ge 2 ] || die "--existing requires continue, keep, or fresh."; EXISTING="$2"; shift 2 ;;
     *) die "unknown argument: $1 (see usage in $0 header)" ;;
   esac
 done
 case "$EXISTING" in ""|continue|keep|fresh) ;; *) die "--existing must be continue, keep, or fresh: $EXISTING" ;; esac
 [ "$REBIND" -eq 0 ] || [ -n "$TOPIC" ] || die "--rebind requires --topic."
+[ "$NO_TOPIC" -eq 0 ] || [ -z "$TOPIC" ] || die "--no-topic cannot be combined with --topic."
 
 INIT_OUT=""
 TARGET=""
@@ -48,6 +53,7 @@ DIRTY=""
 MODE=""
 if ctx_is_linked_worktree; then
   [ -z "$TOPIC" ] || die "worktrees do not use topics (--topic $TOPIC): $PWD"
+  [ "$NO_TOPIC" -eq 0 ] || die "worktrees do not use topics (--no-topic): $PWD"
   WLINK="$(ctx_worktree_root)/.agent-context"
   INIT=""
   INIT_EXISTING="$EXISTING"
@@ -116,6 +122,20 @@ else
   SID="${SESSION:-$ENV_SID}"
   [ -z "$SID" ] || ctx_is_ascii_id "$SID" \
     || die "session ID must use ASCII letters, digits, ._- and start with a letter or digit: $SID"
+  # Other ctx-* commands check the env ID, so a differing env ID gets the same record.
+  NT="" NT_ENV=""
+  [ -z "$SID" ] || NT="$(ctx_no_topic_file "$SID")"
+  [ -z "$ENV_SID" ] || [ "$ENV_SID" = "$SID" ] || NT_ENV="$(ctx_no_topic_file "$ENV_SID")"
+  if [ "$NO_TOPIC" -eq 1 ]; then
+    for f in "$NT" "$NT_ENV"; do
+      [ -z "$f" ] || { mkdir -p "${f%/*}" && : >"$f"; } || die "cannot record --no-topic in $f"
+    done
+  fi
+  if [ "$NO_TOPIC" -eq 1 ] || { [ -z "$TOPIC" ] && { { [ -n "$NT" ] && [ -e "$NT" ]; } || { [ -n "$NT_ENV" ] && [ -e "$NT_ENV" ]; }; }; }; then
+    printf 'ctx-start: skip (no topic for this session) %s\n' "$PWD"
+    [ -n "$SID" ] || printf 'No session ID, so nothing was recorded and the next ctx-start asks again.\n'
+    exit 0
+  fi
   PICK="$(ctx_topic pick "$CTX_WS_DIR" "$TOPIC" "$SID")" || exit 1
   case "$PICK" in
     *$'\t'*) TARGET="${PICK%%$'\t'*}" REBIND_FROM="${PICK#*$'\t'}" ;;
@@ -142,6 +162,7 @@ else
           exit 1
         fi
       fi
+      for f in "$NT" "$NT_ENV"; do [ -z "$f" ] || rm -f "$f"; done
       MODE=dir NAME="$CTX_WS/$TARGET" LINK="$CTX_ROOT/.agent-context/$TARGET" CTX_DIR="$CTX_WS_DIR/$TARGET"
     fi
   fi
@@ -265,12 +286,13 @@ if mode == "choose":
     why = ("session ID %s is bound to multiple topics" % sid if dup
            else "this session is not bound to a topic" if rows
            else "no topics exist")
-    cmd = os.path.join(bin_dir, "ctx-start") + (" --session " + sid if sid else "") + " --topic <topic>"
+    start = os.path.join(bin_dir, "ctx-start") + (" --session " + sid if sid else "")
     head = ["ctx-start: choose a topic (%s, %s)\n" % (name, why)]
     if dup:
         head.append("⚠ Session ID %s is bound to multiple topics (%s). Binding to the chosen topic removes this ID from the others.\n"
                     % (sid, ", ".join(dup)))
-    head.append("Next: ask the user to pick a topic from the list below and run %s.\n" % cmd)
+    head.append("Next: ask the user to pick a topic from the list below and run %s --topic <topic>.\n" % start)
+    head.append("      To proceed without a topic, run %s --no-topic.\n" % start)
     head.append("      To create a new topic, the user runs /z-ctx-on <topic>.\n")
     width = max([len(r[0]) for r in rows] + [0])
     listing = ["--- Topics (%d, most recently updated first) ---\n" % len(rows)]
