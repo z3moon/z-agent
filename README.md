@@ -79,7 +79,7 @@ Works standalone in **any session** (even where context is not active) and integ
 | Command | Purpose |
 |---|---|
 | `bin/ctx-setup` | Check environment, link `.context` / `.strategy` repos, `--install`, `--test` |
-| `bin/ctx-install` | Install rules, skills, and SessionStart hooks for detected tools; `--check`, `--uninstall` |
+| `bin/ctx-install` | Install rules, skills, and SessionStart and per-turn hooks for detected tools; `--check`, `--uninstall` |
 | `bin/ctx-start` | Single-command session start (`ctx-init`, `ctx-session`, `ctx-workspace`, `ctx-status`) |
 | `bin/ctx-status` | Show context status, HANDOFF health checks, promotion triggers, and cleanup or stale candidates |
 | `bin/str-status` | Print compact standalone strategy summary (focus, deadlines, non-goals, rubric gaps) |

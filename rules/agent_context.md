@@ -66,7 +66,9 @@ Dir mode applies to directories outside a linked worktree where the user enabled
 - Keep narrative out of `HANDOFF.md`. Put narrative, rationale, and failure logs in `.agent-context/history/` and link to them from `HANDOFF.md`. Use one history file per day (`YYYY-MM-DD-<slug>.md`) and append on the same day.
 - Before writing to `history/`, read the history section of `~/.config/z-agent/.code/AGENTS.md`
   (H1 summary, `## ✓ Decision: D<n> <title>` / `## ✗ Dead End:` markers, verbatim quotes of user instructions).
+- Before the first file edit of any new work, add it to `TODO.md` (one line is enough for a small fix) and work from that list. Mark items `[x]` with the commit hash when done, and add follow-ups as you find them.
 - Keep `TODO.md` as a list only. Each item exists in one file at a time.
+- A `[z-agent turn]` reminder may arrive with each user turn. Unless the reply is trivial, check it against the goal and TODO state shown there.
 - The workspace backlog is one file per item in the workspace `_backlog/`. When starting an item, move it into this context with `~/.config/z-agent/.code/bin/ctx-backlog take B<n>`.
 - If a `## ✗ Dead End:` also occurred on another branch or reflects a recurring environment/tool fact, propose promoting it to a workspace lesson (`lessons/`). Follow the lessons section of `~/.config/z-agent/.code/AGENTS.md`, and do not write a lesson without user approval.
 - Save context changes only with `~/.config/z-agent/.code/bin/ctx-save`. Never assemble raw git commands for the context repo.

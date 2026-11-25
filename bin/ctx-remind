@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Print the short reminder ctx-hook injects on each new user turn, covering the branch goal, strategy focus, and TODO state.
+# Prints nothing when neither an attached context nor STRATEGY.md exists. Never writes.
+#
+# Usage  ctx-remind   (dir-mode topic binding reads the session ID env var, as ctx-start does)
+set -uo pipefail
+CTX_ALLOW_BROKEN_DATA=1
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+# An unresolved context (skip, warning, unbound topic) only drops the TODO part.
+# Prints the context directory and the TODO path as the session sees it.
+RES="$( (ctx_resolve_ctx >/dev/null 2>&1 \
+  && printf '%s\n.agent-context/%sTODO.md' "$CTX_DIR" "${CTX_TOPIC:+$CTX_TOPIC/}") 2>/dev/null || true)"
+
+exec python3 - "$CTX_BIN" "$RES" "$CTX_STRATEGY" <<'PY'
+import os
+import re
+import sys
+
+bin_dir, res, strategy_dir = sys.argv[1:4]
+ctx_dir, _, todo_label = res.partition("\n")
+sys.path.insert(0, bin_dir)
+import _ctx_strategy  # noqa: E402
+import _ctx_todo  # noqa: E402
+
+home = os.path.expanduser("~")
+
+
+def short(p):
+    return "~" + p[len(home):] if p.startswith(home + os.sep) else p
+
+
+def clip(s, n=100):
+    s = re.sub(r"\s+", " ", s).strip()
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+strategy = os.path.join(strategy_dir, "STRATEGY.md")
+has_ctx = bool(ctx_dir) and os.path.isfile(os.path.join(ctx_dir, "HANDOFF.md"))
+has_str = os.path.isfile(strategy)
+if not has_ctx and not has_str:
+    sys.exit(0)
+
+out = ["[z-agent turn] Unless the reply is trivial, check it against these."]
+if has_str:
+    focus, limits = [], "the Non-Goals and deadlines"
+    try:
+        st = _ctx_strategy.Strategy(strategy)
+        focus = [l for l in (st.section("focus") or []) if re.match(r" {0,2}(\d+[.)]|[-*]) ", l)][:3]
+        on = [n for n, k in (("Non-Goals", "non_goals"), ("deadlines", "deadlines")) if st.layer_on(k)]
+        limits = "the " + " and ".join(on) if on else ""
+    except OSError:
+        pass
+    where = "the focus below and %s in %s" % (limits, short(strategy)) if limits else "the focus below"
+    if has_ctx:
+        metrics = ""
+        try:
+            # HANDOFF frontmatter uses the same flat YAML subset as STRATEGY.md.
+            metrics = _ctx_strategy.Strategy(os.path.join(ctx_dir, "HANDOFF.md")).get("metrics")
+        except OSError:
+            pass
+        goal = ("metrics %s" % metrics) if metrics else \
+            "metrics is empty in HANDOFF.md, so confirm the goal ID (or hygiene) with the user"
+        out.append("- Goal: %s. Stay within %s." % (goal, where))
+    else:
+        out.append("- Goal: stay within %s." % where)
+    out += ["  " + clip(l) for l in focus]
+if has_ctx:
+    opened, _ = _ctx_todo.scan(os.path.join(ctx_dir, "TODO.md"))
+    if opened:
+        # Drop the trailing link so only the task text remains.
+        nxt = re.sub(r"\s*→.*$", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", opened[0]))
+        out.append("- TODO: %d open in %s, next \"%s\". Add new work there before its first file edit."
+                   % (len(opened), todo_label, clip(nxt, 80)))
+    else:
+        out.append("- TODO: no open items in %s. Write the task there before the first file edit (one line is enough)."
+                   % todo_label)
+print("\n".join(out))
+PY

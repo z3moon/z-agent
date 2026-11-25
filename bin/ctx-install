@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install rules/*.md, skills/*, and SessionStart hooks for Antigravity, Claude, and Codex. Idempotent.
+"""Install rules/*.md, skills/*, and SessionStart and per-turn hooks for Antigravity, Claude, and Codex. Idempotent.
 
 Usage
   ctx-install [--check | --uninstall] [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]
@@ -7,7 +7,7 @@ Usage
   No flags     Detect installed tools and install. Creates missing target directories.
   --check      Report status without modifying files. Exits 1 when no tools are detected or when
                links or hooks are missing, drifted, shadowed, or point to another clone.
-  --uninstall  Remove only links, Codex block, SessionStart hook entries, and ~/.config/z-agent/.code
+  --uninstall  Remove only links, Codex block, our hook entries, and ~/.config/z-agent/.code
                managed by this clone. Keeps .context/.strategy and data files untouched.
                Refuses to modify anything and exits 1 if .code points to another clone.
                Deletes a hook config file only if install created it, and keeps .code with exit 1
@@ -33,6 +33,8 @@ Install targets
   Skills  ~/.gemini/config/skills, ~/.claude/skills, ~/.agents/skills
   Hooks   ~/.gemini/config/hooks.json, ~/.claude/settings.json, ~/.codex/hooks.json
           (unrelated entries are preserved byte-for-byte)
+          SessionStart runs ctx-hook <tool>. The per-turn event (Antigravity PreInvocation in group
+          z-agent-turn, Claude and Codex UserPromptSubmit) runs ctx-hook <tool> turn.
 
 Codex reads rules only through the block in ~/.codex/AGENTS.md. When that file or a tool's
 rules or skills directory is a symlink whose target is broken, missing expected .code links,
@@ -81,7 +83,12 @@ HOOK_TIMEOUT = 6
 # Use ~ so hook config stays identical across machines with different HOME paths.
 HOOK_CMD = "~/.config/z-agent/.code/bin/ctx-hook"
 HOOK_FILES = {"antigravity": "~/.gemini/config/hooks.json", "claude": "~/.claude/settings.json", "codex": "~/.codex/hooks.json"}
-ANTIGRAVITY_GROUP = "z-agent"
+# The second event per tool injects the per-turn reminder (ctx-hook <tool> turn).
+HOOK_EVENTS = {"antigravity": ("SessionStart", "PreInvocation"), "claude": ("SessionStart", "UserPromptSubmit"),
+               "codex": ("SessionStart", "UserPromptSubmit")}
+TURN_EVENTS = ("PreInvocation", "UserPromptSubmit")
+# One group per event so the existing whole-group logic applies and users can disable the reminder alone.
+ANTIGRAVITY_GROUPS = {"SessionStart": "z-agent", "PreInvocation": "z-agent-turn"}
 
 check = False
 dirty = False
@@ -526,65 +533,67 @@ def contains_hook_cmd(v):
     return False
 
 
-def hook_entry(tool):
-    """Build our SessionStart hook config entry for tool."""
-    h = {"type": "command", "command": "%s %s" % (HOOK_CMD, tool), "timeout": HOOK_TIMEOUT}
+def hook_entry(tool, event):
+    """Build our hook config entry for tool and event."""
+    cmd = "%s %s%s" % (HOOK_CMD, tool, " turn" if event in TURN_EVENTS else "")
+    h = {"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT}
     if tool == "antigravity":
-        return {"SessionStart": [h]}
-    if tool == "codex":
+        return {event: [h]}
+    if tool == "codex" and event == "SessionStart":
         # Codex estimates tokens as UTF-8 bytes / 4 (default cap 2500); leave room for 9KB output + header.
         h["additionalContextLimit"] = 5000
     return {"hooks": [h]}
 
 
-def hook_kind(tool, item):
+def hook_kind(tool, event, item):
     """Classify a hook entry as 'ours', 'mixed', or None."""
-    handlers = item.get("SessionStart" if tool == "antigravity" else "hooks") if isinstance(item, dict) else None
+    handlers = item.get(event if tool == "antigravity" else "hooks") if isinstance(item, dict) else None
     mine = [is_our_handler(h) for h in handlers] if isinstance(handlers, list) else []
     if not any(mine):
         return None
-    if all(mine) and (tool != "antigravity" or set(item) <= {"SessionStart", "enabled"}):
+    if all(mine) and (tool != "antigravity" or set(item) <= {event, "enabled"}):
         return "ours"
     return "mixed"
 
 
-def hook_plan(tool, text):
+def hook_plan(tool, event, text):
     """Return (updated_text, 'ok'|'add'|'update') without modifying unrelated bytes."""
-    want = hook_entry(tool)
+    want = hook_entry(tool, event)
+    group = ANTIGRAVITY_GROUPS.get(event)
     if text is None:
-        doc = {ANTIGRAVITY_GROUP: want} if tool == "antigravity" else {"hooks": {"SessionStart": [want]}}
+        doc = {group: want} if tool == "antigravity" else {"hooks": {event: [want]}}
         return json.dumps(doc, ensure_ascii=False, indent=2) + "\n", "add"
     root, doc = jsonspan.parse(text), json.loads(text)
     if root.kind != "obj":
         raise ValueError("top-level JSON value is not an object")
     if tool == "antigravity":
-        i = root.index(ANTIGRAVITY_GROUP)
+        i = root.index(group)
         if i < 0:
-            new, kind = jsonspan.add(text, root, want, ANTIGRAVITY_GROUP), "add"
+            new, kind = jsonspan.add(text, root, want, group), "add"
         else:
-            old = doc[ANTIGRAVITY_GROUP]
-            if hook_kind(tool, old) != "ours":
-                raise ValueError("existing %s group contains other commands or events" % ANTIGRAVITY_GROUP)
+            old = doc[group]
+            if hook_kind(tool, event, old) != "ours":
+                raise ValueError("existing %s group contains other commands or events" % group)
             # Keep user-disabled groups ("enabled": false) disabled.
             if "enabled" in old:
                 want = dict(want, enabled=old["enabled"])
             if old == want:
                 return text, "ok"
             new, kind = jsonspan.replace(text, root, i, want), "update"
-        doc[ANTIGRAVITY_GROUP] = want
+        doc[group] = want
     elif root.get("hooks") is None:
-        new, kind = jsonspan.add(text, root, {"SessionStart": [want]}, "hooks"), "add"
-        doc["hooks"] = {"SessionStart": [want]}
+        new, kind = jsonspan.add(text, root, {event: [want]}, "hooks"), "add"
+        doc["hooks"] = {event: [want]}
     elif root.get("hooks").kind != "obj":
         raise ValueError("hooks is not a JSON object")
-    elif root.get("hooks").get("SessionStart") is None:
-        new, kind = jsonspan.add(text, root.get("hooks"), [want], "SessionStart"), "add"
-        doc["hooks"]["SessionStart"] = [want]
+    elif root.get("hooks").get(event) is None:
+        new, kind = jsonspan.add(text, root.get("hooks"), [want], event), "add"
+        doc["hooks"][event] = [want]
     else:
-        arr, items = root.get("hooks").get("SessionStart"), doc["hooks"]["SessionStart"]
+        arr, items = root.get("hooks").get(event), doc["hooks"][event]
         if arr.kind != "arr":
-            raise ValueError("hooks.SessionStart is not a JSON array")
-        kinds = [hook_kind(tool, it) for it in items]
+            raise ValueError("hooks.%s is not a JSON array" % event)
+        kinds = [hook_kind(tool, event, it) for it in items]
         mine = [i for i, k in enumerate(kinds) if k == "ours"]
         if "mixed" in kinds or len(mine) > 1:
             raise ValueError("our hook command shares an entry with other commands or appears multiple times")
@@ -602,32 +611,46 @@ def hook_plan(tool, text):
     return new, kind
 
 
+def hook_shown(tool, event):
+    return "%s: %s %s hook" % (TOOLS[tool][0], HOOK_FILES[tool], event)
+
+
 def install_hook(tool):
     path = os.path.expanduser(HOOK_FILES[tool])
-    shown = "%s: %s SessionStart hook" % (TOOLS[tool][0], HOOK_FILES[tool])
     if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
-        report("WARN", "skipping %s. Config path is a symlink or not a regular file. Confirm with the user "
-               "and add the hook manually" % shown)
+        for event in HOOK_EVENTS[tool]:
+            report("WARN", "skipping %s. Config path is a symlink or not a regular file. Confirm with the user "
+                   "and add the hook manually" % hook_shown(tool, event))
         return
     try:
         before = read_text(path)
-        new, kind = hook_plan(tool, before)
     except ValueError as e:
-        report("WARN", "skipping %s. %s. Fix the file and run again" % (shown, e))
+        for event in HOOK_EVENTS[tool]:
+            report("WARN", "skipping %s. %s. Fix the file and run again" % (hook_shown(tool, event), e))
         return
-    if kind == "ok":
-        report("OK", shown)
-    elif check:
-        report("TODO", "%s %s" % (shown, "not installed" if kind == "add" else "needs update"))
-    else:
-        write_text(path, new)
+    # Plan events in sequence on one text so a single write covers both.
+    text, kinds = before, {}
+    for event in HOOK_EVENTS[tool]:
+        try:
+            text, kinds[event] = hook_plan(tool, event, text)
+        except ValueError as e:
+            report("WARN", "skipping %s. %s. Fix the file and run again" % (hook_shown(tool, event), e))
+    if text != before and not check:
+        write_text(path, text)
         if before is None:
             mark_created(tool, True)
-        elif kind == "add":
+        elif kinds.get("SessionStart") == "add":
             mark_created(tool, False)
-        report("FIX", "%s %s" % (shown, "added" if kind == "add" else "updated"))
-        if tool == "codex":
-            report("INFO", "Codex: approve added or updated hooks once in Codex via /hooks")
+    for event, kind in kinds.items():
+        shown = hook_shown(tool, event)
+        if kind == "ok":
+            report("OK", shown)
+        elif check:
+            report("TODO", "%s %s" % (shown, "not installed" if kind == "add" else "needs update"))
+        else:
+            report("FIX", "%s %s" % (shown, "added" if kind == "add" else "updated"))
+    if tool == "codex" and text != before and not check:
+        report("INFO", "Codex: approve added or updated hooks once in Codex via /hooks")
 
 
 def ours(link, kind):
@@ -671,39 +694,40 @@ def uninstall_codex_md():
         report("FIX", "Codex: removed %s (contained only our block)" % CODEX_MD)
 
 
-def hook_without(tool, text):
-    """Remove our SessionStart hook handlers and empty containers we created."""
+def hook_without(tool, event, text):
+    """Remove our handlers for event and empty containers we created."""
+    group = ANTIGRAVITY_GROUPS.get(event)
     while True:
         root, doc = jsonspan.parse(text), json.loads(text)
         if root.kind != "obj":
             return text
         if tool == "antigravity":
-            i = root.index(ANTIGRAVITY_GROUP)
+            i = root.index(group)
             if i < 0 or root.kids[i].kind != "obj":
                 return text
-            grp_node, grp = root.kids[i], doc[ANTIGRAVITY_GROUP]
-            ss_i = grp_node.index("SessionStart")
+            grp_node, grp = root.kids[i], doc[group]
+            ss_i = grp_node.index(event)
             if ss_i < 0 or grp_node.kids[ss_i].kind != "arr":
                 return text
-            ss_node, ss = grp_node.kids[ss_i], grp["SessionStart"]
+            ss_node, ss = grp_node.kids[ss_i], grp[event]
             mine = [j for j, h in enumerate(ss) if is_our_handler(h)]
             if not mine:
                 return text
             if len(ss_node.kids) > 1:
                 new = jsonspan.remove(text, ss_node, mine[0])
                 del ss[mine[0]]
-            elif set(grp) <= {"SessionStart", "enabled"}:
+            elif set(grp) <= {event, "enabled"}:
                 new = jsonspan.remove(text, root, i)
-                del doc[ANTIGRAVITY_GROUP]
+                del doc[group]
             else:
                 new = jsonspan.remove(text, grp_node, ss_i)
-                del grp["SessionStart"]
+                del grp[event]
         else:
             hooks = root.get("hooks")
-            arr = hooks.get("SessionStart") if hooks is not None and hooks.kind == "obj" else None
+            arr = hooks.get(event) if hooks is not None and hooks.kind == "obj" else None
             if arr is None or arr.kind != "arr":
                 return text
-            items = doc["hooks"]["SessionStart"]
+            items = doc["hooks"][event]
             found = None
             for i, it in enumerate(items):
                 if arr.kids[i].kind != "obj":
@@ -724,12 +748,12 @@ def hook_without(tool, text):
                 del hs[j]
             else:
                 del items[i]
-                # Drop empty SessionStart/hooks containers so uninstall restores pre-install bytes.
+                # Drop empty event/hooks containers so uninstall restores pre-install bytes.
                 if len(arr.kids) > 1:
                     new = jsonspan.remove(text, arr, i)
                 elif len(hooks.kids) > 1:
-                    new = jsonspan.remove(text, hooks, hooks.index("SessionStart"))
-                    del doc["hooks"]["SessionStart"]
+                    new = jsonspan.remove(text, hooks, hooks.index(event))
+                    del doc["hooks"][event]
                 else:
                     new = jsonspan.remove(text, root, root.index("hooks"))
                     del doc["hooks"]
@@ -741,7 +765,8 @@ def hook_without(tool, text):
 def uninstall_hook(tool):
     """Remove our hook handlers for tool. Returns True if a ctx-hook reference remains."""
     path = os.path.expanduser(HOOK_FILES[tool])
-    shown = "%s: %s SessionStart hook" % (TOOLS[tool][0], HOOK_FILES[tool])
+    shown = "%s: %s hooks" % (TOOLS[tool][0], HOOK_FILES[tool])
+    removed = []
     if not os.path.lexists(path):
         mark_created(tool, False)
         return False
@@ -750,7 +775,12 @@ def uninstall_hook(tool):
         text = read_text(path) if os.path.isfile(path) else ""
         if os.path.islink(path) or not os.path.isfile(path):
             raise ValueError("config path is a symlink or not a regular file")
-        new = hook_without(tool, text)
+        new = text
+        for event in HOOK_EVENTS[tool]:
+            nxt = hook_without(tool, event, new)
+            if nxt != new:
+                removed.append(hook_shown(tool, event))
+            new = nxt
     except ValueError as e:
         has_ref = HOOK_CMD in text
         if not has_ref and os.path.isfile(path):
@@ -769,11 +799,13 @@ def uninstall_hook(tool):
         if tool in load_created() and doc == {} and not still:
             os.remove(path)
             mark_created(tool, False)
-            report("FIX", "removed %s (deleted file containing only this hook)" % shown)
+            for r in removed:
+                report("FIX", "removed %s (deleted file containing only our hooks)" % r)
         else:
             write_text(path, new)
             mark_created(tool, False)
-            report("FIX", "removed %s" % shown)
+            for r in removed:
+                report("FIX", "removed %s" % r)
     elif not still:
         mark_created(tool, False)
     if still:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test ctx-install (tool detection, optional modules, SessionStart hooks, byte-exact coexistence,
+# Test ctx-install (tool detection, optional modules, SessionStart and per-turn hooks, byte-exact coexistence,
 # uninstall safety, and skill frontmatter policies).
 # Runs against a temporary HOME so real tool configs are never touched.
 #
@@ -44,17 +44,24 @@ for h in hs:
         print(h["command"], h["timeout"], h.get("additionalContextLimit", "-"))
 EOF
 }
+turnof() {
+  python3 - "$1" "$2" <<'EOF'
+import json, sys
+tool, path = sys.argv[1:3]
+d = json.load(open(path))
+hs = d["z-agent-turn"]["PreInvocation"] if tool == "antigravity" else [h for g in d["hooks"]["UserPromptSubmit"] for h in g["hooks"]]
+for h in hs:
+    if "ctx-hook" in h["command"]:
+        print(h["command"], h["timeout"], h.get("additionalContextLimit", "-"))
+EOF
+}
+# True when the second file adds at most two contiguous blocks (one per hook event) and changes nothing else.
 inserted_only() {
   python3 - "$1" "$2" <<'EOF'
-import sys
+import difflib, sys
 a, b = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
-p = 0
-while p < len(a) and p < len(b) and a[p] == b[p]:
-    p += 1
-s = 0
-while s < len(a) - p and s < len(b) - p and a[len(a) - 1 - s] == b[len(b) - 1 - s]:
-    s += 1
-sys.exit(0 if len(b) > len(a) and p + s == len(a) else 1)
+ops = [op for op in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if op[0] != "equal"]
+sys.exit(0 if ops and len(ops) <= 2 and all(op[0] == "insert" for op in ops) else 1)
 EOF
 }
 jset() {
@@ -95,6 +102,12 @@ if [ "$(hookof antigravity "$H/.gemini/config/hooks.json")" = "$hcmd antigravity
    && [ "$(hookof claude "$H/.claude/settings.json")" = "$hcmd claude 6 -" ] \
    && [ "$(hookof codex "$H/.codex/hooks.json")" = "$hcmd codex 6 5000" ] && grep -q '^INFO Codex: .*/hooks' <<<"$out"; then
   ok "installs SessionStart hooks for all three tools"; else bad "hook install $out"; fi
+if [ "$(turnof antigravity "$H/.gemini/config/hooks.json")" = "$hcmd antigravity turn 6 -" ] \
+   && [ "$(turnof claude "$H/.claude/settings.json")" = "$hcmd claude turn 6 -" ] \
+   && [ "$(turnof codex "$H/.codex/hooks.json")" = "$hcmd codex turn 6 -" ] \
+   && grep -qx 'FIX  Antigravity: ~/.gemini/config/hooks.json PreInvocation hook added' <<<"$out" \
+   && grep -qx 'FIX  Claude: ~/.claude/settings.json UserPromptSubmit hook added' <<<"$out"; then
+  ok "installs per-turn hooks for all three tools"; else bad "turn hook install $out"; fi
 
 if grep -q 'z-agent:begin' "$H/.codex/AGENTS.md" && ! grep -q "$root" "$H/.codex/AGENTS.md"; then
   ok "writes z-agent managed block in Codex AGENTS.md"; else bad "codex block $(cat "$H/.codex/AGENTS.md")"; fi
@@ -204,6 +217,23 @@ if [ $rc -eq 1 ] && grep -qx 'WARN Codex: ~/.codex/hooks.json SessionStart hook 
    && [ "$(hookof codex "$H/.codex/hooks.json")" = "$hcmd codex 6 5000" ] && [ $rc3 -eq 0 ] \
    && python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["z-agent"]["enabled"] is not False)' "$H/.gemini/config/hooks.json"; then
   ok "updates drifted hook entry while preserving disabled Antigravity group"; else bad "hook update rc=$rc/$rc2/$rc3 $out $out2"; fi
+
+# An install from before the per-turn hook gains it, and uninstall still deletes files it created.
+H=$S/hookup; tools3 "$H"
+HOME=$H "$BIN/ctx-install" >/dev/null 2>&1
+jset "$H/.gemini/config/hooks.json" 'del d["z-agent-turn"]'
+jset "$H/.claude/settings.json" 'del d["hooks"]["UserPromptSubmit"]'
+out=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc=$?
+out2=$(HOME=$H "$BIN/ctx-install" 2>&1); rc2=$?
+t2=$(turnof claude "$H/.claude/settings.json")
+out3=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc3=$?
+if [ $rc -eq 1 ] && grep -qx 'WARN Antigravity: ~/.gemini/config/hooks.json PreInvocation hook not installed' <<<"$out" \
+   && grep -qx 'OK   Claude: ~/.claude/settings.json SessionStart hook' <<<"$out" \
+   && [ $rc2 -eq 0 ] && grep -qx 'FIX  Claude: ~/.claude/settings.json UserPromptSubmit hook added' <<<"$out2" \
+   && [ "$t2" = "$hcmd claude turn 6 -" ] \
+   && [ $rc3 -eq 0 ] && [ ! -e "$H/.claude/settings.json" ] && [ ! -e "$H/.gemini/config/hooks.json" ] \
+   && grep -qx 'FIX  removed Claude: ~/.claude/settings.json UserPromptSubmit hook (deleted file containing only our hooks)' <<<"$out3"; then
+  ok "adds the per-turn hook to an older install and uninstall removes both"; else bad "turn upgrade rc=$rc/$rc2/$rc3 $out $out2 $out3"; fi
 
 lim=$(sed -n 's/^LIMIT = \([0-9.]*\)$/\1/p' "$BIN/ctx-hook"); gr=$(sed -n 's/^GRACE = \([0-9.]*\)$/\1/p' "$BIN/ctx-hook")
 to=$(sed -n 's/^HOOK_TIMEOUT = \([0-9]*\)$/\1/p' "$BIN/ctx-install")

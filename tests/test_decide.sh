@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test ctx-decide validation, ctx-status decision summary, ctx-save warnings, and ctx-promote 05_decision.
+# Test ctx-decide validation, ctx-status decision summary, ctx-save warnings (decisions, empty TODO), and ctx-promote 05_decision.
 #
 # Usage  tests/test_decide.sh
 set -u
@@ -265,6 +265,12 @@ save() { (cd "$WT" && "$BIN/ctx-save" "$@" 2>&1); }
 out=$(save "decisions clean"); rc=$?
 if [ $rc -eq 0 ] && has 'repo/wt-a: decisions clean' "$out" && ! has 'decision check found' "$out"; then
   ok "ctx-save omits warning when decisions are clean"; else bad "ctx-save clean rc=$rc $out"; fi
+if has "ctx-save: $C/TODO.md has no items." "$out"; then
+  ok "ctx-save warns when TODO.md has no items"; else bad "ctx-save empty TODO $out"; fi
+printf -- '- [ ] T1 first task\n' >> "$C/TODO.md"
+out=$(save "todo item"); rc=$?
+if [ $rc -eq 0 ] && has 'repo/wt-a: todo item' "$out" && ! has 'has no items' "$out"; then
+  ok "ctx-save stays quiet once TODO.md has an item"; else bad "ctx-save TODO item rc=$rc $out"; fi
 cat >> "$T" <<'EOF'
 
 ## ✓ Decision: D8 Missing cost

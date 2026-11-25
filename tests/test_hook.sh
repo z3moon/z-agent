@@ -438,5 +438,63 @@ grep -qF 'ctx-init: confirm nested workspace' "$REPO/AGENTS.md" || good=0
 if [ $good -eq 1 ]; then
   ok "rule, z-ctx-on skill, and AGENTS.md document ancestor warning and nested workspace prompt"; else bad "ancestor/nested docs missing"; fi
 
+# Per-turn reminder (ctx-hook <tool> turn -> ctx-remind)
+hkt() { out=$(printf '%s' "$2" | "$C/bin/ctx-hook" "$1" turn 2>"$S/hook.err"); rc=$?; }
+TODO=$S/data/workspaces/repo/wt-a/TODO.md
+n0=$(wc -l <"$LOG")
+hkt claude "$(std sid-t1 "$S/plain")"
+if [ $rc -eq 0 ] && [ -z "$out" ] && [ "$(wc -l <"$LOG")" -eq "$n0" ]; then
+  ok "turn hook injects and logs nothing without a context or strategy"; else bad "turn none rc=$rc [$out]"; fi
+
+hkt claude "$(std sid-t2 "$WT")"
+if [ $rc -eq 0 ] && [ "$(sed -n 1p <<<"$out")" = "[z-agent turn] Unless the reply is trivial, check it against these." ] \
+   && grep -q '^- TODO: no open items in \.agent-context/TODO\.md\. Write the task there before the first file edit' <<<"$out" \
+   && ! grep -q 'Goal:' <<<"$out"; then
+  ok "turn hook shows an empty TODO and no goal line without strategy"; else bad "turn todo-only rc=$rc [$out] $(cat "$S/hook.err")"; fi
+
+printf -- '---\nas_of: 2026-01-01\n---\n## Focus This Quarter\n\n1. G1 first goal\n   → detail\n2. G2 second goal\n- G3 third\n- G4 fourth\n' >"$S/strat/STRATEGY.md"
+printf -- '\n- [x] T0 done task (abc1234)\n- [ ] T1 first task → [bg](history/x.md)\n- [ ] T2 second\n' >>"$TODO"
+python3 - "$H" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+open(p, "w").write(re.sub(r"(?m)^metrics:.*$", "metrics: [G1]", s, count=1))
+PY
+hkt codex "$(std sid-t3 "$WT")"
+if [ $rc -eq 0 ] && grep -q '^- Goal: metrics G1\. Stay within the focus below' <<<"$out" \
+   && grep -qx '  1\. G1 first goal' <<<"$out" && grep -qx '  - G3 third' <<<"$out" \
+   && ! grep -q 'G4\|detail' <<<"$out" \
+   && grep -qx -- '- TODO: 2 open in .agent-context/TODO.md, next "T1 first task". Add new work there before its first file edit.' <<<"$out" \
+   && [ "$(nbytes "$out")" -le 1000 ]; then
+  ok "turn hook shows goal, three focus lines, and the next open TODO ($(nbytes "$out") bytes)"; else bad "turn full rc=$rc [$out]"; fi
+
+hkt claude "$(std sid-t4 "$S/plain")"
+if [ $rc -eq 0 ] && grep -q '^- Goal: stay within the focus below' <<<"$out" && ! grep -q 'TODO' <<<"$out"; then
+  ok "turn hook shows only the strategy part outside a context"; else bad "turn strategy-only rc=$rc [$out]"; fi
+
+n0=$(wc -l <"$LOG")
+hkt antigravity "$(agy sid-t5 "$WT" ', "initialNumSteps": 5')"
+m1=$(amsg "$out"); rc1=$rc
+hkt antigravity "$(agy sid-t5 "$WT" ', "initialNumSteps": 5')"
+o2=$out; n1=$(wc -l <"$LOG")
+hkt antigravity "$(agy sid-t5 "$WT" ', "initialNumSteps": 9')"
+m3=$(amsg "$out")
+hkt antigravity "$(agy sid-t6 "$WT" ', "initialNumSteps": 1, "parentConversationId": "p"')"
+if [ $rc1 -eq 0 ] && grep -q '^\[z-agent turn\]' <<<"$m1" && [ "$o2" = "{}" ] && [ "$n1" -eq "$n0" ] \
+   && grep -q '^\[z-agent turn\]' <<<"$m3" && [ "$out" = "{}" ] && [ -f "$HOME/.local/state/z-agent/turn/sid-t5" ] \
+   && lastlog | grep -q ' antigravity subagent parent=yes '; then
+  ok "Antigravity turn hook injects once per initialNumSteps and skips subagents"; else bad "agy turn [$m1] [$o2] [$m3] [$out] $n0/$n1"; fi
+
+hkt antigravity "$(agy sid-t7 "$WT" ', "lastUserInput": "a"')"; m1=$(amsg "$out")
+hkt antigravity "$(agy sid-t7 "$WT" ', "lastUserInput": "a"')"; o2=$out
+hkt antigravity "$(agy sid-t8 "$WT")"; o3=$out
+if grep -q '^\[z-agent turn\]' <<<"$m1" && [ "$o2" = "{}" ] && [ "$o3" = "{}" ] \
+   && lastlog | grep -q ' antigravity nokey parent=no sid=sid-t8 '; then
+  ok "Antigravity turn hook falls back to lastUserInput and skips without either key"; else bad "agy turn keys [$m1] [$o2] [$o3]"; fi
+
+if grep -qF '`[z-agent turn]`' "$SRC/rules/agent_context.md" && grep -qF '`[z-agent turn]`' "$SRC/rules/agent_strategy.md" \
+   && grep -qF '[z-agent turn]' "$SRC/bin/ctx-remind"; then
+  ok "rules document the exact turn reminder marker"; else bad "turn marker missing from rules or ctx-remind"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

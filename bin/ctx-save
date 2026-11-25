@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stage and commit only the current context directory so changes outside its scope stay untouched (P7).
-# Runs decision checks after commit as a non-blocking warning (skipped for --archived, --lesson, and --backlog).
+# Runs decision and empty-TODO checks after commit as non-blocking warnings (skipped for --archived, --lesson, and --backlog).
 #
 # Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file> | --backlog <file>] [--] [message]
 #   default      Commit only the current branch or topic directory.
@@ -154,6 +154,7 @@ ctx_git_commit_scoped "$SCOPE" "$PREFIX: $MSG" ${CTX_WS_FILES[@]+"${CTX_WS_FILES
 
 # Warn without failing so urgent saves still land.
 python3 "$CTX_BIN/_ctx_decisions.py" warn "$CTX_DIR" "$(date +%F)" || true
+python3 "$CTX_BIN/_ctx_todo.py" warn "$CTX_DIR" || true
 
 # Surface dirty files in sibling topics to catch misdirected edits without blocking concurrent sessions.
 if [ "$CTX_MODE" = dir ]; then

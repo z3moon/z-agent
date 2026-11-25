@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""SessionStart hook for Antigravity, Claude, and Codex.
+"""SessionStart and per-turn hook for Antigravity, Claude, and Codex.
 
-Usage  ctx-hook antigravity|claude|codex   (stdin receives the tool's hook JSON)
+Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hook JSON)
 
   When injecting  Prepends the MARK line so rules skip re-running ctx-start.
                   Antigravity receives {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]};
@@ -17,8 +17,16 @@ Usage  ctx-hook antigravity|claude|codex   (stdin receives the tool's hook JSON)
                   non-directory .git (file or symlink), unless git env overrides (GIT_DIR, etc.) are set.
   Log             Appends one line per run to ~/.local/state/z-agent/hook.log and trims to 16KiB
                   once past 32KiB.
-  CTX_HOOK_LIMIT  Test override for the ctx-start timeout in seconds.
+  turn            Injects ctx-remind output instead (Antigravity PreInvocation, Claude and Codex
+                  UserPromptSubmit). Runs in any directory because the strategy part needs no context.
+                  PreInvocation fires on every model call, so Antigravity injects only when
+                  initialNumSteps (or lastUserInput without it) changes, tracked per conversation under
+                  ~/.local/state/z-agent/turn/, and skips when both are missing (logged as nokey).
+                  Skips without spawning when no context or STRATEGY.md can apply. Only failures are
+                  logged so per-turn lines do not push SessionStart lines out of the log.
+  CTX_HOOK_LIMIT  Test override for the ctx-start and ctx-remind timeout in seconds.
 """
+import hashlib
 import json
 import os
 import re
@@ -42,6 +50,14 @@ LOG = os.path.expanduser("~/.local/state/z-agent/hook.log")
 LOG_MAX = 32 * 1024
 SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 START = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ctx-start")
+REMIND = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ctx-remind")
+TURNS = os.path.expanduser("~/.local/state/z-agent/turn")
+TURN_TTL = 7 * 86400
+# Mirrors CTX_STRATEGY in _ctx-lib.sh so the pre-check skips spawning when no strategy exists.
+STRATEGY = os.path.join(os.environ.get("Z_AGENT_STRATEGY") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))), ".strategy"), "STRATEGY.md")
+# Successful turn runs happen every user turn, so only failures reach the log.
+QUIET = ("same", "turn", "turn-none")
 # Any of these redirects git away from the directory passed on stdin.
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
 
@@ -100,7 +116,8 @@ def stop(p):
             pass
 
 
-def run_start(d, sid, env_name):
+def spawn(cmd, d, sid, env_name):
+    """Run cmd in d with the tool's session ID and return (stdout, stderr), or raise Skip."""
     # Clear other tools' inherited session IDs because this hook knows which tool invoked it.
     env = dict(os.environ)
     for _, var in TOOLS.values():
@@ -111,16 +128,22 @@ def run_start(d, sid, env_name):
         limit = float(os.environ.get("CTX_HOOK_LIMIT", LIMIT))
     except ValueError:
         limit = LIMIT
-    p = subprocess.Popen([START, "--session", sid], cwd=d, env=env, stdin=subprocess.DEVNULL,
+    p = subprocess.Popen(cmd, cwd=d, env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
         out, err = p.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
         stop(p)
         raise Skip("timeout")
-    out, err = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
-    if p.returncode != 0 or not out.strip():
+    if p.returncode != 0:
         raise Skip("fail rc=%d" % p.returncode)
+    return out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def run_start(d, sid, env_name):
+    out, err = spawn([START, "--session", sid], d, sid, env_name)
+    if not out.strip():
+        raise Skip("fail rc=0")
     if out.startswith("ctx-start: skip"):
         raise Skip("skip")
     action = "warn" if out.startswith("ctx-start: warning") else "start"
@@ -129,7 +152,50 @@ def run_start(d, sid, env_name):
     return head + out.rstrip("\n") + "\n" + (err.rstrip("\n") + "\n" if err.strip() else ""), action
 
 
-def decide(tool, f):
+def new_turn(sid, data):
+    """Record this Antigravity turn and return False when it was already handled."""
+    n, text = data.get("initialNumSteps"), data.get("lastUserInput")
+    if isinstance(n, int) and not isinstance(n, bool):
+        key = "steps=%d" % n
+    elif isinstance(text, str):
+        key = "input=" + hashlib.sha1(text.encode("utf-8")).hexdigest()
+    else:
+        # Injecting on every model call would pile copies into the history.
+        raise Skip("nokey")
+    path = os.path.join(TURNS, sid)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            if fh.read() == key:
+                return False
+    except OSError:
+        pass
+    fresh = not os.path.exists(path)
+    try:
+        os.makedirs(TURNS, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(key)
+    except OSError:
+        pass
+    if fresh:
+        now = time.time()
+        for name in os.listdir(TURNS) if os.path.isdir(TURNS) else []:
+            old = os.path.join(TURNS, name)
+            try:
+                if now - os.path.getmtime(old) > TURN_TTL:
+                    os.remove(old)
+            except OSError:
+                pass
+    return True
+
+
+def run_remind(d, sid, env_name):
+    out, _ = spawn([REMIND], d, sid, env_name)
+    if not out.strip():
+        raise Skip("turn-none")
+    return out.rstrip("\n") + "\n", "turn"
+
+
+def decide(tool, f, turn):
     """Return injected text, or raise Skip while populating log fields f."""
     if tool not in TOOLS:
         raise Skip("error")
@@ -155,6 +221,12 @@ def decide(tool, f):
     f["sid"] = sid[:8]
     d = location(tool, data)
     f["dir"] = short(d).replace("\n", "?")
+    if turn:
+        if surely_skip(d) and not os.path.isfile(STRATEGY):
+            raise Skip("turn-none")
+        if tool == "antigravity" and not new_turn(sid, data):
+            raise Skip("same")
+        return run_remind(d, sid, env_name)
     if surely_skip(d):
         raise Skip("skip")
     return run_start(d, sid, env_name)
@@ -195,17 +267,20 @@ def log(tool, action, f, t0):
 
 def main():
     t0 = time.time()
-    tool = sys.argv[1] if len(sys.argv) == 2 else ""
+    args = sys.argv[1:]
+    turn = args[1:] == ["turn"]
+    tool = args[0] if len(args) == 1 or turn else ""
     f = {"parent": "-", "sid": "-", "src": "-", "dir": "-"}
     text = None
     try:
-        text, action = decide(tool, f)
+        text, action = decide(tool, f, turn)
     except Skip as e:
         action = e.args[0]
     except Exception:
         action = "error"
     emit(tool, text)
-    log(tool, action, f, t0)
+    if action not in QUIET:
+        log(tool, action, f, t0)
 
 
 if __name__ == "__main__":
