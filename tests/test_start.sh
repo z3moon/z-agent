@@ -223,5 +223,71 @@ else
   bad "dubious ownership rc=$rc_new/$rc_root/$rc_sub/$rc_st/$rc_in new=[$out_new] root=[$out_root] sub=[$out_sub] st=[$out_st] in=[$out_in]"
 fi
 
+# ctx-session commits only session-line changes and keeps the newest 5 IDs.
+WTS="$S/wt/wt-s"
+git -C "$S/repo" worktree add -q -b wt-s "$WTS" main
+(cd "$WTS" && "$BIN/ctx-init" >/dev/null 2>&1)
+HS="$Z_AGENT_CONTEXT/workspaces/repo/wt-s/HANDOFF.md"
+s_status() { git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/wt-s; }
+s_head() { git -C "$Z_AGENT_CONTEXT" log -1 --format=%s; }
+s_ids() { sessions_of "$HS" | sed -n 's/^ *- //p' | tr '\n' ' '; }
+sess() { (cd "$WTS" && "$BIN/ctx-session" "$@" 2>/dev/null); }
+upd=$(sed -n 's/^updated: //p' "$HS")
+out=$(sess c1); rc=$?
+head1=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
+out2=$(sess c1); rc2=$?
+if [ $rc -eq 0 ] && [ "$out" = "ctx-session: c1 added" ] && [ -z "$(s_status)" ] && [ "$(s_head)" = "repo/wt-s: session c1" ] \
+   && [ "$(sed -n 's/^updated: //p' "$HS")" = "$upd" ] && [ $rc2 -eq 0 ] && [ "$out2" = "ctx-session: c1 already present" ] \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$head1" ]; then
+  ok "ctx-session commits a new ID without stamping updated: and skips the commit when already present"
+else bad "session commit rc=$rc/$rc2 out=[$out][$out2] st=[$(s_status)] head=$(s_head)"; fi
+
+for i in 2 3 4 5 6 7; do sess "c$i" >/dev/null; done
+if [ "$(s_ids)" = "c3 c4 c5 c6 c7 " ] && [ -z "$(s_status)" ] && [ "$(s_head)" = "repo/wt-s: session c7" ]; then
+  ok "sessions keeps the newest 5 IDs and commits each trim"
+else bad "session cap ids=[$(s_ids)] st=[$(s_status)] head=$(s_head)"; fi
+
+python3 - "$HS" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(re.sub(r"^sessions:\n( *- .*\n)*", "sessions: [a, b, c, d, e, f]\n", s, count=1, flags=re.M))
+PY
+git -C "$Z_AGENT_CONTEXT" commit -q -m inline -- "$HS"
+out=$(sess g); rc=$?
+if [ $rc -eq 0 ] && [ "$(sessions_of "$HS" | tr '\n' '|')" = "sessions:|  - c|  - d|  - e|  - f|  - g|" ] && [ -z "$(s_status)" ]; then
+  ok "an inline list over the cap becomes a block list of the newest 5"
+else bad "inline cap rc=$rc out=[$out] sessions=[$(sessions_of "$HS")] st=[$(s_status)]"; fi
+
+printf 'unsaved body edit\n' >> "$HS"
+head1=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
+out=$(sess d1); rc=$?
+if [ $rc -eq 0 ] && [ "$out" = "ctx-session: d1 added" ] && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$head1" ] \
+   && [ "$(s_status)" = " M workspaces/repo/wt-s/HANDOFF.md" ] && grep -qx '  - d1' "$HS" && grep -qx 'unsaved body edit' "$HS"; then
+  ok "ctx-session leaves HANDOFF uncommitted when it has unsaved body edits"
+else bad "dirty body rc=$rc out=[$out] st=[$(s_status)]"; fi
+git -C "$Z_AGENT_CONTEXT" checkout -q -- "$HS"
+
+out=$(cd "$WTS" && CTX_SESSION_DETACH=1 "$BIN/ctx-start" --session bg1 2>/dev/null); rc=$?
+for _ in $(seq 100); do [ "$(s_head)" = "repo/wt-s: session bg1" ] && [ -z "$(s_status)" ] && break; sleep 0.1; done
+if [ $rc -eq 0 ] && grep -qx 'ctx-session: bg1 added' <<<"$out" && [ "$(s_head)" = "repo/wt-s: session bg1" ] && [ -z "$(s_status)" ]; then
+  ok "ctx-start commits the session line in the background"
+else bad "background commit rc=$rc head=$(s_head) st=[$(s_status)] $out"; fi
+
+sed 's/^status: active$/status: paused/' "$HS" > "$S/hs.edit" && cat "$S/hs.edit" > "$HS"
+head1=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
+out=$(sess d2); rc=$?
+if [ $rc -eq 0 ] && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$head1" ] && grep -qx 'status: paused' "$HS" \
+   && [ "$(s_status)" = " M workspaces/repo/wt-s/HANDOFF.md" ]; then
+  ok "ctx-session leaves HANDOFF uncommitted when another frontmatter key has unsaved edits"
+else bad "dirty frontmatter rc=$rc out=[$out] st=[$(s_status)]"; fi
+git -C "$Z_AGENT_CONTEXT" checkout -q -- "$HS"
+
+out=$(cd "$WTS" && env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+  GIT_CONFIG_NOSYSTEM=1 EMAIL= "$BIN/ctx-session" e1 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qx 'ctx-session: e1 added' <<<"$out" && grep -q '^ctx-session: warning: HANDOFF was not committed' <<<"$out" \
+   && grep -qx '  - e1' "$HS" && [ "$(s_status)" = " M workspaces/repo/wt-s/HANDOFF.md" ]; then
+  ok "a failed session commit warns without failing ctx-session"
+else bad "commit failure rc=$rc out=[$out] st=[$(s_status)]"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

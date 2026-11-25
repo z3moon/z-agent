@@ -199,7 +199,9 @@ try:
         ws_proc = subprocess.Popen([os.path.join(bin_dir, "ctx-workspace")], stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, env=child_env)
     if not asking:
-        session, ok_session = run("ctx-session", *(topic_arg + ([sid] if sid else [])))
+        session_env = dict(os.environ)
+        session_env.setdefault("CTX_SESSION_DETACH", "1")
+        session, ok_session = run("ctx-session", *(topic_arg + ([sid] if sid else [])), env=session_env)
         if ws_proc is not None and lcache_path:
             # Wait for ctx-workspace to populate the lesson cache before ctx-status checks expired lessons.
             out, _ = ws_proc.communicate()

@@ -231,10 +231,10 @@ D_FB=$C_FB/workspaces/proj/fb
 out_fb1=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-init" 2>"$S/fb1.err"); rc_fb1=$?
 echo tmp > "$D_FB/00_playground/tmp.txt"; echo keep > "$D_FB/00_playground/shared/keep.txt"
 out_fb2=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-save" "fallback save" 2>"$S/fb2.err"); rc_fb2=$?
+files_fb=$(git -C "$C_FB" show --name-only --format= HEAD)
 out_fb3=$(HOME=$H "$C_FB/bin/ctx-setup" 2>&1)
 out_fb4=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-start" --session fb-1 2>"$S/fb4.err"); rc_fb4=$?
 out_fb5=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-status" 2>"$S/fb5.err"); rc_fb5=$?
-files_fb=$(git -C "$C_FB" show --name-only --format= HEAD)
 if [ $rc_fb1 -eq 0 ] && [ $rc_fb2 -eq 0 ] \
    && grep -qx 'workspaces/proj/fb/00_playground/shared/keep.txt' <<<"$files_fb" \
    && ! grep -q tmp.txt <<<"$files_fb" \

@@ -189,12 +189,15 @@ else
 fi
 
 # Session IDs registered at once in one context. CTX_HANDOFF_BARRIER holds each run before it writes
-# until every run has reached the lock, so without the lock all of them would write from one copy.
+# until every run has reached the lock, so without the lock all of them would write from one copy
+# and leave at most two IDs. With it, the newest 5 remain and are committed.
 git init -q -b main "$HOME/ses" && git -C "$HOME/ses" commit -q --allow-empty -m init
 git -C "$HOME/ses" worktree add -q -b s "$HOME/wt-ses/s"
 (cd "$HOME/wt-ses/s" && "$BIN/ctx-init" && "$BIN/ctx-session" seed) >/dev/null 2>&1
 H=$W/ses/s/HANDOFF.md
-stray() { data_status | grep -vx ' M workspaces/ses/s/HANDOFF.md'; tmps; }
+stray() { data_status; tmps; }
+ids() { sed -n 's/^  - \([ps][a-z]*[0-9]*\)$/\1/p' "$H" | tr '\n' ' '; }
+nonids() { grep -v '^  - ' "$1"; }
 cp "$H" "$S/h.ses"
 hbarrier 16 ses
 for i in $(seq 1 16); do bg "p$i" "$HOME/wt-ses/s" ctx-session "p$i"; done
@@ -204,11 +207,12 @@ errs=""
 [ "$(arrived ses)" = 16 ] || errs="$errs arrived=$(arrived ses)"
 for i in $(seq 1 16); do
   [ "$(cat "$S/rc.p$i")" = 0 ] && grep -qx "ctx-session: p$i added" "$S/out.p$i" || errs="$errs p$i: $(tail -1 "$S/out.p$i")"
-  grep -qx "  - p$i" "$H" || errs="$errs lost-p$i"
 done
-[ "$(grep -vx '  - p[0-9]*' "$H")" = "$(cat "$S/h.ses")" ] || errs="$errs body-changed"
+[ "$(grep -cx '  - p[0-9]*' "$H")" = 5 ] && [ "$(grep -x '  - p[0-9]*' "$H" | sort -u | wc -l | tr -d ' ')" = 5 ] \
+  || errs="$errs ids=[$(ids)]"
+[ "$(nonids "$H")" = "$(nonids "$S/h.ses")" ] || errs="$errs body-changed"
 [ -z "$(stray)" ] || errs="$errs stray: $(stray)"
-if [ -z "$errs" ]; then ok "16 concurrent ctx-session runs keep every ID and the rest of HANDOFF"; else bad "16 ctx-session runs:$errs"; fi
+if [ -z "$errs" ]; then ok "16 concurrent ctx-session runs keep the newest 5 IDs, commit them, and leave the rest of HANDOFF"; else bad "16 ctx-session runs:$errs"; fi
 
 # The same through ctx-start, as parallel SessionStart hooks run it.
 hbarrier 6 st
@@ -218,10 +222,10 @@ unset CTX_HANDOFF_BARRIER
 errs=""
 [ "$(arrived st)" = 6 ] || errs="$errs arrived=$(arrived st)"
 for i in $(seq 1 6); do
-  [ "$(cat "$S/rc.st$i")" = 0 ] && grep -qx "ctx-session: st$i added" "$S/out.st$i" && grep -qx "  - st$i" "$H" \
+  [ "$(cat "$S/rc.st$i")" = 0 ] && grep -qx "ctx-session: st$i added" "$S/out.st$i" \
     || errs="$errs st$i: $(grep -m1 'Error\|ctx-session' "$S/out.st$i")"
 done
-grep -qx '  - p16' "$H" || errs="$errs lost-p16"
+[ "$(grep -cx '  - st[0-9]' "$H")" = 5 ] && ! grep -qx '  - p[0-9]*' "$H" || errs="$errs ids=[$(ids)]"
 [ -z "$(stray)" ] || errs="$errs stray: $(stray)"
 if [ -z "$errs" ]; then ok "6 concurrent ctx-start runs register every session"; else bad "6 ctx-start runs:$errs"; fi
 

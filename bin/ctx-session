@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Append a session ID to HANDOFF frontmatter `sessions:` in block format. Called by ctx-start.
+# Append a session ID to HANDOFF frontmatter `sessions:` in block format and commit it. Called by ctx-start.
 #
 # Usage  ctx-session [--topic <topic>] [<ID>]
 #   Without <ID>, generates YYYY-MM-DD-N using today's date and the next sequence number.
 #   Converts inline lists (`sessions: [a, b]`) to block format.
+#   Keeps the newest 5 IDs, dropping the oldest when adding a sixth.
+#   Commits each changed HANDOFF that differs from HEAD only in `sessions:`, so unsaved edits stay out.
+#   A failed commit only warns. CTX_SESSION_DETACH=1 (set by ctx-start) runs the commit in the background
+#   without warnings, so a slow commit does not hold up session start.
 #   In dir mode, --topic is required and explicit IDs are removed from other topics.
 #   Edits run under .git/ctx-handoff.lock (bin/_ctx_handoff.py), so parallel starts keep every ID.
 #   CTX_HANDOFF_BARRIER  Test hook that makes concurrent runs race (see bin/_ctx_handoff.py).
@@ -30,10 +34,11 @@ HANDOFF="$CTX_DIR/HANDOFF.md"
 [ -f "$HANDOFF" ] || die "HANDOFF not found. Run ctx-init first."
 
 python3 - "$HANDOFF" "${1-}" "$(date +%F)" "$CTX_TOPIC_ARG" "$WS_DIR" "$OTHERS" "$CTX_DATA" "$CTX_BIN" <<'PY'
-import os, re, sys
+import os, re, subprocess, sys
 path, sid, today, topic, ws_dir, others, data, bin_dir = sys.argv[1:9]
 sys.path.insert(0, bin_dir)
 import _ctx_handoff  # noqa: E402
+CAP = 5
 if sid and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", sid):
     sys.exit("ctx-session: ID must use ASCII letters, digits, ._- and start with a letter or digit: %r" % sid)
 
@@ -57,6 +62,32 @@ def save(p, bom, lines, eol):
     _ctx_handoff.write(p, bom + eol.join(lines))
 
 
+def without_sessions(text):
+    lines = text.split("\n")
+    flat = [line.rstrip("\r") for line in lines]
+    if flat[0].lstrip("\ufeff").strip() != "---":
+        return lines
+    end = next((i for i in range(1, len(flat)) if flat[i].strip() == "---"), None)
+    if end is None:
+        return lines
+    k, _, r, _ = _ctx_handoff.parse_sessions(flat[1:end])
+    drop = set(i + 1 for i in r) | (set([k + 1]) if k is not None else set())
+    return [line for i, line in enumerate(lines) if i not in drop]
+
+
+def committable(p):
+    """Return p relative to the data repo if it differs from HEAD only in sessions, else None."""
+    rel = os.path.relpath(os.path.realpath(p), os.path.realpath(data))
+    head = subprocess.run(["git", "-C", data, "show", "HEAD:" + rel], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL)
+    if head.returncode != 0:
+        return None
+    with open(p, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        now = f.read()
+    old = head.stdout.decode("utf-8", "surrogateescape")
+    return rel if without_sessions(old) == without_sessions(now) else None
+
+
 # Hold the lock from the first read to the last write, including sibling topics.
 _ctx_handoff.lock(data)
 bom, lines, end, key, items, rows, inline, eol = load(path)
@@ -68,8 +99,11 @@ added = sid not in items
 if added:
     if key is None:
         lines[end:end] = ["sessions:", "  - " + sid]
-    elif inline:
-        lines[key:key + 1] = ["sessions:"] + ["  - " + x for x in items + [sid]]
+    elif inline or len(items) >= CAP:
+        indent = re.match(r"\s*", lines[rows[0]]).group(0) if rows else "  "
+        for i in reversed(rows):
+            del lines[i]
+        lines[key:key + 1] = ["sessions:"] + [indent + "- " + x for x in (items + [sid])[-CAP:]]
     else:
         last = rows[-1] if rows else key
         # Match existing indentation so YAML does not treat the new line as a continuation.
@@ -104,4 +138,24 @@ if topic:
 if moved:
     msg += ", removed from topic %s" % ", ".join(moved)
 print(msg)
+sys.stdout.flush()
+
+rels = [r for r in map(committable, ([path] if added else []) +
+                       [os.path.join(ws_dir, name, "HANDOFF.md") for name in moved]) if r]
+# Editors write HANDOFF without this lock, so holding it through the commit only stalls other starts.
+_ctx_handoff.unlock()
+if rels:
+    prefix = os.path.dirname(rels[0])[len("workspaces/"):]
+    cmd = ["bash", "-c", 'source "$0" && ctx_git_commit_scoped "$@"', os.path.join(bin_dir, "_ctx-lib.sh"),
+           rels[0], "%s: session %s" % (prefix, sid)] + rels[1:]
+    if os.environ.get("CTX_SESSION_DETACH") == "1":
+        # A new session keeps the hook's timeout kill from reaching the commit.
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        sys.exit(0)
+    p = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        sys.stderr.write("ctx-session: warning: HANDOFF was not committed, "
+                         "so the session line waits for the next ctx-save.\n")
+        sys.stderr.write(p.stderr.decode("utf-8", "replace"))
 PY

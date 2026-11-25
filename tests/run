@@ -69,6 +69,8 @@ export BIN=$SNAP/bin
 export CTX_TEST_REPO=$SRC
 # The 4s hook limit and 2s lesson budget run out under parallel load. Timeout tests set their own.
 export CTX_HOOK_LIMIT=30 CTX_LESSON_TIMEOUT=30 CTX_LESSON_BUDGET=30
+# A background session commit would race the tests' own git calls. Tests of that path set it to 1.
+export CTX_SESSION_DETACH=0
 cd "$SNAP/tests"
 # One "name pathdir mode" line per combination. Pathdir "-" keeps PATH.
 # Names start with an index because system bash may also be 3.2.

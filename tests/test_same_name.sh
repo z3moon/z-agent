@@ -102,7 +102,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/fix-2" ] && grep -qxF
    && [ "$(readlink "$F2/.agent-context")" = "$W/fix-2" ] && [ "$(fm "$H2" branch_dir)" = fix-2 ] \
    && [ "$(fm "$H2" branch)" = other ] && [ -z "$(fm "$H2" issue)" ] && grep -qx 'ctx-session: s-2 added' <<<"$out" \
    && grep -qx 'branch_dir: fix-2' <<<"$out" && cmp -s "$HF" "$S/hf.cont" \
-   && [ "$(git -C "$Z_AGENT_CONTEXT" log -1 --format=%s -- workspaces/repo/fix-2)" = "repo/fix-2: bootstrap" ]; then
+   && [ "$(git -C "$Z_AGENT_CONTEXT" log -2 --format=%s -- workspaces/repo/fix-2 | tr '\n' '|')" = "repo/fix-2: session s-2|repo/fix-2: bootstrap|" ]; then
   ok "--existing keep creates fix-2 and leaves fix untouched"; else bad "keep rc=$rc $out $err"; fi
 
 echo note >> "$F2/.agent-context/HANDOFF.md"

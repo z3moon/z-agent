@@ -78,6 +78,11 @@ def lock(data):
     _held.append(f)
 
 
+def unlock():
+    while _held:
+        _held.pop().close()
+
+
 def write(path, text):
     """Replace path through a temp file so readers never see a partial file. Call lock() first."""
     d, base = os.path.split(path)

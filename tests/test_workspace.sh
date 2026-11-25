@@ -173,7 +173,7 @@ printf -- '---\nid: L6\napplies_if:\n  - tree_grep: slow-2 in tools/check.txt\n-
 rm -f "$S/start-grep.log"
 t0=$(date +%s)
 out=$(cd "$WT" && PATH="$S/gbin:$PATH" FAKE_GREP_SLEEP=3 CTX_LESSON_TIMEOUT=1.0 CTX_LESSON_BUDGET=1.0 \
-      "$BIN/ctx-start" --session s-grep-3 2>&1); rc=$?
+      CTX_SESSION_DETACH=1 "$BIN/ctx-start" --session s-grep-3 2>&1); rc=$?
 t1=$(date +%s)
 gcnt=0
 [ -f "$S/start-grep.log" ] && gcnt=$(wc -l < "$S/start-grep.log" | tr -d ' ')

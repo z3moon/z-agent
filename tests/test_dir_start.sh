@@ -571,5 +571,19 @@ if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && ! grep -q 'confirm nested workspace' <<
   ok "nested dir-mode ctx-init --on killed before ln resumes without re-prompting"
 else bad "dk6 pre=$pre_ok krc=$krc rc=$rc out=[$out] st=[$(dm_clean workspaces/dk-add1-child)]"; fi
 
+# --rebind commits both topic HANDOFFs in one commit.
+RB="$HOME/rb"
+mkdir -p "$RB"
+on "$RB" --topic a && on "$RB" --topic b
+r "$RB" ctx-session --topic a rb1 >/dev/null
+out=$(r "$RB" ctx-session --topic b rb1); rc=$?
+files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD | tr '\n' ' ')
+if [ $rc -eq 0 ] && grep -qx 'ctx-session: rb1 added (topic b), removed from topic a' <<<"$out" \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" log -1 --format=%s)" = "rb/b: session rb1" ] \
+   && [ "$files" = "workspaces/rb/a/HANDOFF.md workspaces/rb/b/HANDOFF.md " ] \
+   && [ -z "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/rb)" ]; then
+  ok "moving a session ID commits both topic HANDOFFs together"
+else bad "rebind commit rc=$rc out=[$out] files=[$files] $(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/rb)"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
