@@ -20,7 +20,7 @@ Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hoo
   turn            Injects ctx-remind output instead (Antigravity PreInvocation, Claude and Codex
                   UserPromptSubmit). Runs in any directory because the strategy part needs no context.
                   PreInvocation fires on every model call, so Antigravity injects only when
-                  initialNumSteps (or lastUserInput without it) changes, tracked per conversation under
+                  executionId (or lastUserInput without it) changes, tracked per conversation under
                   ~/.local/state/z-agent/turn/, and skips when both are missing (logged as nokey).
                   Skips without spawning when no context or STRATEGY.md can apply. Only failures are
                   logged so per-turn lines do not push SessionStart lines out of the log.
@@ -154,9 +154,10 @@ def run_start(d, sid, env_name):
 
 def new_turn(sid, data):
     """Record this Antigravity turn and return False when it was already handled."""
-    n, text = data.get("initialNumSteps"), data.get("lastUserInput")
-    if isinstance(n, int) and not isinstance(n, bool):
-        key = "steps=%d" % n
+    run, text = data.get("executionId"), data.get("lastUserInput")
+    # executionId stays fixed across the model calls of one user turn, initialNumSteps does not.
+    if isinstance(run, str) and run:
+        key = "exec=" + run
     elif isinstance(text, str):
         key = "input=" + hashlib.sha1(text.encode("utf-8")).hexdigest()
     else:

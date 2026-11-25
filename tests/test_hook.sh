@@ -473,17 +473,17 @@ if [ $rc -eq 0 ] && grep -q '^- Goal: stay within the focus below' <<<"$out" && 
   ok "turn hook shows only the strategy part outside a context"; else bad "turn strategy-only rc=$rc [$out]"; fi
 
 n0=$(wc -l <"$LOG")
-hkt antigravity "$(agy sid-t5 "$WT" ', "initialNumSteps": 5')"
+hkt antigravity "$(agy sid-t5 "$WT" ', "executionId": "e1", "initialNumSteps": 1, "lastUserInput": "a"')"
 m1=$(amsg "$out"); rc1=$rc
-hkt antigravity "$(agy sid-t5 "$WT" ', "initialNumSteps": 5')"
+hkt antigravity "$(agy sid-t5 "$WT" ', "executionId": "e1", "initialNumSteps": 11, "lastUserInput": "a"')"
 o2=$out; n1=$(wc -l <"$LOG")
-hkt antigravity "$(agy sid-t5 "$WT" ', "initialNumSteps": 9')"
+hkt antigravity "$(agy sid-t5 "$WT" ', "executionId": "e2", "initialNumSteps": 14, "lastUserInput": "a"')"
 m3=$(amsg "$out")
-hkt antigravity "$(agy sid-t6 "$WT" ', "initialNumSteps": 1, "parentConversationId": "p"')"
+hkt antigravity "$(agy sid-t6 "$WT" ', "executionId": "e1", "parentConversationId": "p"')"
 if [ $rc1 -eq 0 ] && grep -q '^\[z-agent turn\]' <<<"$m1" && [ "$o2" = "{}" ] && [ "$n1" -eq "$n0" ] \
    && grep -q '^\[z-agent turn\]' <<<"$m3" && [ "$out" = "{}" ] && [ -f "$HOME/.local/state/z-agent/turn/sid-t5" ] \
    && lastlog | grep -q ' antigravity subagent parent=yes '; then
-  ok "Antigravity turn hook injects once per initialNumSteps and skips subagents"; else bad "agy turn [$m1] [$o2] [$m3] [$out] $n0/$n1"; fi
+  ok "Antigravity turn hook injects once per executionId and skips subagents"; else bad "agy turn [$m1] [$o2] [$m3] [$out] $n0/$n1"; fi
 
 hkt antigravity "$(agy sid-t7 "$WT" ', "lastUserInput": "a"')"; m1=$(amsg "$out")
 hkt antigravity "$(agy sid-t7 "$WT" ', "lastUserInput": "a"')"; o2=$out
