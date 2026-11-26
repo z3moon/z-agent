@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test ctx-decide validation, ctx-status decision summary, ctx-save warnings (decisions, empty TODO), and ctx-promote 05_decision.
+# Test ctx-decide validation, ctx-status decision summary, ctx-save warnings (decisions, empty TODO), and ctx-promote 05_decision and guide.
 #
 # Usage  tests/test_decide.sh
 set -u
@@ -345,8 +345,9 @@ git -C "$S/repo" worktree add -q -b wt-b "$S/wt/wt-b" main
 out=$(cd "$S/wt/wt-b" && "$BIN/ctx-promote" 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ -f "$Z_AGENT_CONTEXT/workspaces/repo/wt-b/05_decision/.gitkeep" ] \
    && grep -q 'ctx-save:.*promote to full tier' <<<"$out" \
-   && grep -q '/04_plan$' <<<"$out" && grep -q '/05_decision$' <<<"$out"; then
-  ok "ctx-promote creates and lists 05_decision"; else bad "ctx-promote rc=$rc $out"; fi
+   && grep -q '/04_plan$' <<<"$out" && grep -q '/05_decision$' <<<"$out" \
+   && grep -q '^--- Full-tier directories' <<<"$out" && grep -q '^01_research/ ' <<<"$out"; then
+  ok "ctx-promote creates and lists 05_decision and prints the directory guide"; else bad "ctx-promote rc=$rc $out"; fi
 
 # Failed ctx-save rolls back the promotion so a retry succeeds cleanly.
 git -C "$S/repo" worktree add -q -b wt-c "$S/wt/wt-c" main
@@ -362,8 +363,9 @@ head -c 6000000 /dev/zero > "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/history/big.b
 out=$(cd "$S/wt/wt-c" && "$BIN/ctx-promote" 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -qx 'tier: lite' "$HC" && grep -qx 'updated: 2000-01-01' "$HC" \
    && [ ! -d "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/01_research" ] \
-   && [ ! -d "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/05_decision" ]; then
-  ok "ctx-promote undoes tier, updated, and new dirs when ctx-save fails"
+   && [ ! -d "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/05_decision" ] \
+   && ! grep -q 'Full-tier directories' <<<"$out"; then
+  ok "ctx-promote undoes tier, updated, and new dirs when ctx-save fails, without the guide"
 else bad "ctx-promote rollback rc=$rc tier=[$(grep '^tier:' "$HC")] upd=[$(grep '^updated:' "$HC")] $out"; fi
 rm -f "$Z_AGENT_CONTEXT/workspaces/repo/wt-c/history/big.bin"
 out=$(cd "$S/wt/wt-c" && "$BIN/ctx-promote" 2>&1); rc=$?

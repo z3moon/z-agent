@@ -65,3 +65,5 @@ PENDING=""
 
 printf 'ctx-promote: lite -> full\n'
 ls -d "$CTX_DIR"/0[1-5]_*
+printf '\n'
+python3 "$CTX_BIN/_ctx_tiers.py" guide || true
