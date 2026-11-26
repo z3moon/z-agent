@@ -321,6 +321,7 @@ Full-tier directories hold curated documents. Raw logs, tool output, and scripts
 | `05_decision/` | Optional long body of one decision as `D<n>-<slug>.md`, linked from its history entry | When a decision recorded in history needs comparison tables, research links, or long quotes |
 
 A snapshot of an external document goes in the directory that matches its content, e.g. a design doc in `03_design/` and a plan in `04_plan/`.
+In full-tier contexts, `ctx-status` (and so `ctx-start`) prints a short form of this table. Keep the two in sync.
 
 **Promotion triggers** (propose to the user when any trigger is met; never self-promote):
 

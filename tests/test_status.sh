@@ -405,5 +405,24 @@ else
 fi
 cp "$S/wj.orig" "$WJ"
 
+# Full-tier directory guide lists every template directory, and only in full tier.
+cp "$H" "$S/handoff.tier"
+lite_out=$(cd "$WT" && "$BIN/ctx-status" 2>&1)
+sed -i.bak 's/^tier: lite$/tier: full/' "$H"
+full_out=$(cd "$WT" && "$BIN/ctx-status" 2>&1)
+guide=$(sed -n '/^--- Full-tier directories/,/^$/p' <<<"$full_out")
+missing=""
+for d in "$BIN/../_template_branch_full"/*/; do
+  n=$(basename "$d")
+  grep -q "^$n/ " <<<"$guide" || missing="$missing $n"
+done
+if [ -n "$guide" ] && [ -z "$missing" ] && grep -qx 'tier      : full' <<<"$full_out" \
+   && grep -qx 'tier      : lite' <<<"$lite_out" && ! grep -q 'Full-tier directories' <<<"$lite_out"; then
+  ok "full tier prints a guide for every full-tier directory and lite tier does not"
+else
+  bad "full-tier guide missing=[$missing] guide=[$guide]"
+fi
+cp "$S/handoff.tier" "$H"; rm -f "$H.bak"
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
