@@ -446,13 +446,16 @@ if [ $good -eq 1 ]; then
 # Per-turn reminder (ctx-hook <tool> turn -> ctx-remind)
 hkt() { out=$(printf '%s' "$2" | "$C/bin/ctx-hook" "$1" turn 2>"$S/hook.err"); rc=$?; }
 TODO=$S/data/workspaces/repo/wt-a/TODO.md
+OFF='[z-agent turn] End every reply, even a trivial one, with this exact last line: z-agent: off'
 n0=$(wc -l <"$LOG")
 hkt claude "$(std sid-t1 "$S/plain")"
-if [ $rc -eq 0 ] && [ -z "$out" ] && [ "$(wc -l <"$LOG")" -eq "$n0" ]; then
-  ok "turn hook injects and logs nothing without a context or strategy"; else bad "turn none rc=$rc [$out]"; fi
+direct=$(cd "$S/plain" && "$C/bin/ctx-remind" 2>&1)
+if [ $rc -eq 0 ] && [ "$out" = "$OFF" ] && [ "$direct" = "$OFF" ] && [ "$(wc -l <"$LOG")" -eq "$n0" ]; then
+  ok "turn hook injects only the off line, matching ctx-remind, without a context or strategy"; else bad "turn none rc=$rc [$out] [$direct]"; fi
 
 hkt claude "$(std sid-t2 "$WT")"
-if [ $rc -eq 0 ] && [ "$(sed -n 1p <<<"$out")" = "[z-agent turn] Unless the reply is trivial, check it against these." ] \
+if [ $rc -eq 0 ] && [ "$(sed -n 1p <<<"$out")" = "[z-agent turn] End every reply, even a trivial one, with this exact last line: z-agent: on repo/wt-a" ] \
+   && [ "$(sed -n 2p <<<"$out")" = "Unless the reply is trivial, check it against these." ] \
    && grep -q '^- TODO: no open items in \.agent-context/TODO\.md\. Write the task there before the first file edit' <<<"$out" \
    && ! grep -q 'Goal:' <<<"$out"; then
   ok "turn hook shows an empty TODO and no goal line without strategy"; else bad "turn todo-only rc=$rc [$out] $(cat "$S/hook.err")"; fi
@@ -474,14 +477,27 @@ if [ $rc -eq 0 ] && grep -q '^- Goal: metrics G1\. Stay within the focus below' 
   ok "turn hook shows goal, three focus lines, and the next open TODO ($(nbytes "$out") bytes)"; else bad "turn full rc=$rc [$out]"; fi
 
 hkt claude "$(std sid-t4 "$S/plain")"
-if [ $rc -eq 0 ] && grep -q '^- Goal: stay within the focus below' <<<"$out" && ! grep -q 'TODO' <<<"$out"; then
-  ok "turn hook shows only the strategy part outside a context"; else bad "turn strategy-only rc=$rc [$out]"; fi
+if [ $rc -eq 0 ] && [ "$(sed -n 1p <<<"$out")" = "$OFF" ] && grep -q '^- Goal: stay within the focus below' <<<"$out" \
+   && ! grep -q 'TODO' <<<"$out"; then
+  ok "turn hook shows the off line and only the strategy part outside a context"; else bad "turn strategy-only rc=$rc [$out]"; fi
 
 hkt claude "$(std sid-q "$N1")"
 o1=$out
 hkt claude "$(std sid-t6 "$N1")"
-if grep -q '^- Goal: stay within the focus below' <<<"$o1" && ! grep -q 'TODO' <<<"$o1" && grep -q '^- TODO: ' <<<"$out"; then
-  ok "turn hook drops the topic part for a session that chose no topic"; else bad "turn no-topic [$o1] [$out]"; fi
+o2=$out
+(cd "$N1" && "$C/bin/ctx-start" --session sid-t6 --topic main >/dev/null 2>&1)
+hkt claude "$(std sid-t6 "$N1")"
+if grep -qxF "$OFF" <<<"$o1" && grep -q '^- Goal: stay within the focus below' <<<"$o1" && ! grep -q 'TODO' <<<"$o1" \
+   && grep -qxF "$OFF" <<<"$o2" && grep -q '^- TODO: ' <<<"$o2" \
+   && grep -q 'last line: z-agent: on one/main$' <<<"$out" && grep -q '^- TODO: ' <<<"$out"; then
+  ok "turn hook shows on only for a session bound to the topic, and off for no-topic and unbound sessions"; else bad "turn no-topic [$o1] [$o2] [$out]"; fi
+
+git -C "$HOME/repo" worktree add -q -b wt-b "$HOME/wt-b" main
+mkdir -p "$S/data/workspaces/repo/wt-b"
+printf -- '---\nbranch: other\n---\n' >"$S/data/workspaces/repo/wt-b/HANDOFF.md"
+hkt claude "$(std sid-t11 "$HOME/wt-b")"
+if [ $rc -eq 0 ] && [ "$(sed -n 1p <<<"$out")" = "$OFF" ]; then
+  ok "turn hook shows off in an unlinked worktree that meets a same-name context"; else bad "turn unlinked [$out]"; fi
 
 n0=$(wc -l <"$LOG")
 hkt antigravity "$(agy sid-t5 "$WT" ', "executionId": "e1", "initialNumSteps": 1, "lastUserInput": "a"')"
@@ -502,6 +518,13 @@ hkt antigravity "$(agy sid-t8 "$WT")"; o3=$out
 if grep -q '^\[z-agent turn\]' <<<"$m1" && [ "$o2" = "{}" ] && [ "$o3" = "{}" ] \
    && lastlog | grep -q ' antigravity turn-nokey parent=no sid=sid-t8 '; then
   ok "Antigravity turn hook falls back to lastUserInput and skips without either key"; else bad "agy turn keys [$m1] [$o2] [$o3]"; fi
+
+mv "$S/strat/STRATEGY.md" "$S/strat/STRATEGY.off"
+hkt antigravity "$(agy sid-t10 "$S/plain" ', "executionId": "e1"')"; m1=$(amsg "$out")
+hkt antigravity "$(agy sid-t10 "$S/plain" ', "executionId": "e1"')"; o2=$out
+mv "$S/strat/STRATEGY.off" "$S/strat/STRATEGY.md"
+if [ "$m1" = "$OFF" ] && [ "$o2" = "{}" ]; then
+  ok "Antigravity off line without a context or strategy is injected once per executionId"; else bad "agy turn off [$m1] [$o2]"; fi
 
 CS=$S/code-slow; mkcode "$CS"
 printf '#!/usr/bin/env bash\nsleep 5\n' >"$CS/bin/ctx-remind"

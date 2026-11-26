@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Print the short reminder ctx-hook injects on each new user turn, covering the branch goal, strategy focus, and TODO state.
-# Prints nothing when neither an attached context nor STRATEGY.md exists. Never writes.
+# Print the short reminder ctx-hook injects on each new user turn, a reply-ending context on/off line
+# followed by the branch goal, strategy focus, and TODO state. Never writes.
 #
 # Usage  ctx-remind   (dir-mode topic binding reads the session ID env var, as ctx-start does)
 set -uo pipefail
@@ -8,9 +8,16 @@ CTX_ALLOW_BROKEN_DATA=1
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
 # An unresolved context (skip, warning, unbound topic) only drops the TODO part.
-# Prints the context directory and the TODO path as the session sees it.
-RES="$( (ctx_resolve_ctx >/dev/null 2>&1 \
-  && printf '%s\n.agent-context/%sTODO.md' "$CTX_DIR" "${CTX_TOPIC:+$CTX_TOPIC/}") 2>/dev/null || true)"
+# Prints the context directory, the TODO path as the session sees it, and 1 when ctx-start has attached it.
+# The resolver also finds unlinked worktrees and unbound sole topics, so the on flag needs the link or binding.
+RES="$( (ctx_resolve_ctx >/dev/null 2>&1 || exit
+  on=""
+  if [ "$CTX_MODE" = worktree ]; then
+    [ -e "$CTX_WORKTREE/.agent-context" ] && on=1
+  else
+    [ "$(ctx_topic pick "$CTX_WS_DIR" "" "$(ctx_session_id)")" = "$CTX_TOPIC" ] && on=1
+  fi
+  printf '%s\n.agent-context/%sTODO.md\n%s' "$CTX_DIR" "${CTX_TOPIC:+$CTX_TOPIC/}" "$on") 2>/dev/null || true)"
 
 exec python3 - "$CTX_BIN" "$RES" "$CTX_STRATEGY" <<'PY'
 import os
@@ -18,7 +25,8 @@ import re
 import sys
 
 bin_dir, res, strategy_dir = sys.argv[1:4]
-ctx_dir, _, todo_label = res.partition("\n")
+ctx_dir, _, rest = res.partition("\n")
+todo_label, _, attached = rest.partition("\n")
 sys.path.insert(0, bin_dir)
 import _ctx_strategy  # noqa: E402
 import _ctx_todo  # noqa: E402
@@ -38,10 +46,15 @@ def clip(s, n=100):
 strategy = os.path.join(strategy_dir, "STRATEGY.md")
 has_ctx = bool(ctx_dir) and os.path.isfile(os.path.join(ctx_dir, "HANDOFF.md"))
 has_str = os.path.isfile(strategy)
+status = "z-agent: " + ("on %s/%s" % (os.path.basename(os.path.dirname(ctx_dir)), os.path.basename(ctx_dir))
+                        if has_ctx and attached == "1" else "off")
+# ctx-hook prints the off-only form itself, so keep its OFF in sync with this line.
+out = ["[z-agent turn] End every reply, even a trivial one, with this exact last line: " + status]
 if not has_ctx and not has_str:
+    print(out[0])
     sys.exit(0)
 
-out = ["[z-agent turn] Unless the reply is trivial, check it against these."]
+out.append("Unless the reply is trivial, check it against these.")
 if has_str:
     focus, limits = [], "the Non-Goals and deadlines"
     try:

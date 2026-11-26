@@ -18,12 +18,14 @@ Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hoo
   Log             Appends one line per run to ~/.local/state/z-agent/hook.log and trims to 16KiB
                   once past 32KiB.
   turn            Injects ctx-remind output instead (Antigravity PreInvocation, Claude and Codex
-                  UserPromptSubmit). Runs in any directory because the strategy part needs no context.
+                  UserPromptSubmit). Runs in any directory because the reply-ending z-agent on/off
+                  line and the strategy part need no context.
                   PreInvocation fires on every model call, so Antigravity injects only when
                   executionId (or lastUserInput without it) changes, tracked per conversation under
                   ~/.local/state/z-agent/turn/, and skips when both are missing (logged as turn-nokey).
-                  Skips without spawning when no context or STRATEGY.md can apply. Only failures are
-                  logged, prefixed turn-, so per-turn lines do not push SessionStart lines out of the log.
+                  Emits the off line without spawning when no context or STRATEGY.md can apply. Only
+                  failures are logged, prefixed turn-, so per-turn lines do not push SessionStart lines
+                  out of the log.
   CTX_HOOK_LIMIT  Test override for the ctx-start and ctx-remind timeout in seconds.
 """
 import hashlib
@@ -56,6 +58,8 @@ TURN_TTL = 7 * 86400
 # Mirrors CTX_STRATEGY in _ctx-lib.sh so the pre-check skips spawning when no strategy exists.
 STRATEGY = os.path.join(os.environ.get("Z_AGENT_STRATEGY") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.realpath(__file__))), ".strategy"), "STRATEGY.md")
+# ctx-remind output when neither a context nor STRATEGY.md applies, emitted here without spawning.
+OFF = "[z-agent turn] End every reply, even a trivial one, with this exact last line: z-agent: off"
 # Successful turn runs happen every user turn, so only failures reach the log.
 QUIET = ("same", "turn", "turn-none")
 # Any of these redirects git away from the directory passed on stdin.
@@ -223,10 +227,10 @@ def decide(tool, f, turn):
     d = location(tool, data)
     f["dir"] = short(d).replace("\n", "?")
     if turn:
-        if surely_skip(d) and not os.path.isfile(STRATEGY):
-            raise Skip("turn-none")
         if tool == "antigravity" and not new_turn(sid, data):
             raise Skip("same")
+        if surely_skip(d) and not os.path.isfile(STRATEGY):
+            return OFF + "\n", "turn"
         return run_remind(d, sid, env_name)
     if surely_skip(d):
         raise Skip("skip")
