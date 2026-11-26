@@ -310,6 +310,18 @@ Recurring dead ends and environment facts that span branches. Because worktrees 
 
 Starting everything as `lite` avoids upfront friction.
 
+Full-tier directories hold curated documents. Raw logs, tool output, and scripts made while solving a problem go in `00_playground/`; the findings drawn from them go here. Placement is a convention only, and scripts do not read the contents.
+
+| Directory | Holds | Write when |
+|---|---|---|
+| `01_research/` | Collected facts: code reading notes, measurements, audits, links to external sources | While investigating, before judging |
+| `02_analysis/` | Interpretation of research: causes, trade-offs, option comparisons, review findings | When facts turn into a conclusion or an open question, before deciding |
+| `03_design/` | The chosen design, design doc drafts and revisions | Once the direction is settled, before or during implementation |
+| `04_plan/` | Roadmaps, phasing, test and rollout plans. Executable items stay in `TODO.md` and link here | When the work spans several tasks or sessions |
+| `05_decision/` | Optional long body of one decision as `D<n>-<slug>.md`, linked from its history entry | When a decision recorded in history needs comparison tables, research links, or long quotes |
+
+A snapshot of an external document goes in the directory that matches its content, e.g. a design doc in `03_design/` and a plan in `04_plan/`.
+
 **Promotion triggers** (propose to the user when any trigger is met; never self-promote):
 
 1. Entering the 3rd session
