@@ -25,7 +25,7 @@ git -C "$R" config core.hooksPath "$SRC/.githooks"
 head_is() { [ "$(git -C "$R" rev-parse HEAD)" = "$1" ]; }
 
 # Each case resets to its starting commit so a wrongly accepted file cannot pair with the next one as a rename.
-for n in "큰파일.bin" "big file.bin" "line
+for n in "café.bin" "big file.bin" "line
 break.bin" 'quote"back\slash.bin' "1:stage.bin"; do
   base=$(git -C "$R" rev-parse HEAD)
   head -c 6000000 /dev/zero > "$R/$n" && git -C "$R" add -A
@@ -113,14 +113,14 @@ git init -q -b main "$S/app" && git -C "$S/app" commit -q --allow-empty -m init
 git -C "$S/app" worktree add -q -b w1 "$S/wt/w1" main
 (cd "$S/wt/w1" && "$BIN/ctx-init" > /dev/null 2>&1)
 C=$(readlink "$S/wt/w1/.agent-context")
-head -c 6000000 /dev/zero > "$C/history/큰파일.bin"
+head -c 6000000 /dev/zero > "$C/history/café.bin"
 before=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
-out=$(cd "$S/wt/w1" && "$BIN/ctx-save" "korean big" 2>&1); rc=$?
-if [ $rc -ne 0 ] && has "${C#"$Z_AGENT_CONTEXT"/}/history/큰파일.bin (6000000 bytes)" "$out" \
+out=$(cd "$S/wt/w1" && "$BIN/ctx-save" "non-ascii big" 2>&1); rc=$?
+if [ $rc -ne 0 ] && has "${C#"$Z_AGENT_CONTEXT"/}/history/café.bin (6000000 bytes)" "$out" \
    && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$before" ] \
    && [ -z "$(git -C "$Z_AGENT_CONTEXT" diff --cached --name-only)" ]; then
-  ok "ctx-save does not commit a 6MB file with a Korean name"
-else bad "ctx-save korean rc=$rc $out"; fi
+  ok "ctx-save does not commit a 6MB file with a non-ASCII name"
+else bad "ctx-save non-ascii rc=$rc $out"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

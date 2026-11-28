@@ -220,7 +220,7 @@ if [ $rc -ne 0 ] && [ ! -e "$P/.git/.agent-context" ] && [ "$(data_head)" = "$be
 
 # Rejections
 before=$(data_head); ls_before=$(ls -A "$W" "$W/notes")
-for t in '../x' 'a/b' '.hidden' '-x' '_archive' 'lessons' '한글' 'a b' ''; do
+for t in '../x' 'a/b' '.hidden' '-x' '_archive' 'lessons' 'café' 'a b' ''; do
   out=$(on "$N" --topic "$t"); rc=$?
   if [ $rc -ne 0 ]; then ok "rejects topic name '$t'"; else bad "accepted topic name '$t' $out"; fi
 done

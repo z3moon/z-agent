@@ -246,7 +246,7 @@ else
   bad "str-status BOM/case rc=$rc $out"
 fi
 
-# 12. Listed layers without their section warn; Korean Focus alias; missing promo_file (E9d)
+# 12. Listed layers without their section warn; missing promo_file (E9d)
 mkstrat "$S/e9d" <<'MD'
 ---
 as_of: 2026-11-06
@@ -256,11 +256,11 @@ okr_file: okr/q.md
 promo_file: promo/missing.md
 ---
 # STRATEGY
-## 목표
+## Goal
 x
-## 이번 분기 집중
+## Focus This Quarter
 1. F-d
-## KPI 계층
+## KPI Hierarchy
 - KPI due 2026-11-25
 MD
 mkdir -p "$S/e9d/okr" && : > "$S/e9d/okr/q.md"

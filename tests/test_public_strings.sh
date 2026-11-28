@@ -92,10 +92,10 @@ R=$S/repo
 git init -q -b main "$R"
 # Pin git's default quoting so a global core.quotePath=false cannot hide a regression.
 git -C "$R" config core.quotePath true
-printf 'sample %s%s\n' jet ski > "$R/한글 노트.md"
-git -C "$R" add -f "한글 노트.md"
+printf 'sample %s%s\n' jet ski > "$R/café note.md"
+git -C "$R" add -f "café note.md"
 out=$(scan "$R" 2>&1); rc=$?
-if [ $rc -ne 0 ] && grep -qF '한글 노트.md:1: [internal-tool]' <<<"$out"; then
+if [ $rc -ne 0 ] && grep -qF 'café note.md:1: [internal-tool]' <<<"$out"; then
   ok "scanner reads tracked files with non-ASCII names"
 else
   bad "non-ASCII tracked name rc=$rc out=[$out]"

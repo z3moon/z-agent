@@ -385,6 +385,7 @@ EOF
 
 out_dc=$(cd "$WT_MIX" && "$BIN/ctx-decide" 2>&1); rc_dc=$?
 out_st=$(cd "$WT_MIX" && "$BIN/ctx-status" 2>&1); rc_st=$?
+out_ss=$("$BIN/str-status" 2>&1); rc_ss=$?
 out_im=$("$BIN/ctx-impact" --since 2026-02-01 --until 2026-02-28 2>&1); rc_im=$?
 if [ $rc_dc -eq 0 ] && has '2 decisions · new format 2 (complete 2)' "$out_dc" \
    && has 'deciders: user 1 · agent proposed, user approved 1 · agent 0 · unknown 0' "$out_dc" \
@@ -392,11 +393,12 @@ if [ $rc_dc -eq 0 ] && has '2 decisions · new format 2 (complete 2)' "$out_dc" 
    && [ $rc_st -eq 0 ] && has 'KR1001 한국어 집중 항목' "$out_st" && has '★ Impact 1' "$out_st" \
    && has 'Confirmed Decisions : 1 items 1 lines' "$out_st" && has 'Dead Ends           : 1 items 1 lines' "$out_st" \
    && ! has '⚠' "$out_st" \
+   && [ $rc_ss -eq 0 ] && has 'KR1001 한국어 집중 항목' "$out_ss" && ! has '⚠' "$out_ss" \
    && [ $rc_im -eq 0 ] && has '★ Impact 4 (measured 3 · estimated 1)' "$out_im" \
    && has '2026-02-11 measured 한국어 실측 성과' "$out_im"; then
   ok "mixed Korean and English history/HANDOFF/STRATEGY/impacts parse cleanly"
 else
-  bad "mixed context rc=$rc_dc/$rc_st/$rc_im dc=[$out_dc] st=[$out_st] im=[$out_im]"
+  bad "mixed context rc=$rc_dc/$rc_st/$rc_ss/$rc_im dc=[$out_dc] st=[$out_st] ss=[$out_ss] im=[$out_im]"
 fi
 
 # 4b. Korean colonless heading rejected, Korean estimated/measured accepted, and missing Change reported as unknown with lint warning

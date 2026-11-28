@@ -345,7 +345,7 @@ good=1
   [ -z "$(ctx_fm_get "$S/fm1.md" missing)" ] || exit 1
   [ -z "$(ctx_fm_get "$S/fm2.md" foo)" ] || exit 1
   ctx_is_ascii_id "A_1.2-3" || exit 1
-  for bad_id in "" ".dot" "-dash" "a b" "café" "한글"; do
+  for bad_id in "" ".dot" "-dash" "a b" "café" "élan"; do
     ! ctx_is_ascii_id "$bad_id" || exit 1
   done
   printf '\xef\xbb\xbf---\r\nbranch: feat/bom\r\nupdated: 2026-01-01\r\nworktrees:\r\n  - box1: %s\r\n---\r\nbody caf\xe9\r\n' "$WT" > "$S/fmbom.md"

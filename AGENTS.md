@@ -229,8 +229,8 @@ Keep `## Dead Ends / Do Not Do` current. Repeating a failed attempt across sessi
   - Beneficiary: alice (reviewer)
   ```
 
-  `KR:` lists comma-separated goal IDs (`KR<n>`, `O<n>`, `G<n>`, `KPI<n>`) or `hygiene`. `Change:` starts with `Measured — ` or `Estimated — ` (or Korean `실측`/`추정`).
-  The colon after `Impact` (or Korean `성과`) is required everywhere (`ctx-impact`, `ctx-status`, `ctx-archive`, `ctx-decide`, via `bin/_ctx_impact.py`), and fenced code blocks (backtick or tilde) and HTML comments are ignored.
+  `KR:` lists comma-separated goal IDs (`KR<n>`, `O<n>`, `G<n>`, `KPI<n>`) or `hygiene`. `Change:` starts with `Measured — ` or `Estimated — ` (or their legacy Korean aliases).
+  The colon after `Impact` (or its legacy Korean alias) is required everywhere (`ctx-impact`, `ctx-status`, `ctx-archive`, `ctx-decide`, via `bin/_ctx_impact.py`), and fenced code blocks (backtick or tilde) and HTML comments are ignored.
   `ctx-decide` and `ctx-save` (non-blocking warning) lint today's history for colonless headings, valid `KR`, `Change`, `Evidence`, and `Date` fields, and duplicate titles in the same context; `ctx-archive --merged` runs the same lint before mutating anything. `ctx-impact` validates `YYYY-MM-DD` dates on `--since`/`--until`, skips `abandoned` contexts, deduplicates matching titles per context (preferring `Measured`), labels missing or unrecognized `Change` as `unknown` (never `estimated`), and prints lint warnings.
   Optional `- Date: YYYY-MM-DD` records a land date different from the history filename (e.g., backfills); `ctx-impact --since` filters on it.
   Do not write an entry before the work lands. Use `Estimated` only when landed impact cannot be measured immediately (e.g., projected binary size savings in a design doc), and never double-record the same contribution as both Estimated and Measured.

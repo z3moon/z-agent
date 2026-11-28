@@ -33,7 +33,7 @@ check_name() {
 # Naming rules
 check_name "$HOME/dev/my-app" dev-my-app 'slashes under ~ become hyphens'
 check_name "$HOME/.config/nvim" config-nvim 'leading dot is stripped'
-check_name "$HOME/dev/my proj/한글" dev-my_proj-__ 'non-ASCII and spaces become underscores'
+check_name "$HOME/dev/my proj/äö" dev-my_proj-__ 'non-ASCII and spaces become underscores'
 check_name "$S/tmp/scratch" "$(printf %s "${S#/}" | tr / -)-tmp-scratch" 'paths outside ~ drop leading slash'
 for p in "$HOME" /; do
   got=$(name_of "$p"); rc=$?
