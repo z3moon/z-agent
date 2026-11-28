@@ -329,7 +329,7 @@ resumed() {
   st=$(git -C "$S/data" status --porcelain -- "$5" | grep -vxF " M workspaces/$2/$3/HANDOFF.md")
   [ -z "$st" ] || echo "data: $(tr '\n' ' ' <<<"$st")"
   [ -z "$(git -C "$1" status --porcelain)" ] || echo "checkout: $(git -C "$1" status --porcelain | tr '\n' ' ')"
-  [ ! -e "$d/00_playground/.bootstrap-incomplete" ] || echo "marker-left"
+  [ ! -e "$S/data/.git/ctx-pending/$2/$3" ] || echo "marker-left"
 }
 leftover_dirs() { find "$S/data/.git" -maxdepth 1 -name 'ctx-init.*' -type d; }
 
@@ -354,7 +354,7 @@ errs=$(resumed "$HOME/k-kill" repo k-kill sid-kk workspaces/repo/k-kill)
 mkdir "$S/data/.git/ctx-init.recent"
 git -C "$HOME/repo" worktree add -q -b k-next "$HOME/k-next" main
 (cd "$HOME/k-next" && "$C/bin/ctx-start" --session sid-kn >/dev/null 2>&1) || errs="$errs next-start"
-[ ! -e "$S/data/workspaces/repo/k-next/00_playground/.bootstrap-incomplete" ] || errs="$errs next-marker-left"
+[ ! -e "$S/data/.git/ctx-pending/repo/k-next" ] || errs="$errs next-marker-left"
 [ "$(leftover_dirs)" = "$S/data/.git/ctx-init.recent" ] || errs="$errs temp-dirs=[$(leftover_dirs)]"
 rmdir "$S/data/.git/ctx-init.recent"
 if [ -z "$pre$errs" ]; then

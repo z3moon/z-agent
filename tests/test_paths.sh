@@ -155,7 +155,7 @@ ln -s "$S/hk-data" "$C_HK/.context"
 out=$("$C_HK/bin/ctx-setup" 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ "$(git -C "$S/hk-data" config core.hooksPath)" = "$S/myhooks" ] \
    && grep -q '^WARN core\.hooksPath is already set' <<<"$out" \
-   && grep -qxF '**/00_playground/*' "$S/hk-data/.git/info/exclude"; then
+   && grep -qxF '*.o' "$S/hk-data/.git/info/exclude"; then
   ok "ctx-setup preserves custom local core.hooksPath with WARN and still wires excludes"
 else
   bad "custom local hooksPath rc=$rc hooks=$(git -C "$S/hk-data" config core.hooksPath) $out"
@@ -206,14 +206,14 @@ W=$S/wts/feat
 D=$S/data/workspaces/proj/feat
 out=$(cd "$W" && HOME=$H "$X/ctx-init" 2>&1); rc1=$?
 printf 'note\n' >> "$D/HANDOFF.md"
-echo tmp > "$D/00_playground/tmp.txt"; echo keep > "$D/00_playground/shared/keep.txt"
+echo keep > "$D/workfiles/keep.txt"; echo obj > "$D/workfiles/tmp.o"
 out2=$(cd "$W" && HOME=$H "$X/ctx-save" "first save" 2>&1); rc2=$?
 files=$(git -C "$S/data" show --name-only --format= HEAD)
 if [ $rc -eq 0 ] && [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ "$(cd "$W/.agent-context" && pwd -P)" = "$D" ] \
    && [ "$(git -C "$S/data" log -1 --format=%s)" = "proj/feat: first save" ] \
    && grep -qx 'workspaces/proj/feat/HANDOFF.md' <<<"$files" \
-   && grep -qx 'workspaces/proj/feat/00_playground/shared/keep.txt' <<<"$files" \
-   && ! grep -q tmp.txt <<<"$files" \
+   && grep -qx 'workspaces/proj/feat/workfiles/keep.txt' <<<"$files" \
+   && ! grep -q tmp.o <<<"$files" \
    && [ ! -e "$C/workspaces" ] && [ ! -e "$C/workspaces.json" ] \
    && git -C "$S/data" ls-files --error-unmatch workspaces/proj/workspace.json >/dev/null 2>&1 \
    && [ "$(git -C "$S/data" config core.hooksPath)" = "$C/.githooks" ]; then
@@ -222,28 +222,28 @@ else
   bad "clean HOME rc=$rc/$rc1/$rc2 files=[$files] $out $out2"
 fi
 
-# Standalone mode without .context still excludes 00_playground via info/exclude
+# Standalone mode without .context still commits workfiles/ and excludes compiled outputs via info/exclude
 C_FB=$S/c_fallback; mkcode "$C_FB"
 git init -q -b main "$C_FB" && git -C "$C_FB" commit -q --allow-empty -m seed
 git -C "$H/proj" worktree add -q -b fb "$S/wts/fb" main
 W_FB=$S/wts/fb
 D_FB=$C_FB/workspaces/proj/fb
 out_fb1=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-init" 2>"$S/fb1.err"); rc_fb1=$?
-echo tmp > "$D_FB/00_playground/tmp.txt"; echo keep > "$D_FB/00_playground/shared/keep.txt"
+echo obj > "$D_FB/workfiles/tmp.o"; echo lib > "$D_FB/workfiles/libfoo.so"; echo keep > "$D_FB/workfiles/keep.txt"
 out_fb2=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-save" "fallback save" 2>"$S/fb2.err"); rc_fb2=$?
 files_fb=$(git -C "$C_FB" show --name-only --format= HEAD)
 out_fb3=$(HOME=$H "$C_FB/bin/ctx-setup" 2>&1)
 out_fb4=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-start" --session fb-1 2>"$S/fb4.err"); rc_fb4=$?
 out_fb5=$(cd "$W_FB" && HOME=$H "$C_FB/bin/ctx-status" 2>"$S/fb5.err"); rc_fb5=$?
 if [ $rc_fb1 -eq 0 ] && [ $rc_fb2 -eq 0 ] \
-   && grep -qx 'workspaces/proj/fb/00_playground/shared/keep.txt' <<<"$files_fb" \
-   && ! grep -q tmp.txt <<<"$files_fb" \
-   && grep -qxF '**/00_playground/*' "$C_FB/.git/info/exclude" \
-   && grep -qxF '!**/00_playground/shared/' "$C_FB/.git/info/exclude" \
+   && grep -qx 'workspaces/proj/fb/workfiles/keep.txt' <<<"$files_fb" \
+   && ! grep -q 'tmp\.o' <<<"$files_fb" && ! grep -q 'libfoo\.so' <<<"$files_fb" \
+   && grep -qxF '*.o' "$C_FB/.git/info/exclude" \
+   && grep -qxF '*.so' "$C_FB/.git/info/exclude" \
    && grep -qx 'OK   core.hooksPath = .githooks' <<<"$out_fb3"; then
-  ok "standalone code repo excludes playground via info/exclude"
+  ok "standalone code repo commits workfiles and excludes compiled outputs via info/exclude"
 else
-  bad "standalone playground exclude rc=$rc_fb1/$rc_fb2 files=[$files_fb] $out_fb1 $out_fb2 $out_fb3"
+  bad "standalone compiled-output exclude rc=$rc_fb1/$rc_fb2 files=[$files_fb] $out_fb1 $out_fb2 $out_fb3"
 fi
 if [ $rc_fb4 -eq 0 ] && [ $rc_fb5 -eq 0 ] \
    && [ ! -s "$S/fb1.err" ] && [ ! -s "$S/fb2.err" ] && [ ! -s "$S/fb4.err" ] && [ ! -s "$S/fb5.err" ] \

@@ -21,7 +21,7 @@ else
   echo "(none)"
 fi
 
-lessons="$(python3 "$CTX_BIN/_ctx_lessons.py" render "$CTX_WS_DIR/lessons" "$CTX_CHECKOUT")"
+lessons="$(python3 "$CTX_BIN/_ctx_lessons.py" render "$CTX_WS_DIR/_lessons" "$CTX_CHECKOUT")"
 if [ -n "$lessons" ]; then
   printf '\n%s\n' "$lessons"
 fi

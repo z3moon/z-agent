@@ -17,7 +17,7 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 |---|---|
 | `ctx-hook` | Entry point wired into `SessionStart` and per-turn hook events (`ctx-hook <tool> [turn]`); fast-skips inactive dirs and logs to `~/.local/state/z-agent/hook.log` |
 | `ctx-remind` | Print the per-turn reminder (`z-agent: on/off` footer, branch metrics, strategy focus, and next open TODO item) |
-| `ctx-start` | Single-command session startup: runs `ctx-init` if needed, `ctx-session`, `ctx-workspace`, and `ctx-status` within a 9,000-byte / 240-line budget (spilling overflow to `00_playground/`) |
+| `ctx-start` | Single-command session startup: runs `ctx-init` if needed, `ctx-session`, `ctx-workspace`, and `ctx-status` within a 9,000-byte / 240-line budget (spilling overflow to `~/.local/state/z-agent/spill/`) |
 | `ctx-init` | Bootstrap workspace and context directories under `.git/ctx-init.lock`, create `.agent-context`, and manage dir mode (`--on [--topic] [--nested]`, `--off`) and collision flags (`--existing`, `--main-branch`) |
 | `ctx-session` | Append and deduplicate session IDs in `HANDOFF.md` `sessions:` (newest 5) under `.git/ctx-handoff.lock` |
 | `ctx-save` | Stage and commit only the active branch or topic scope under `.git/ctx.lock` and literal pathspecs; supports `--workspace`, `--lesson`, `--backlog`, and `--archived` |
@@ -30,7 +30,7 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 |---|---|
 | `ctx-status` | Print focus goals, tier, promotion triggers, `HANDOFF.md` health, decision counts, backlog summary, recent history H1s, active branches, and cleanup or expiration candidates |
 | `ctx-workspace` | Print workspace `AGENTS.md` and evaluated lessons for the current worktree or directory (read-only) |
-| `ctx-lessons` | Evaluate and print workspace `lessons/*.md` against HEAD or `--ref REV` (read-only) |
+| `ctx-lessons` | Evaluate and print workspace `_lessons/*.md` against HEAD or `--ref REV` (read-only) |
 | `ctx-decide` | Count and lint `## ✓ Decision: D<n>` entries, `## ★ Impact:` entries in today's history, and `HANDOFF.md` links; prints the next decision ID |
 | `ctx-backlog` | List and lint `_backlog/B<n>-*.md` (`--all` for every workspace), `take B<n>` into the active context, or `drop B<n> "<reason>"` into `_archive/_dropped/` |
 | `ctx-impact` | Aggregate `## ★ Impact:` entries across all workspaces by goal ID, `rp:`, and branch, with `--since`, `--until`, and `--gaps` |

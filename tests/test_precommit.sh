@@ -121,6 +121,16 @@ if [ $rc -ne 0 ] && has "${C#"$Z_AGENT_CONTEXT"/}/history/café.bin (6000000 byt
    && [ -z "$(git -C "$Z_AGENT_CONTEXT" diff --cached --name-only)" ]; then
   ok "ctx-save does not commit a 6MB file with a non-ASCII name"
 else bad "ctx-save non-ascii rc=$rc $out"; fi
+rm -f "$C/history/café.bin"
+
+head -c 6000000 /dev/zero > "$C/workfiles/big.tsv"
+before=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
+out=$(cd "$S/wt/w1" && "$BIN/ctx-save" "big workfile" 2>&1); rc=$?
+if [ $rc -ne 0 ] && has "${C#"$Z_AGENT_CONTEXT"/}/workfiles/big.tsv (6000000 bytes)" "$out" \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$before" ] \
+   && [ -z "$(git -C "$Z_AGENT_CONTEXT" diff --cached --name-only)" ]; then
+  ok "ctx-save rejects a 6MB file inside workfiles"
+else bad "ctx-save workfiles 6MB rc=$rc $out"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

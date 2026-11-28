@@ -310,17 +310,17 @@ else
        git -C $CTX_DATA config core.hooksPath '$want_hooks'"
     if [ "$ex_wired" -eq 0 ]; then
       ctx_wire_excludes
-      fix "playground exclude"
+      fix "compiled-output excludes"
     fi
   else
     ctx_wire_data_repo
     if [ "$hooks_state" = ok ]; then
       ok "core.hooksPath = $(git -C "$CTX_DATA" config core.hooksPath)"
-      fix "playground exclude"
+      fix "compiled-output excludes"
     elif [ "$ex_wired" -eq 1 ]; then
       fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard)"
     else
-      fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard), playground exclude"
+      fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard), compiled-output excludes"
     fi
   fi
 

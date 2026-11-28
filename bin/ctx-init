@@ -14,7 +14,7 @@
 #               "ctx-init: confirm nested workspace ..." and exits 0 without writing unless --nested is set.
 #   --nested    Confirm creating an independent dir-mode workspace under an enabled ancestor.
 #   --off       Remove the dir-mode .agent-context symlink while keeping all topics intact.
-#   A new context keeps 00_playground/.bootstrap-incomplete until its bootstrap commit lands.
+#   A new context keeps a marker under .git/ctx-pending/ until its bootstrap commit lands.
 #   A later run from that checkout or directory finishes the link, info/exclude, hook wiring, and commit.
 #   CTX_INIT_BARRIER  Test hook that holds concurrent runs before mv so tests can force a race.
 set -euo pipefail
@@ -132,15 +132,15 @@ $(sed 's/^/  /' <<<"$ARCH")
   Leaving it untouched instead of redirecting to $BASE_NAME or creating an empty context.
   Check $CTX_WS_DIR/_archive/ or remove $CTX_WORKTREE/.agent-context and run ctx-start again."
       fi
-      if [ -e "$CTX_DIR/$CTX_PENDING" ]; then
+      if [ -f "$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")" ]; then
         STATE="finishing an interrupted bootstrap" FINISH=1
       else
         STATE="relinked"
       fi
-    elif [ -e "$CTX_DIR/$CTX_PENDING" ]; then
+    elif [ -f "$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")" ]; then
       STATE="finishing an interrupted bootstrap" FINISH=1
     fi
-  elif [ -e "$CTX_DIR/$CTX_PENDING" ]; then
+  elif [ -f "$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")" ]; then
     STATE="finishing an interrupted bootstrap" FINISH=1
   fi
   case "$EXISTING" in
@@ -167,7 +167,7 @@ else
   if [ -e "$CTX_DIR" ] || [ -L "$CTX_DIR" ]; then
     [ -f "$CTX_DIR/HANDOFF.md" ] || die "$CTX_DIR is not a context (missing HANDOFF.md). Choose another topic name."
     [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic)" ] || die "$TOPIC is a worktree context name. Choose another topic name."
-    if [ -e "$CTX_DIR/$CTX_PENDING" ]; then
+    if [ -f "$(ctx_pending_path "$CTX_WS" "$TOPIC")" ]; then
       STATE="finishing an interrupted bootstrap" FINISH=1
     fi
   fi
@@ -215,7 +215,9 @@ if [ ! -d "$CTX_DIR" ]; then
   # Build in a private temp dir and move it in under the lock below, so concurrent first starts
   # never see or substitute each other's files. Inside .git it stays out of git status, and the move is a rename.
   TMP="$(mktemp -d "$CTX_DATA/.git/ctx-init.XXXXXX")"
-  trap 'rm -rf "$TMP"' EXIT
+  PENDING_WRITTEN=""
+  MOVED_CTX=""
+  trap 'rm -rf "$TMP"; [ -z "${PENDING_WRITTEN-}" ] || [ -n "${MOVED_CTX-}" ] || rm -f "$PENDING_FILE"' EXIT
   NEW="$TMP/ws/${CTX_DIR##*/}"
   if [ -n "$NEWWS" ]; then
     cp -r "$CTX_CODE/_template_workspace" "$TMP/ws"
@@ -294,8 +296,6 @@ with open(path, "w") as f:
     f.write("\n".join(out + lines[end:]))
 PY
   fi
-  # Written before the move, so the context never appears without it.
-  printf '%s\n' "$ROOT" >"$NEW/$CTX_PENDING"
   CREATED=1
 fi
 
@@ -316,6 +316,7 @@ if [ -n "${CTX_INIT_BARRIER-}" ]; then
 fi
 
 # Serialize the move, the link, and repo wiring with other ctx-init runs.
+PENDING_FILE="$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")"
 ctx_lock "$CTX_DATA/.git/ctx-init.lock"
 if [ -n "$CREATED" ]; then
   if [ -n "$NEWWS" ] && [ -e "$CTX_WS_DIR" ]; then
@@ -327,11 +328,19 @@ if [ -n "$CREATED" ]; then
   fi
   if [ -n "$NEWWS" ]; then
     ctx_init_barrier_wait
-    mkdir -p "$CTX_WS_ROOT"
+    mkdir -p "$CTX_WS_ROOT" "$(dirname "$PENDING_FILE")"
+    # Write the pending marker before moving so the context never appears without it.
+    printf '%s\n' "$ROOT" >"$PENDING_FILE"
+    PENDING_WRITTEN=1
     mv "$TMP/ws" "$CTX_WS_DIR"
+    MOVED_CTX=1
   elif [ ! -e "$CTX_DIR" ] && [ ! -L "$CTX_DIR" ]; then
     ctx_init_barrier_wait
+    mkdir -p "$(dirname "$PENDING_FILE")"
+    printf '%s\n' "$ROOT" >"$PENDING_FILE"
+    PENDING_WRITTEN=1
     mv "$NEW" "$CTX_DIR"
+    MOVED_CTX=1
   elif [ -n "$MODE" ] && [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic 2>/dev/null)" ]; then
     # Another run created the same topic first, so join it.
     CREATED=""
@@ -359,7 +368,7 @@ if [ -n "$IS_GIT" ]; then
   grep -qxF '.agent-context' "$EXCLUDE" || printf '.agent-context\n' >>"$EXCLUDE"
 fi
 
-# Wire hooks and playground excludes before the bootstrap commit so the 5MB guard applies immediately.
+# Wire hooks and compiled-output excludes before the bootstrap commit so the 5MB guard applies immediately.
 ctx_wire_data_repo
 ctx_unlock
 
@@ -368,7 +377,7 @@ ctx_unlock
 # so others' unsaved edits stay out.
 COMMIT=1
 if [ -n "$MODE" ] && [ -z "$CREATED" ]; then
-  if [ -e "$CTX_DIR/$CTX_PENDING" ] \
+  if [ -f "$PENDING_FILE" ] \
       || [ -z "$(git -C "$CTX_DATA" ls-tree -r --name-only HEAD -- ":(literal)workspaces/$CTX_WS/$TOPIC" 2>/dev/null || true)" ]; then
     FINISH=1
   else
@@ -387,7 +396,7 @@ if [ -n "$COMMIT" ]; then
   fi
   ctx_git_commit_scoped "workspaces/$CTX_WS/${CTX_DIR##*/}" "$CTX_WS/${CTX_DIR##*/}: bootstrap" \
     ${WS_FILES[@]+"${WS_FILES[@]}"} >/dev/null
-  rm -f "$CTX_DIR/$CTX_PENDING"
+  rm -f "$PENDING_FILE"
 else
   ctx_warn_standalone_remote
 fi

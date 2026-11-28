@@ -93,11 +93,13 @@ msg=$(git -C "$DATA" log -1 --format=%s)
 if [ $rc -eq 0 ] && [ "$msg" = "demo/b2: archive (merged, no-impact)" ] && grep -q 'no-impact' <<<"$out"; then
   ok "archive --no-impact"; else bad "archive --no-impact rc=$rc msg=$msg $out"; fi
 
-# --abandoned bypasses the impact gate.
+# --abandoned bypasses the impact gate and clears any stale pending bootstrap marker.
+mkdir -p "$DATA/.git/ctx-pending/demo"
+printf '%s\n' "$S/wt/b3" > "$DATA/.git/ctx-pending/demo/b3"
 out=$("$BIN/ctx-archive" -w demo b3 --abandoned 2>&1); rc=$?
 msg=$(git -C "$DATA" log -1 --format=%s)
-if [ $rc -eq 0 ] && [ "$msg" = "demo/b3: archive (abandoned)" ]; then
-  ok "archive abandoned"; else bad "archive abandoned rc=$rc msg=$msg $out"; fi
+if [ $rc -eq 0 ] && [ "$msg" = "demo/b3: archive (abandoned)" ] && [ ! -e "$DATA/.git/ctx-pending/demo/b3" ]; then
+  ok "archive abandoned clears stale pending marker"; else bad "archive abandoned rc=$rc msg=$msg $out"; fi
 
 # Detached HEAD detaches the worktree without deleting the HANDOFF branch.
 git -C "$S/wt/b4" checkout -q --detach

@@ -30,7 +30,17 @@ git init -q -b main "$S/repo" && git -C "$S/repo" commit -q --allow-empty -m ini
 WT="$S/wt/wt-a"
 git -C "$S/repo" worktree add -q -b wt-a "$WT" main
 H="$Z_AGENT_CONTEXT/workspaces/repo/wt-a/HANDOFF.md"
-WS_FILE="$WT/.agent-context/00_playground/ctx-start-workspace-s-1.txt"
+spill_file() {
+  python3 - "$HOME/.local/state/z-agent/spill" "$1" "$2" "$3" <<'PY'
+import hashlib, os, re, sys
+d, name, kind, sid = sys.argv[1:5]
+p = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".")[:71] or "ctx"
+h = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+s = ("-" + re.sub(r"[^A-Za-z0-9._-]", "_", sid).lstrip(".")[:80]) if sid else ""
+print(os.path.join(d, "ctx-start-%s-%s-%s%s.txt" % (p, h, kind, s)))
+PY
+}
+WS_FILE="$(spill_file repo/wt-a workspace s-1)"
 
 footer_bytes() { sed -n 's/^--- ctx-start output \([0-9]*\) bytes.*/\1/p' "$1"; }
 sessions_of() {
@@ -174,7 +184,7 @@ CTXD="$Z_AGENT_CONTEXT/workspaces/repo/wt-a"
 mkdir -p "$S/elsewhere"; ln -sfn "$S/elsewhere" "$WT/.agent-context"
 { printf '# demo\n\n'; for i in $(seq 1 300); do printf -- '- %s line %03d padding padding padding\n' "$CANARY" "$i"; done; } > "$AG"
 (cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out6" 2>/dev/null); rc=$?
-if [ $rc -eq 0 ] && [ -f "$CTXD/00_playground/ctx-start-workspace-s-1.txt" ] && [ -z "$(ls -A "$S/elsewhere")" ] \
+if [ $rc -eq 0 ] && [ -f "$WS_FILE" ] && [ -z "$(ls -A "$S/elsewhere")" ] \
    && grep -qF "1. $CTXD/HANDOFF.md (" "$S/out6" && grep -q '^⚠ .*points to' "$S/out6" \
    && [ "$(readlink "$WT/.agent-context")" = "$S/elsewhere" ]; then
   ok "warns on mismatched symlink and writes to resolved context"; else bad "mismatched link rc=$rc $(head -12 "$S/out6")"; fi

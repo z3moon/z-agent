@@ -201,9 +201,19 @@ on "$N" --topic c
 HC=$W/notes/c/HANDOFF.md
 echo "c edit" >> "$HC"
 echo "b edit" >> "$HB"
-mkdir -p "$W/notes/b/history" "$W/notes/b/00_playground"
+spill_file() {
+  python3 - "$HOME/.local/state/z-agent/spill" "$1" "$2" "$3" <<'PY'
+import hashlib, os, re, sys
+d, name, kind, sid = sys.argv[1:5]
+p = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".")[:71] or "ctx"
+h = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+s = ("-" + re.sub(r"[^A-Za-z0-9._-]", "_", sid).lstrip(".")[:80]) if sid else ""
+print(os.path.join(d, "ctx-start-%s-%s-%s%s.txt" % (p, h, kind, s)))
+PY
+}
+mkdir -p "$W/notes/b/history" "$W/notes/b/workfiles"
 printf '# 2026-11-21 — note\n' > "$W/notes/b/history/2026-11-21-note.md"
-printf 'scratch\n' > "$W/notes/b/00_playground/scratch.txt"
+printf 'obj\n' > "$W/notes/b/workfiles/scratch.o"
 cp "$HM" "$S/hm.before"; cp "$HB" "$S/hb.before"
 st sid-n "$N" --session sid-n --topic main
 n=$(footer_bytes "$out"); real=$(wc -c <"$S/out" | tr -d ' ')
@@ -211,13 +221,13 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: confirm switching topic (n
    && grep -qxF 'Session ID sid-n is already bound to topic b. Nothing was written.' <<<"$out" \
    && grep -qxF 'Uncommitted changes in b (2 files):' <<<"$out" \
    && grep -qF 'HANDOFF.md' <<<"$out" && grep -qF 'history/2026-11-21-note.md' <<<"$out" \
-   && ! grep -qF 'scratch.txt' <<<"$out" && ! grep -qF 'c/HANDOFF.md' <<<"$out" \
+   && ! grep -qF 'scratch.o' <<<"$out" && ! grep -qF 'c/HANDOFF.md' <<<"$out" \
    && grep -qF "$SAVE --topic b \"<summary>\"" <<<"$out" \
    && grep -qF "$START --session sid-n --topic main --rebind" <<<"$out" \
    && grep -qF 'No : keep topic b' <<<"$out" \
    && [ -n "$n" ] && [ "$n" = "$real" ] \
    && cmp -s "$HM" "$S/hm.before" && cmp -s "$HB" "$S/hb.before" \
-   && [ ! -e "$N/.agent-context/00_playground/ctx-start-workspace.txt" ]; then
+   && [ ! -e "$(spill_file notes workspace sid-n)" ]; then
   ok "switching from dirty topic prompts with scoped dirty list and writes nothing"; else bad "rebind dirty rc=$rc $out $err"; fi
 
 st sid-n "$N" --topic main
@@ -352,36 +362,38 @@ cp "$AG" "$S/ag.orig"
 set_sessions "$HM" 'sessions:' '  - sid-a'
 set_sessions "$HB" 'sessions: []'
 data_commit budget
-PGW=$N/.agent-context/00_playground/ctx-start-workspace-sid-q.txt
-PGW2=$N/.agent-context/00_playground/ctx-start-workspace-sid-r.txt
+SPILL=$HOME/.local/state/z-agent/spill
+PGW=$(spill_file notes workspace sid-q)
+PGW2=$(spill_file notes workspace sid-r)
 st sid-q "$N" --session sid-q
 bytes=$(wc -c <"$S/out" | tr -d ' '); lines=$(wc -l <"$S/out" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "1. $PGW (" <<<"$out" \
    && grep -q '^  main  ' <<<"$out" && ! grep -q 'line 150' <<<"$out" \
-   && [ "$(cat "$PGW")" = "$(r "$N" ctx-workspace)" ] && [ -z "$(data_status)" ]; then
+   && [ "$(cat "$PGW")" = "$(r "$N" ctx-workspace)" ] && [ -z "$(data_status)" ] \
+   && [ ! -e "$W/notes/00_playground" ] && [ ! -e "$W/notes/workfiles" ]; then
   ok "topic picker enforces budget and spills workspace output ($bytes bytes, $lines lines)"
 else bad "picker budget rc=$rc bytes=$bytes lines=$lines [$(data_status)] $(head -20 "$S/out")"; fi
 st sid-r "$N" --session sid-r
 if [ $rc -eq 0 ] && grep -qF "1. $PGW2 (" <<<"$out" && [ -f "$PGW" ] && [ -f "$PGW2" ]; then
   ok "concurrent sessions in workspace picker spill to separate session-suffixed files"
-else bad "concurrent spill rc=$rc pgw=$(ls "$N/.agent-context/00_playground")"; fi
-PGT=$N/.agent-context/main/00_playground/ctx-start-workspace-sid-a.txt
+else bad "concurrent spill rc=$rc pgw=$(ls "$SPILL")"; fi
+PGT=$(spill_file notes/main workspace sid-a)
 st sid-a "$N" --session sid-a
 bytes=$(wc -c <"$S/out" | tr -d ' '); lines=$(wc -l <"$S/out" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "$PGT" <<<"$out" && [ -f "$PGT" ] \
    && grep -q '^--- promotion triggers ---$' <<<"$out"; then
-  ok "bound session spills into topic 00_playground ($bytes bytes, $lines lines)"; else bad "bound budget rc=$rc bytes=$bytes lines=$lines $(head -20 "$S/out")"; fi
-printf 'stale\n' > "$N/.agent-context/00_playground/ctx-start-workspace-old.txt"
-touch -t 200001010000 "$N/.agent-context/00_playground/ctx-start-workspace-old.txt"
-printf 'keep\n' > "$N/.agent-context/00_playground/user-note.txt"
+  ok "bound session spills into state spill dir ($bytes bytes, $lines lines)"; else bad "bound budget rc=$rc bytes=$bytes lines=$lines $(head -20 "$S/out")"; fi
+printf 'stale\n' > "$SPILL/ctx-start-workspace-old.txt"
+touch -t 200001010000 "$SPILL/ctx-start-workspace-old.txt"
+printf 'keep\n' > "$SPILL/user-note.txt"
 cp "$S/ag.orig" "$AG"
 st sid-q "$N" --session sid-q
-if [ $rc -eq 0 ] && [ ! -e "$PGW" ] && [ -f "$PGW2" ] && [ ! -e "$N/.agent-context/00_playground/ctx-start-workspace-old.txt" ] \
-   && [ -f "$N/.agent-context/00_playground/user-note.txt" ] \
+if [ $rc -eq 0 ] && [ ! -e "$PGW" ] && [ -f "$PGW2" ] && [ ! -e "$SPILL/ctx-start-workspace-old.txt" ] \
+   && [ -f "$SPILL/user-note.txt" ] \
    && grep -qx '# notes' <<<"$out" && ! grep -q '^--- Files to read' <<<"$out"; then
   ok "cleans up own and stale spill files while preserving other live session spills and user files"
-else bad "restore inline rc=$rc ls=[$(ls "$N/.agent-context/00_playground")] $(cat "$S/out")"; fi
-rm -f "$PGW2" "$N/.agent-context/00_playground/user-note.txt"
+else bad "restore inline rc=$rc ls=[$(ls "$SPILL")] $(cat "$S/out")"; fi
+rm -f "$PGW2" "$PGT" "$SPILL/user-note.txt"
 
 # No topics
 N2=$HOME/notes2
@@ -535,7 +547,7 @@ pre_ok=0
 out=$(cd "$DK1" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-init" --on 2>&1); rc=$?
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(readlink "$DK1/.agent-context")" = "$DMK/data/workspaces/dk-mv" ] \
    && [ -z "$(dm_clean workspaces/dk-mv)" ] && [ -z "$(git -C "$DK1" status --porcelain)" ] \
-   && [ ! -e "$DMK/data/workspaces/dk-mv/main/00_playground/.bootstrap-incomplete" ] \
+   && [ ! -e "$DMK/data/.git/ctx-pending/dk-mv/main" ] \
    && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-mv/workspace.json \
    && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-mv/main/HANDOFF.md; then
   ok "dir-mode ctx-init --on killed between mv and ln is finished by rerun"
@@ -551,7 +563,7 @@ out=$(cd "$DK2" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx
 st2=$(dm_clean workspaces/dk-ln | grep -vxF " M workspaces/dk-ln/main/HANDOFF.md" || true)
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-ln/main" ] \
    && [ -z "$st2" ] && [ -z "$(git -C "$DK2" status --porcelain)" ] \
-   && [ ! -e "$DMK/data/workspaces/dk-ln/main/00_playground/.bootstrap-incomplete" ] \
+   && [ ! -e "$DMK/data/.git/ctx-pending/dk-ln/main" ] \
    && grep -qx '  - s-dk2' "$DMK/data/workspaces/dk-ln/main/HANDOFF.md" \
    && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-ln/workspace.json; then
   ok "dir-mode ctx-init --on killed after ln is finished by next ctx-start"
@@ -565,7 +577,7 @@ pre_ok=0
 [ $krc -ne 0 ] && [ ! -e "$DMK/kill.commit" ] && git -C "$DMK/data" status --porcelain -- workspaces/dk-add1 | grep -q '^A' && pre_ok=1
 out=$(cd "$DK3" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-init" --on 2>&1); rc=$?
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ -z "$(dm_clean workspaces/dk-add1)" ] \
-   && [ ! -e "$DMK/data/workspaces/dk-add1/main/00_playground/.bootstrap-incomplete" ] \
+   && [ ! -e "$DMK/data/.git/ctx-pending/dk-add1/main" ] \
    && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-add1/workspace.json \
    && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-add1/main/HANDOFF.md; then
   ok "dir-mode ctx-init --on killed after git add is finished by rerun ctx-init --on"
@@ -580,7 +592,7 @@ pre_ok=0
 out=$(cd "$DK4" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk4 --topic main 2>&1); rc=$?
 st4=$(dm_clean workspaces/dk-add2 | grep -vxF " M workspaces/dk-add2/main/HANDOFF.md" || true)
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-add2/main" ] \
-   && [ -z "$st4" ] && [ ! -e "$DMK/data/workspaces/dk-add2/main/00_playground/.bootstrap-incomplete" ] \
+   && [ -z "$st4" ] && [ ! -e "$DMK/data/.git/ctx-pending/dk-add2/main" ] \
    && grep -qx '  - s-dk4' "$DMK/data/workspaces/dk-add2/main/HANDOFF.md" \
    && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-add2/workspace.json; then
   ok "dir-mode ctx-init --on killed after git add is finished by next ctx-start"
@@ -596,7 +608,7 @@ st5=$(dm_clean workspaces/dk-add1/b | grep -vxF " M workspaces/dk-add1/b/HANDOFF
 st_ag=$(dm_clean workspaces/dk-add1/AGENTS.md)
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-add1/b" ] \
    && [ -z "$st5" ] && [ "$st_ag" = " M workspaces/dk-add1/AGENTS.md" ] \
-   && [ ! -e "$DMK/data/workspaces/dk-add1/b/00_playground/.bootstrap-incomplete" ] \
+   && [ ! -e "$DMK/data/.git/ctx-pending/dk-add1/b" ] \
    && grep -qx '  - s-dk3b' "$DMK/data/workspaces/dk-add1/b/HANDOFF.md"; then
   ok "dir-mode second topic killed after git add finishes via ctx-start --topic without sweeping AGENTS.md edit"
 else bad "dk5 pre=$pre_ok krc=$krc rc=$rc st=[$st5] ag=[$st_ag] out=[$(head -5 <<<"$out")]"; fi
@@ -610,7 +622,7 @@ out=$(cd "$DK3/child" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/b
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && ! grep -q 'confirm nested workspace' <<<"$out" \
    && [ "$(readlink "$DK3/child/.agent-context")" = "$DMK/data/workspaces/dk-add1-child" ] \
    && [ -z "$(dm_clean workspaces/dk-add1-child)" ] \
-   && [ ! -e "$DMK/data/workspaces/dk-add1-child/main/00_playground/.bootstrap-incomplete" ]; then
+   && [ ! -e "$DMK/data/.git/ctx-pending/dk-add1-child/main" ]; then
   ok "nested dir-mode ctx-init --on killed before ln resumes without re-prompting"
 else bad "dk6 pre=$pre_ok krc=$krc rc=$rc out=[$out] st=[$(dm_clean workspaces/dk-add1-child)]"; fi
 

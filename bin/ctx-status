@@ -331,7 +331,7 @@ if backlog_issues:
 if wired == "custom":
     warn.append("core.hooksPath is set to a custom path, so the 5MB pre-commit guard may not run. Run ctx-setup for details.")
 elif wired != "ok":
-    warn.append("Data repo wiring (core.hooksPath, playground exclude) is missing. The 5MB pre-commit guard may not run. Run ctx-init again.")
+    warn.append("Data repo wiring (core.hooksPath, compiled-output excludes) is missing. The 5MB pre-commit guard may not run. Run ctx-init again.")
 if standalone_remote:
     warn.append("Context is stored in the code repo (%s), which has git remote %s. Private context commits could be pushed there. Run %s/ctx-setup --context <path>."
                 % (data_dir, standalone_remote, bin_dir))
@@ -488,7 +488,7 @@ if stale:
 
 expired = []
 try:
-    for l in _ctx_lessons.load(os.path.join(ws_dir, "lessons"), checkout, main_branch, host=False):
+    for l in _ctx_lessons.load(os.path.join(ws_dir, "_lessons"), checkout, main_branch, host=False):
         if l["verdict"] == "no":
             expired.append("  %s %s (false `%s`)" % (l["id"], l["title"], l["why"]))
 except Exception:

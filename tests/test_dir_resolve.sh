@@ -96,7 +96,7 @@ if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = b ]; then
 out=$(r "$N" ctx-status --topic nope); rc=$?
 if [ $rc -ne 0 ] && grep -q 'topic nope does not exist' <<<"$out" && grep -q 'b, main' <<<"$out"; then
   ok "unknown topic stops and lists existing topics"; else bad "unknown topic rc=$rc $out"; fi
-for t in '../x' 'a/b' '_archive' 'lessons' '-x' ''; do
+for t in '../x' 'a/b' '_archive' '_lessons' '-x' ''; do
   out=$(r "$N" ctx-status --topic "$t"); rc=$?
   if [ $rc -ne 0 ]; then ok "rejects --topic '$t'"; else bad "accepted --topic '$t' $out"; fi
 done
@@ -188,7 +188,7 @@ if [ $rc -ne 0 ] && [ "$(data_head)" = "$before" ] && [ "$(data_status)" = " M w
 git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/notes/b/TODO.md
 
 # Lessons and workspace in non-git dir
-LN=$W/notes/lessons; mkdir -p "$LN"
+LN=$W/notes/_lessons; mkdir -p "$LN"
 printf -- '---\nid: L1\napplies_if:\n  - tree_has: tools/gen.py\n---\n# n-tree\n\nx\n' > "$LN/L1-t.md"
 printf -- '---\nid: L2\napplies_if: always\n---\n# n-always\n\ny\n' > "$LN/L2-a.md"
 out=$(r "$N" ctx-workspace); rc=$?
@@ -204,7 +204,7 @@ if [ $rc -eq 0 ] && grep -q '^### L1 n-tree · unverified (not a git directory)$
   ok "ctx-lessons"; else bad "ctx-lessons rc=$rc $out"; fi
 out=$(r "$N" ctx-save --lesson L1-t.md "add L1"); rc=$?
 files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
-if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/lessons: add L1" ] && [ "$files" = "workspaces/notes/lessons/L1-t.md" ]; then
+if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/lessons: add L1" ] && [ "$files" = "workspaces/notes/_lessons/L1-t.md" ]; then
   ok "ctx-save --lesson commits at workspace level without topic"; else bad "ctx-save --lesson rc=$rc files=[$files] $out"; fi
 rm -f "$LN/L2-a.md"
 
@@ -223,7 +223,7 @@ git init -q -b main "$P"
 mkdir -p "$P/tools" "$P/src"; echo x > "$P/tools/gen.py"
 git -C "$P" add -A && git -C "$P" commit -q -m init
 on "$P/src"
-LP=$W/dev-proj/lessons; mkdir -p "$LP"
+LP=$W/dev-proj/_lessons; mkdir -p "$LP"
 printf -- '---\nid: G1\napplies_if:\n  - tree_has: tools/gen.py\n---\n# g-has\n\nx\n' > "$LP/G1.md"
 printf -- '---\nid: G2\napplies_if:\n  - tree_has: no/such\n---\n# g-gone\n\nx\n' > "$LP/G2.md"
 out=$(r "$P/src" ctx-lessons); rc=$?

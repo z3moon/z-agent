@@ -139,7 +139,7 @@ while i < len(recs):
         print(rec[3:].decode("utf-8", "replace"))
 PY
 )"
-[ -z "$BIG" ] || die "files over the 5MB commit limit would go into the archive commit. Move them out of the context (00_playground/ is not committed), then retry.
+[ -z "$BIG" ] || die "files over the 5MB commit limit would go into the archive commit. Move them out of the context (workfiles/ is committed too; keep only a summary or compressed copy), then retry.
 $(sed 's/^/  /' <<<"$BIG")"
 
 # Plan the detach now so its checks come before any change.
@@ -237,6 +237,7 @@ else
   ctx_git_commit_scoped "$DST_REL" "$MSG"
 fi
 PENDING=""
+rm -f "$(ctx_pending_path "$WS" "$BRANCH_DIR")"
 
 printf 'ctx-archive: %s -> %s (%s)\n' "$BRANCH_DIR" "_archive/$DST_NAME" "$NEW_STATUS"
 

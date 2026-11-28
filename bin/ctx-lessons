@@ -8,9 +8,9 @@ source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 ctx_take_topic "$@"
 set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"}
 ctx_resolve_ws "$CTX_TOPIC_ARG"
-out="$(python3 "$CTX_BIN/_ctx_lessons.py" render "$CTX_WS_DIR/lessons" "$CTX_CHECKOUT" "$@")"
+out="$(python3 "$CTX_BIN/_ctx_lessons.py" render "$CTX_WS_DIR/_lessons" "$CTX_CHECKOUT" "$@")"
 if [ -n "$out" ]; then
   printf '%s\n' "$out"
 else
-  echo "(no lessons: $CTX_WS_DIR/lessons)"
+  echo "(no lessons: $CTX_WS_DIR/_lessons)"
 fi

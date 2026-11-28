@@ -27,7 +27,7 @@ WT="$S/wt/wt-a"
 git -C "$S/repo" worktree add -q -b wt-a "$WT" main
 (cd "$WT" && "$BIN/ctx-init" >/dev/null 2>&1)
 
-LS="$Z_AGENT_CONTEXT/workspaces/repo/lessons"; mkdir -p "$LS"
+LS="$Z_AGENT_CONTEXT/workspaces/repo/_lessons"; mkdir -p "$LS"
 printf -- '---\nid: L1\napplies_if: always\n---\n# lesson-xyz\n\nlesson body\n' > "$LS/L1-x.md"
 
 out=$(cd "$WT" && "$BIN/ctx-workspace" 2>&1); rc=$?
@@ -60,9 +60,9 @@ if [ $rc -eq 0 ] && grep -q 'L1 lesson-xyz · applies' <<<"$out" && grep -q '^- 
 
 out=$(cd "$WT" && "$BIN/ctx-save" --lesson L1-x.md "add L1" 2>&1); rc=$?
 files=$(git -C "$Z_AGENT_CONTEXT" log -1 --name-only --format=)
-other=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/lessons/L2-y.md)
+other=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/_lessons/L2-y.md)
 bad_out=$(cd "$WT" && "$BIN/ctx-save" --lesson ../AGENTS.md 2>&1); bad_rc=$?
-if [ $rc -eq 0 ] && [ "$files" = "workspaces/repo/lessons/L1-x.md" ] && [ "$other" = "?? workspaces/repo/lessons/L2-y.md" ] \
+if [ $rc -eq 0 ] && [ "$files" = "workspaces/repo/_lessons/L1-x.md" ] && [ "$other" = "?? workspaces/repo/_lessons/L2-y.md" ] \
    && [ $bad_rc -ne 0 ]; then
   ok "ctx-save --lesson isolates scope"; else bad "ctx-save --lesson rc=$rc files=[$files] other=[$other] bad=$bad_rc $out"; fi
 
@@ -74,9 +74,9 @@ for g in 'L*' 'L?-x.md' 'L[12]-x.md' 'L1-x.m\d'; do
   o=$(cd "$WT" && "$BIN/ctx-save" --lesson "$g" "glob" 2>&1) && { good=0; echo "  accepted $g: $o"; }
   grep -q 'glob characters' <<<"$o" || { good=0; echo "  $g refused without naming glob characters: $o"; }
 done
-st=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/lessons)
+st=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo/_lessons)
 if [ $good -eq 1 ] && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$head" ] \
-   && [ "$st" = " M workspaces/repo/lessons/L1-x.md"$'\n'"?? workspaces/repo/lessons/L2-y.md" ]; then
+   && [ "$st" = " M workspaces/repo/_lessons/L1-x.md"$'\n'"?? workspaces/repo/_lessons/L2-y.md" ]; then
   ok "ctx-save --lesson refuses glob characters"; else bad "ctx-save --lesson glob st=[$st]"; fi
 
 # --workspace commits user-approved workspace-level edits with the current context only.
@@ -90,8 +90,8 @@ if [ $rc -eq 0 ] && [ "$(git -C "$Z_AGENT_CONTEXT" log -1 --format=%s)" = "repo/
   ok "ctx-save --workspace commits a workspace AGENTS.md edit with the current context"; else bad "--workspace rc=$rc files=[$files] $out"; fi
 st=$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo)
 if [ "$(wc -l <<<"$st")" -eq 3 ] && grep -qxF ' M workspaces/repo/wt-b/HANDOFF.md' <<<"$st" \
-   && grep -qxF ' M workspaces/repo/lessons/L1-x.md' <<<"$st" && grep -qxF '?? workspaces/repo/lessons/L2-y.md' <<<"$st"; then
-  ok "ctx-save --workspace leaves a sibling context and lessons/ alone"; else bad "--workspace left st=[$st]"; fi
+   && grep -qxF ' M workspaces/repo/_lessons/L1-x.md' <<<"$st" && grep -qxF '?? workspaces/repo/_lessons/L2-y.md' <<<"$st"; then
+  ok "ctx-save --workspace leaves a sibling context and _lessons/ alone"; else bad "--workspace left st=[$st]"; fi
 
 # A workspace file named wt-* stays literal, and an ignored one is skipped because git add refuses it.
 echo '*~' >> "$Z_AGENT_CONTEXT/.git/info/exclude" && echo bak > "$R/AGENTS.md~"

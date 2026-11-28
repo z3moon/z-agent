@@ -220,7 +220,7 @@ if [ $rc -ne 0 ] && [ ! -e "$P/.git/.agent-context" ] && [ "$(data_head)" = "$be
 
 # Rejections
 before=$(data_head); ls_before=$(ls -A "$W" "$W/notes")
-for t in '../x' 'a/b' '.hidden' '-x' '_archive' 'lessons' 'café' 'a b' ''; do
+for t in '../x' 'a/b' '.hidden' '-x' '_archive' '_lessons' 'café' 'a b' ''; do
   out=$(on "$N" --topic "$t"); rc=$?
   if [ $rc -ne 0 ]; then ok "rejects topic name '$t'"; else bad "accepted topic name '$t' $out"; fi
 done
@@ -273,6 +273,10 @@ out=$(on "$N" --topic b); rc=$?
 if [ $rc -eq 0 ] && [ "$(readlink "$N/.agent-context")" = "$W/notes" ] && grep -q 'joined existing topic' <<<"$out" \
    && [ "$(data_head)" = "$before" ]; then
   ok "re-enabling joins existing topic"; else bad "re-enable rc=$rc $out"; fi
+
+out=$(on "$N" --topic lessons); rc=$?
+if [ $rc -eq 0 ] && [ -d "$W/notes/lessons/workfiles" ] && grep -qx 'topic: lessons' "$W/notes/lessons/HANDOFF.md"; then
+  ok "lessons is allowed as a topic name now that workspace lessons live in _lessons"; else bad "topic lessons rc=$rc $out"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

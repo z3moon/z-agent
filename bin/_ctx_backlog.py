@@ -21,7 +21,7 @@ from _ctx_strategy import _frontmatter  # noqa: E402
 
 BACKLOG = "_backlog"
 ARCHIVE = "_archive"
-NOT_CONTEXTS = (BACKLOG, ARCHIVE, "lessons")
+NOT_CONTEXTS = (BACKLOG, ARCHIVE, "_lessons")
 REQUIRED = ("id", "status", "priority", "goal", "checked")
 STATUSES = ("open", "hold")
 PRIORITIES = ("P0", "P1", "P2")

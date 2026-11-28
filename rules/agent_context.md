@@ -72,7 +72,8 @@ Dir mode applies to directories outside a linked worktree where the user enabled
 - Keep `TODO.md` as a list only. Each item exists in one file at a time.
 - A `[z-agent turn]` reminder may arrive with each user turn. Unless the reply is trivial, check it against the goal and TODO state shown there. End every reply, trivial or not, with the `z-agent:` status line it gives.
 - The workspace backlog is one file per item in the workspace `_backlog/`. When starting an item, move it into this context with `~/.config/z-agent/.code/bin/ctx-backlog take B<n>`.
-- If a `## ✗ Dead End:` also occurred on another branch or reflects a recurring environment/tool fact, propose promoting it to a workspace lesson (`lessons/`). Follow the lessons section of `~/.config/z-agent/.code/AGENTS.md`, and do not write a lesson without user approval.
+- Put working files worth keeping (repro/benchmark/verification scripts, data backing conclusions, reverted patches, reports, drafts) in `.agent-context/workfiles/` and link them from `history/` or `HANDOFF.md`. Everything in `workfiles/` is committed; keep throwaway scratch in `/tmp`, and exclude compiled outputs, one-command reproducible output, plain repo copies, and files over 5MB.
+- If a `## ✗ Dead End:` also occurred on another branch or reflects a recurring environment/tool fact, propose promoting it to a workspace lesson (`_lessons/`). Follow the lessons section of `~/.config/z-agent/.code/AGENTS.md`, and do not write a lesson without user approval.
 - Save context changes only with `~/.config/z-agent/.code/bin/ctx-save`. Never assemble raw git commands for the context repo.
 - Full rules live in `~/.config/z-agent/.code/AGENTS.md`. Read it when needed.
 - Context repos may be pushed to GitHub. Never copy private strategy-layer content (goal descriptions, promotion details); write IDs only.

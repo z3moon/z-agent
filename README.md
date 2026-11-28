@@ -23,7 +23,7 @@ Multi-day tasks break down between sessions. Every fresh chat asks for the same 
 - **Directory mode (any terminal or IDE):** Run `/z-ctx-on <topic>` (`$z-ctx-on` in Codex) in any project folder to enable memory. You can keep multiple topics in the same directory for parallel tracks; the next session asks which topic to attach or lets you skip memory.
 - **Git worktree mode (automatic):** Open any git linked worktree (plain `git worktree add`, herdr, Orca, or similar) and the `SessionStart` hook bootstraps and attaches an isolated context automatically with one context per worktree.
 
-**Why bind to a directory?** Scoping memory to a directory keeps the topic picker focused on the project you are in instead of a flat global list. Shared project instructions (`AGENTS.md`), `_backlog/`, and cross-topic `lessons/` live once at the workspace level and load for every topic and worktree under that repo.
+**Why bind to a directory?** Scoping memory to a directory keeps the topic picker focused on the project you are in instead of a flat global list. Shared project instructions (`AGENTS.md`), `_backlog/`, and cross-topic `_lessons/` live once at the workspace level and load for every topic and worktree under that repo.
 
 ## What a session looks like
 
@@ -68,7 +68,7 @@ flowchart LR
   end
 
   subgraph Store["Central Context Repo (~/z-agent-data/context)"]
-    S1["workspaces/dev-app/ (topics, _backlog, lessons, _archive)"]
+    S1["workspaces/dev-app/ (topics, _backlog, _lessons, _archive)"]
     S2["workspaces/dev-lib/feat-a/"]
     S3["workspaces/dev-lib/fix-b/"]
   end
@@ -91,7 +91,7 @@ flowchart LR
 Deterministic scripts handle the repetitive parts so agents do not drift:
 
 - `ctx-save` commits only the active topic or worktree under `fcntl.flock` and literal git pathspecs, so parallel tabs or worktrees never corrupt the shared git index.
-- Workspace lessons in `lessons/` carry declarative conditions (`tree_has`, `tree_grep`, `os`, `host_has`). `ctx-start` evaluates them against HEAD, injects full text for matching lessons, and flags lessons whose conditions no longer hold on the main branch.
+- Workspace lessons in `_lessons/` carry declarative conditions (`tree_has`, `tree_grep`, `os`, `host_has`). `ctx-start` evaluates them against HEAD, injects full text for matching lessons, and flags lessons whose conditions no longer hold on the main branch.
 - Project-wide backlog items live in `_backlog/` (`ctx-backlog take` moves an item into a branch or topic), and `/z-ctx-archive` preserves history in `_archive/` while detaching linked worktrees safely.
 
 ## Install

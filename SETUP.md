@@ -21,7 +21,7 @@ Scripts handle everything deterministic; ask the user only for choices that requ
 **Automatic**:
 
 - Code location: clone anywhere. Scripts locate themselves from their own path; rules, skills, and hooks resolve through `~/.config/z-agent/.code`.
-- `core.hooksPath` (5MB commit guard) and playground excludes: wired automatically on the context repo by `ctx-setup` and `ctx-init` when unset (or pointing to another or moved clone's `.githooks`). An existing custom `core.hooksPath` is left untouched and reported as `WARN`.
+- `core.hooksPath` (5MB commit guard) and compiled-output excludes: wired automatically on the context repo by `ctx-setup` and `ctx-init` when unset (or pointing to another or moved clone's `.githooks`). An existing custom `core.hooksPath` is left untouched and reported as `WARN`.
 - Worktree location: works with plain `git worktree add` as well as worktree managers (herdr, Orca, Claude Code, Codex), including bare repos.
 - Workspace name: derived automatically from the main repo path (`~/dev/my-app` -> `dev-my-app`).
 

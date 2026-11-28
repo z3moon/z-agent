@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate workspace lessons (lessons/*.md) against a worktree or directory.
+"""Evaluate workspace lessons (_lessons/*.md) against a worktree or directory.
 
 Usage
   _ctx_lessons.py render  <lessons_dir> <repo> [--ref REV]

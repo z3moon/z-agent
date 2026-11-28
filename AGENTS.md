@@ -49,14 +49,14 @@ Prerequisites are summarized at the top of `SETUP.md`.
         ├── workspace.json         Owner path (~-relative) and main_branch, written by ctx-init
         ├── AGENTS.md              Workspace-specific instructions only (build/test commands, conventions)
         ├── _backlog/              Cross-branch backlog, one B<n>-<slug>.md per item not yet started
-        ├── lessons/               Cross-branch conditional lessons, one per file, injected when conditions match
+        ├── _lessons/              Cross-branch conditional lessons, one per file, injected when conditions match
         ├── _archive/              Merged or abandoned branches
         └── <branch_dir>/          Worktree directory basename, or topic name in dir mode
             ├── HANDOFF.md         Single entry point for every new session
             ├── TODO.md
             ├── B<n>-<slug>.md     Backlog items this context took on (optional)
             ├── history/           YYYY-MM-DD-<slug>.md
-            ├── 00_playground/     Temporary scratch files (only shared/ is committed)
+            ├── workfiles/         Preserved working files (all committed)
             └── (full) 01_research/ 02_analysis/ 03_design/ 04_plan/ 05_decision/
 ```
 
@@ -96,7 +96,7 @@ A subagent uses the context path and topic its caller passes, adding `--topic` t
    - `ctx-session` appends the session ID to `HANDOFF.md` frontmatter `sessions:` in block format (deduplicated; falls back to `YYYY-MM-DD-N` when no ID is given), keeps the newest 5, and commits it in the background when HANDOFF has no other unsaved edits. Session count feeds promotion trigger #1.
    - `ctx-workspace` (shared workspace `AGENTS.md` plus matching lessons) and `ctx-status`.
    - Backlog item files (`B<n>-*.md`) in the context directory are listed under `Files to read` right after `HANDOFF.md`.
-   - Output fits within a 9,000-byte / 240-line budget. Overflowing blocks are written atomically to per-session `00_playground/ctx-start-<block>-<session>.txt` (or `ctx-start-<block>.txt` without a session ID) and listed under `Files to read` because tools truncate long outputs in the middle (Antigravity ~9.9KB, Codex 10KiB / 256 lines). A run removes its own spill file once the block fits inline again and sweeps stale `ctx-start-*` spill files older than 24 hours. The final line reports byte and line counts.
+   - Output fits within a 9,000-byte / 240-line budget. Overflowing blocks are written atomically to per-session `~/.local/state/z-agent/spill/ctx-start-<scope>-<block>-<session>.txt` (or without `-<session>` when no session ID is given) and listed under `Files to read` because tools truncate long outputs in the middle (Antigravity ~9.9KB, Codex 10KiB / 256 lines). A run removes its own spill file once the block fits inline again and sweeps stale `ctx-start-*` spill files older than 24 hours. The final line reports byte and line counts.
 2. Read every path under `Files to read` in order to the end. Read `.agent-context/HANDOFF.md` **first, always**.
    For strategy files (`STRATEGY.md`, `principles.md`), see [Strategy Layer](#strategy-layer).
 3. Apply workspace `AGENTS.md` and lessons for the rest of the session.
@@ -118,7 +118,7 @@ Directories without opt-in continue to return `ctx-start: skip`.
 - When `ctx-start` runs in a directory without its own `.agent-context` that sits under one or more enabled ancestor contexts (dir mode or linked worktree), it does not attach; instead it exits 0 with `ctx-start: warning (ancestor context exists, not attached)` listing every enabled ancestor (`~`-relative path and relative offset), and `ctx-hook` injects that warning. Regular subdirectories of an enabled git repo or linked worktree still resolve to their own root without warning.
 - When `/z-ctx-on` (`ctx-init --on`) runs in a directory without its own `.agent-context` and one or more ancestor directories already have dir mode enabled, `ctx-init` writes nothing and exits 0 with `ctx-init: confirm nested workspace`, showing the current directory (`./<rel> (~/<path>)`) and every enabled ancestor with one topic per line (or `(no active topics)`). The three options are: (1, recommended) create a new workspace and topic here via `--nested`, (2) use an ancestor directory's workspace by telling the user to restart the agent in that ancestor directory and canceling, or (3) cancel.
 - Topics are subdirectories under the workspace and are distinguished from worktree contexts by the `topic:` frontmatter key in `HANDOFF.md`. Passing an existing topic name joins it; colliding with a worktree context name stops with an error.
-- Topic names allow ASCII letters, digits, and `._-`, starting with a letter or digit. `lessons` is reserved. Non-ASCII names are rejected because macOS stores filenames in NFD, which breaks cross-machine comparisons.
+- Topic names allow ASCII letters, digits, and `._-`, starting with a letter or digit (which prevents collisions with `_`-prefixed framework directories such as `_archive`, `_backlog`, and `_lessons`). Non-ASCII names are rejected because macOS stores filenames in NFD, which breaks cross-machine comparisons.
 - A session binds to a topic via its session ID in that topic's `HANDOFF.md` `sessions:` list, which keeps the newest 5 IDs, so an older session that drops out must bind again. A session belongs to at most one topic; switching a bound session to another topic requires user confirmation (`ctx-start: confirm switching topic`), committing any uncommitted edits in the old topic first, and re-running with `--rebind`.
   `ctx-start` binds automatically only a session whose ID is already in one topic's `sessions:`. Otherwise it lists the topics (first sentence of Current Status and updated date), even when only one exists, and lets the LLM ask the user.
   The list also offers `ctx-start --no-topic`, which records the session ID (and a differing env session ID) in `~/.local/state/z-agent/no-topic/` (local, never committed) and prints `ctx-start: skip`. The record covers the session in every dir-mode directory. Later `ctx-start` runs of that session without `--topic` print the same skip line, so the hook injects nothing, and commands that resolve a topic stop. `ctx-start --topic` (and so `/z-ctx-on`) clears the record when it binds. Without a session ID nothing is recorded.
@@ -251,6 +251,15 @@ Add work to `TODO.md` before its first file edit, even as one line for a small f
 > [!NOTE]
 > **Active branch lists are never stored manually.** They are derived from `HANDOFF.md` frontmatter and printed by `ctx-status`, avoiding concurrent edit conflicts and stale entries after archiving.
 
+### workfiles/ — Preserved Working Files (All Committed)
+
+Everything under `workfiles/` is committed by `ctx-save`. Do not put throwaway scratch here; use `/tmp` or the code worktree's build/output directory instead.
+
+- **Keep:** scripts and temporary source written while solving the problem (repro, probe, benchmark, measurement, verification scripts), output data backing a conclusion, reverted experimental diffs or patches, reports, and unpublished drafts (bug comments, commit messages).
+- **Exclude:** compiled outputs (intermediates, object files, binaries, build directories), output that a single command can reproduce, and plain copies of files from the code repository.
+- **Link:** reference every kept file from `history/` or `HANDOFF.md` so later sessions know why it exists.
+- **Guards:** `.git/info/exclude` ignores common compiled-output extensions (`*.o`, `*.obj`, `*.a`, `*.so`, `*.dylib`, `*.dll`, `*.exe`, `*.pyc`, `*.class`) as a minimal safety net, and the 5MB pre-commit hook blocks large files (keep only a summary or compressed copy, or store large data outside the context and record how to regenerate it).
+
 ### workspaces/\<workspace\>/_backlog/B\<n\>-\<slug\>.md — Backlog Items, One per File
 
 The workspace backlog holds bugs and improvements that no context has started. Each item is one file built from [`_template_backlog.md`](_template_backlog.md), and the file's location is its state:
@@ -275,7 +284,7 @@ The workspace backlog holds bugs and improvements that no context has started. E
 
 Workspaces created before `_backlog/` may still have a top-level `TODO.md`. No script parses it. When the user asks, move its items by hand into `_backlog/` item files and delete it.
 
-### workspaces/\<workspace\>/lessons/L\<n\>-\<slug\>.md — Conditional Lessons, One per File
+### workspaces/\<workspace\>/_lessons/L\<n\>-\<slug\>.md — Conditional Lessons, One per File
 
 Recurring dead ends and environment facts that span branches. Because worktrees branch from different commits and run on different hosts, each lesson carries **applicability conditions** evaluated per worktree by script (P5).
 
@@ -305,12 +314,12 @@ Recurring dead ends and environment facts that span branches. Because worktrees 
 
 | Tier | Contents | When |
 |---|---|---|
-| **lite** | `HANDOFF.md`, `TODO.md`, `history/`, `00_playground/` | Default for every new branch |
+| **lite** | `HANDOFF.md`, `TODO.md`, `history/`, `workfiles/` | Default for every new branch |
 | **full** | `lite` + `01_research/`, `02_analysis/`, `03_design/`, `04_plan/`, `05_decision/` | Promotion only |
 
 Starting everything as `lite` avoids upfront friction.
 
-Full-tier directories hold curated documents. Raw logs, tool output, and scripts made while solving a problem go in `00_playground/`; the findings drawn from them go here. Placement is a convention only, and scripts do not read the contents.
+Full-tier directories hold curated documents. Reusable scripts, raw measurements, reverted patches, and drafts worth keeping go in `workfiles/`; the findings drawn from them go here. Placement is a convention only, and scripts do not read the contents.
 
 | Directory | Holds | Write when |
 |---|---|---|
@@ -408,8 +417,8 @@ This lets `git log -- workspaces/<workspace>/<branch_dir>/` extract a single bra
 > These commit conventions apply **only to the context data repository**.
 > Code repositories follow their own commit guidelines (such as 50/72 formatting). Never mix the two.
 
-Under `00_playground/`, only `shared/` is committed; put only files that need to sync across machines there.
-A pre-commit hook blocks staged files larger than 5MB.
+Everything under `workfiles/` is committed; see [workfiles/](#workfiles--preserved-working-files-all-committed) for what to keep and exclude.
+Compiled-output patterns in `.git/info/exclude` and a pre-commit hook blocking staged files larger than 5MB act as safety nets.
 Hooks live in `.githooks/` and are wired via `core.hooksPath`. Because git config is not committed, `ctx-init` and `ctx-setup` wire it per clone when unset (or when pointing to another or moved clone's `.githooks`) while leaving any custom `core.hooksPath` untouched, and `ctx-status` warns if it is missing or custom.
 
 ---
@@ -434,7 +443,7 @@ Never run raw `git add` or `git commit` on the data repo: doing so bypasses the 
 Each session may write freely only inside **its own branch directory** (P7).
 Workspace-level files (`AGENTS.md`, `workspace.json`) are shared across sessions and excluded from default saves.
 Only the bootstrap commit of the `ctx-init` run that created the workspace, or of a later run finishing an interrupted bootstrap, adds them, and only files never committed, so other sessions' pending edits to them stay out.
-Save user-approved edits to them with `ctx-save --workspace`, which adds the workspace's top-level files to the current context's commit but never sibling contexts or `lessons/`.
+Save user-approved edits to them with `ctx-save --workspace`, which adds the workspace's top-level files to the current context's commit but never sibling contexts or `_lessons/`.
 `ctx-archive` commits only the source and destination paths of the move.
 `_backlog/` is shared the same way. `ctx-save --backlog <file>` commits one item file, and `ctx-backlog take` and `ctx-backlog drop` commit only the two paths of their move.
 
@@ -442,7 +451,7 @@ Save user-approved edits to them with `ctx-save --workspace`, which adds the wor
 Parallel first starts in a new repository therefore never see or edit each other's files.
 When another session creates the same name first, a run from the same checkout links to it, a dir-mode run joins the topic, and any other run stops without writing so that a rerun shows the same-name choices.
 
-A first start or bootstrap can also be killed partway, usually by the hook's 4-second limit or an interrupted tool command. Until its bootstrap commit lands, every new context (worktree, kept `<name>-N`, or dir-mode topic) holds `00_playground/.bootstrap-incomplete` (never committed) with its root path.
+A first start or bootstrap can also be killed partway, usually by the hook's 4-second limit or an interrupted tool command. Until its bootstrap commit lands, every new context (worktree, kept `<name>-N`, or dir-mode topic) holds a local pending marker at `<context-repo>/.git/ctx-pending/<workspace>/<name>` (never committed) with its root path.
 The next `ctx-start` or `ctx-init` from that checkout or directory then finishes the link, `info/exclude`, hook wiring, and commit, instead of offering the same-name choices (for worktrees or `<name>-N`) or skipping the staged commit (for dir mode).
 A run killed with SIGKILL skips its cleanup and leaves its temporary directory in `.git/`; a later first start removes such directories once they are an hour old.
 
@@ -464,11 +473,11 @@ They do not require the `flock` CLI (locking uses Python `fcntl.flock`). `ctx-se
 | `ctx-install` | Links `~/.config/z-agent/.code` to this clone and installs per-file rule symlinks from `rules/*.md` into detected tools (or `--tools`). Optional modules (`strategy`, `publishing_approval`) are linked only when enabled; installed symlinks are the state. First install on a tool (no `agent_context.md` link) enables `publishing_approval`; later runs preserve state unless `--with`/`--without` is passed. Warns if `.strategy` exists while `strategy` is disabled. Adds a managed block to `~/.codex/AGENTS.md` for Codex. Symlinks `skills/*` per directory into `~/.gemini/config/skills`, `~/.claude/skills`, and `~/.agents/skills`. Never writes into a symlinked `~/.codex/AGENTS.md` or symlinked rule/skill directory target: if all expected `.code` links (or the Codex block) are already present, reports `OK`; otherwise reports what is not loaded or incomplete (without claiming `on` for unloaded modules) and exits 3, which `ctx-setup` reports as WARN. Installs one SessionStart hook per tool (`~/.gemini/config/hooks.json` group `z-agent`, `~/.claude/settings.json` and `~/.codex/hooks.json` `hooks.SessionStart`, running `ctx-hook <tool>` with 6s timeout) and one per-turn hook (group `z-agent-turn` `PreInvocation`, `hooks.UserPromptSubmit`, running `ctx-hook <tool> turn`) while preserving unrelated entries byte-for-byte. `--check` exits 1 when no tools are detected or when links or hooks are missing, drifted, shadowed, or point to another clone (taking precedence over exit 3); `--uninstall` removes only items created by this install (removing only our handler from mixed hook entries, deleting a hook file only when install created it, and keeping `.code` with exit 1 if any hook config still references `ctx-hook`). Idempotent |
 | `ctx-hook` | SessionStart and per-turn hook for Antigravity, Claude, and Codex. With `turn`, runs `ctx-remind` in any directory and injects its output instead; Antigravity `PreInvocation` fires on every model call, so it injects only when `executionId` (or `lastUserInput`) changes (state per conversation in `~/.local/state/z-agent/turn/`, 7-day expiry). Turn mode emits the `z-agent: off` line without spawning when neither a context nor `STRATEGY.md` can apply, and logs only failures, prefixed `turn-` (for example `turn-timeout`). Without `turn`, it fast-skips in Python without spawning bash if no `.agent-context` or non-directory `.git` (file or symlink) exists walking upward (unless `GIT_DIR` etc. is set). Otherwise reads cwd (`workspacePaths` for Antigravity, `cwd` for Claude/Codex) and session ID (`conversationId` / `session_id`) from stdin, clears other tools' inherited session ID env vars, runs `ctx-start --session`, and outputs prefixed with `[z-agent hook]` (`injectSteps` `systemMessage` JSON for Antigravity, plain text for Claude/Codex), including `ctx-start: warning` on ancestor contexts or dubious git ownership (logged as `warn`). Always exits 0 and emits nothing (Antigravity `{}`) on skip, error, 4s timeout, invalid stdin, or Antigravity subagents (`parentConversationId`). Appends one line per run to `~/.local/state/z-agent/hook.log` (capped at 32KiB) |
 | `ctx-remind` | Prints the per-turn reminder: an instruction to end every reply with `z-agent: on <workspace>/<context>` (or `z-agent: off` unless the worktree link exists or the session is bound to the topic), then branch `metrics:` and up to three strategy focus lines when `STRATEGY.md` exists, then the open TODO count and next item when a context resolves (an empty TODO gets a write-it-first line). Prints only the status instruction when neither applies. Read-only |
-| `ctx-start` | Single-command session start: runs `ctx-init` if needed (no link yet, or a first start killed before its bootstrap commit), then `ctx-session`, `ctx-workspace`, and `ctx-status` (sharing a lesson cache and time budget when lessons exist). Lists backlog item files (`B<n>-*.md`) in the context directory under `Files to read` right after `HANDOFF.md`. Moves blocks exceeding the 9,000-byte / 240-line budget atomically to session-suffixed `00_playground/ctx-start-*.txt` files, lists them under `Files to read`, and sweeps stale spill files older than 24 hours. Handles dir-mode topic selection/rebinding and `--no-topic`, unlinked same-name worktree prompts (B5), archived-context prompts without writing, and ancestor-context or dubious-ownership warnings (`ctx-start: warning`) without attaching |
+| `ctx-start` | Single-command session start: runs `ctx-init` if needed (no link yet, or a first start killed before its bootstrap commit), then `ctx-session`, `ctx-workspace`, and `ctx-status` (sharing a lesson cache and time budget when lessons exist). Lists backlog item files (`B<n>-*.md`) in the context directory under `Files to read` right after `HANDOFF.md`. Moves blocks exceeding the 9,000-byte / 240-line budget atomically to session-suffixed `~/.local/state/z-agent/spill/ctx-start-*.txt` files, lists them under `Files to read`, and sweeps stale spill files older than 24 hours. Handles dir-mode topic selection/rebinding and `--no-topic`, unlinked same-name worktree prompts (B5), archived-context prompts without writing, and ancestor-context or dubious-ownership warnings (`ctx-start: warning`) without attaching |
 | `ctx-session` | Appends a session ID to `HANDOFF.md` `sessions:` in block format (deduplicated; defaults to `YYYY-MM-DD-N`). Keeps the newest 5 IDs, dropping the oldest. Edits under `.git/ctx-handoff.lock`, so parallel starts keep every ID within that limit. Commits each changed HANDOFF that differs from HEAD only in `sessions:` (unsaved edits stay out). Under ctx-start (`CTX_SESSION_DETACH=1`) the commit runs detached without warnings; run directly, a failed commit only warns. In dir mode, requires `--topic` and removes the session ID from any other topic (never removes date IDs) |
 | `ctx-workspace` | Prints workspace `AGENTS.md` and evaluated lessons for the current worktree. Invoked by `ctx-start`. Read-only |
 | `ctx-lessons` | Evaluates and prints workspace lessons for the current worktree (`--ref REV` to evaluate against another commit). Read-only |
-| `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. New directories are built in a temp dir and moved in under `.git/ctx-init.lock`, so parallel first starts are safe. Every new context (worktree, kept `<name>-N`, or dir-mode topic) holds `00_playground/.bootstrap-incomplete` until its bootstrap commit lands, and a later run from that checkout or directory finishes an interrupted bootstrap. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>] [--nested]` / `--off` for dir mode (prompting with `ctx-init: confirm nested workspace` without writing when an ancestor already has dir mode enabled) |
+| `ctx-init` | Bootstraps workspace and branch directories, creates `.agent-context` symlink, and wires hooks. Idempotent. New directories are built in a temp dir and moved in under `.git/ctx-init.lock`, so parallel first starts are safe. Every new context (worktree, kept `<name>-N`, or dir-mode topic) holds a marker under `.git/ctx-pending/` until its bootstrap commit lands, and a later run from that checkout or directory finishes an interrupted bootstrap. Writes `workspace.json` for new workspaces; stops with `--main-branch <branch>` instructions if the main branch cannot be detected. Supports `--existing continue|keep` on same-name collisions, `--existing fresh` to start beside an archived context of the same checkout (it stops otherwise), and `--on [--topic <topic>] [--nested]` / `--off` for dir mode (prompting with `ctx-init: confirm nested workspace` without writing when an ancestor already has dir mode enabled) |
 | `ctx-status` | Reports focus goals, tier, promotion triggers, HANDOFF health (line count, one-line rule, freshness), decision counts, workspace backlog open/hold counts with this context's items and one warning when backlog checks fail (details in `ctx-backlog`), recent history H1s, active branches, cleanup and stale candidates, and lesson expiration candidates. In dir mode, skips changed file counts and cleanup or stale candidates |
 | `str-status` | Prints compact standalone strategy summary (focus, deadlines with upcoming/overdue warnings, non-goals, missing layer files, principles paths, and rubric gap count). Warns about a passed or malformed `review_by`, unknown `active_layers` names, listed `okr`/`promo` layers lacking `okr_file`/`promo_file`, active layers without a section, and more than 60 lines. Reports a broken `.strategy` symlink (exit 1) and works in any directory even when `.context` is broken or absent. Read-only |
 | `ctx-decide` | Counts decisions in this context's history (new vs. legacy format, complete fields, decider breakdown, superseded, active outside HANDOFF) and prints the next ID. Validates today's history (decisions and `★ Impact:` entries) and `HANDOFF.md`; exits 1 on issues. Read-only |

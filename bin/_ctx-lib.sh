@@ -266,12 +266,21 @@ ctx_hooks_path() {
   if [ "$CTX_DATA" = "$CTX_CODE" ]; then echo .githooks; else echo "$CTX_CODE/.githooks"; fi
 }
 
-# Keep playground excludes in info/exclude rather than the code repo's .gitignore.
-CTX_DATA_EXCLUDES='**/00_playground/*
-!**/00_playground/shared/'
+# Keep compiled-output excludes in info/exclude rather than the code repo's .gitignore.
+CTX_DATA_EXCLUDES='*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.pyc
+*.class'
 
-# A new context keeps this marker with its root path until the bootstrap commit lands.
-CTX_PENDING=00_playground/.bootstrap-incomplete
+# Pending marker lives under .git/ctx-pending so incomplete bootstraps are never committed.
+ctx_pending_path() {
+  printf '%s/.git/ctx-pending/%s/%s\n' "$CTX_DATA" "$1" "$2"
+}
 
 # Returns ok, unset, stale (another or moved z-agent clone's .githooks), or custom.
 ctx_hooks_state() {
@@ -308,17 +317,20 @@ ctx_hooks_state() {
 }
 
 ctx_excludes_wired() {
-  local line
+  local line ex="$CTX_DATA/.git/info/exclude" content
+  [ -r "$ex" ] || return 1
+  content="$(<"$ex")"
   while IFS= read -r line; do
-    grep -qxF -- "$line" "$CTX_DATA/.git/info/exclude" 2>/dev/null || return 1
+    ctx_list_has "$content" "$line" || return 1
   done <<<"$CTX_DATA_EXCLUDES"
 }
 
 ctx_wire_excludes() {
-  local line ex="$CTX_DATA/.git/info/exclude"
+  local line ex="$CTX_DATA/.git/info/exclude" content=""
   mkdir -p "$(dirname "$ex")"
+  [ ! -r "$ex" ] || content="$(<"$ex")"
   while IFS= read -r line; do
-    grep -qxF -- "$line" "$ex" 2>/dev/null || printf '%s\n' "$line" >>"$ex"
+    ctx_list_has "$content" "$line" || printf '%s\n' "$line" >>"$ex"
   done <<<"$CTX_DATA_EXCLUDES"
 }
 
@@ -634,7 +646,7 @@ ctx_match_handoff() {
 
 # Populate CTX_WS, CTX_BRANCH_DIR, CTX_WS_DIR, CTX_DIR, CTX_WORKTREE, and CTX_MAIN_REPO for a linked worktree.
 ctx_resolve() {
-  local out gitdir rest common base link t n parent pws wsr d dn
+  local out gitdir rest common base link t n parent pws wsr d dn pf
   local has_kept="" host="" real="" cur="" best="" best_score=0 best_num=0 score num
   out="$(git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel 2>/dev/null)" \
     || die "not a linked worktree: $PWD
@@ -687,13 +699,15 @@ ctx_resolve() {
   elif [ ! -e "$link" ] && [ -d "$CTX_WS_DIR" ]; then
     # Resume this checkout's unfinished bootstrap before scoring kept HANDOFFs.
     for d in "$CTX_WS_DIR/$base" "$CTX_WS_DIR/$base"-*; do
-      [ -f "$d/$CTX_PENDING" ] && [ -f "$d/HANDOFF.md" ] || continue
+      [ -f "$d/HANDOFF.md" ] || continue
       dn="${d##*/}"
+      pf="$(ctx_pending_path "$CTX_WS" "$dn")"
+      [ -f "$pf" ] || continue
       if [ "$dn" != "$base" ] && ! ctx_is_kept_name "$dn" "$base"; then
         continue
       fi
       [ -z "$(ctx_fm_get "$d/HANDOFF.md" topic)" ] || continue
-      if [ "$(<"$d/$CTX_PENDING")" = "$CTX_WORKTREE" ]; then
+      if [ "$(<"$pf")" = "$CTX_WORKTREE" ]; then
         best="$dn"
         break
       fi
@@ -715,8 +729,8 @@ ctx_resolve() {
         cur="$(git -C "$CTX_WORKTREE" symbolic-ref --short -q HEAD 2>/dev/null)" || cur=""
         for d in "$CTX_WS_DIR/$base" "$CTX_WS_DIR/$base"-*; do
           [ -f "$d/HANDOFF.md" ] || continue
-          [ ! -f "$d/$CTX_PENDING" ] || continue
           dn="${d##*/}"
+          [ ! -f "$(ctx_pending_path "$CTX_WS" "$dn")" ] || continue
           if [ "$dn" = "$base" ]; then
             num=0
           elif ctx_is_kept_name "$dn" "$base"; then
@@ -751,12 +765,17 @@ ctx_free_name() {
 # Classify an existing entry occupying a new worktree's name as worktree, topic, or other,
 # or resume when it is an unfinished bootstrap of checkout $2.
 ctx_same_name() {
+  local parent ws name pf
   [ -e "$1" ] || [ -L "$1" ] || return 0
+  parent="${1%/*}"
+  ws="${parent##*/}"
+  name="${1##*/}"
+  pf="$(ctx_pending_path "$ws" "$name")"
   if [ ! -f "$1/HANDOFF.md" ]; then
     echo other
   elif [ -n "$(ctx_fm_get "$1/HANDOFF.md" topic)" ]; then
     echo topic
-  elif [ -f "$1/$CTX_PENDING" ] && [ "$(<"$1/$CTX_PENDING")" = "$2" ]; then
+  elif [ -f "$pf" ] && [ "$(<"$pf")" = "$2" ]; then
     echo resume
   else
     echo worktree
@@ -939,10 +958,10 @@ ctx_is_ascii_id() {
   esac
 }
 
-# Restrict topic names to ASCII to avoid macOS NFD normalization mismatches. lessons is reserved.
+# Restrict topic names to ASCII to avoid macOS NFD normalization mismatches.
 ctx_check_topic() {
-  ctx_is_ascii_id "$1" && [ "$1" != lessons ] \
-    || die "topic name must use ASCII letters, digits, ._- and start with a letter or digit (excluding lessons): $1"
+  ctx_is_ascii_id "$1" \
+    || die "topic name must use ASCII letters, digits, ._- and start with a letter or digit: $1"
 }
 
 # Extract --topic <topic> into CTX_TOPIC_ARG and store remaining args in CTX_ARGS.

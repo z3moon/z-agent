@@ -8,7 +8,7 @@
 #                The subject names only the workspace when the context directory has no changes.
 #   --topic      Topic name in dir mode (checked against session ID; disallowed in worktrees).
 #   --archived   Commit a single archived context after its worktree has been detached.
-#   --lesson     Commit a single file inside workspace lessons/ after user approval.
+#   --lesson     Commit a single file inside workspace _lessons/ after user approval.
 #   --backlog    Commit a single file inside workspace _backlog/. Refuses to commit the deletion of a
 #                B<n>-*.md item whose number no other file holds (use ctx-backlog drop instead).
 set -euo pipefail
@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
       ARCHIVED="$2"
       shift 2 ;;
     --lesson)
-      [ $# -ge 2 ] && [ -n "$2" ] || die "--lesson requires a filename inside lessons/."
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--lesson requires a filename inside _lessons/."
       [ -z "$MODE" ] || { [ "$MODE" = lesson ] && die "duplicate option: --lesson" || die "cannot combine --lesson with --$MODE."; }
       MODE=lesson
       LESSON="$2"
@@ -76,11 +76,11 @@ MSG="${MSG:-update}"
 
 if [ "$MODE" = lesson ]; then
   case "$LESSON" in
-    ""|.*|*/*|*..*) die "--lesson must be a single filename inside lessons/: $LESSON" ;;
+    ""|.*|*/*|*..*) die "--lesson must be a single filename inside _lessons/: $LESSON" ;;
     *\**|*\?*|*\[*|*\\*) die "--lesson takes one file name, so glob characters (* ? [ \\) are not allowed: $LESSON" ;;
   esac
   ctx_resolve_ws "$CTX_TOPIC_ARG"
-  SCOPE="workspaces/$CTX_WS/lessons/$LESSON"
+  SCOPE="workspaces/$CTX_WS/_lessons/$LESSON"
   [ -f "$CTX_DATA/$SCOPE" ] || git -C "$CTX_DATA" ls-files --error-unmatch -- "$SCOPE" >/dev/null 2>&1 \
     || die "lesson file not found: $CTX_DATA/$SCOPE"
   ctx_git_commit_scoped "$SCOPE" "$CTX_WS/lessons: $MSG"
@@ -142,7 +142,7 @@ if [ -n "$(git -C "$CTX_DATA" --no-optional-locks status --porcelain -- \
 fi
 
 SCOPE="workspaces/$CTX_WS/$CTX_BRANCH_DIR"
-# Top-level files only, so sibling contexts and lessons/ (approved one at a time) stay out.
+# Top-level files only, so sibling contexts and _lessons/ (approved one at a time) stay out.
 CTX_WS_FILES=()
 [ "$MODE" != workspace ] || ctx_ws_files "$CTX_WS"
 PREFIX="$CTX_WS/$CTX_BRANCH_DIR"

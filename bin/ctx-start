@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the session startup sequence in one command (ctx-init if needed, ctx-session, ctx-workspace, ctx-status).
 # Enforces an output budget (9000 bytes, 240 lines) so agent tools do not truncate the middle.
-# Blocks over budget spill into 00_playground/ctx-start-*.txt and are listed under Files to read.
+# Blocks over budget spill into ~/.local/state/z-agent/spill/ and are listed under Files to read.
 #
 # Usage  ctx-start [--session <conversation-ID>] [--topic <topic> [--rebind] | --no-topic] [--existing continue|keep|fresh]
 #   --session   ID written to HANDOFF sessions (omitting generates YYYY-MM-DD-N).
@@ -56,6 +56,7 @@ if ctx_is_linked_worktree; then
   [ "$NO_TOPIC" -eq 0 ] || die "worktrees do not use topics (--no-topic): $PWD"
   WLINK="$(ctx_worktree_root)/.agent-context"
   INIT=""
+  RESOLVED=""
   INIT_EXISTING="$EXISTING"
   if [ ! -e "$WLINK" ]; then
     # Ask the user on a same-name worktree context (B5) or an archived context of this checkout.
@@ -72,22 +73,27 @@ if ctx_is_linked_worktree; then
     else
       INIT=1
     fi
-  elif [ -e "$WLINK/$CTX_PENDING" ]; then
-    # The first start was killed before its bootstrap commit, for example by the hook timeout.
-    INIT=1
-    INIT_EXISTING=""
+  else
+    ctx_resolve
+    RESOLVED=1
+    if [ -f "$(ctx_pending_path "$CTX_WS" "$CTX_BRANCH_DIR")" ] \
+        && [ "$(cd "$WLINK" 2>/dev/null && pwd -P)" = "$(cd "$CTX_DIR" 2>/dev/null && pwd -P)" ]; then
+      # The first start was killed before its bootstrap commit, for example by the hook timeout.
+      INIT=1
+      INIT_EXISTING=""
+    fi
   fi
   if [ -n "$INIT" ] && ! INIT_OUT="$(CTX_NO_STANDALONE_WARN=1 "$CTX_BIN/ctx-init" ${INIT_EXISTING:+--existing "$INIT_EXISTING"} 2>&1)"; then
     printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
     exit 1
   fi
-  ctx_resolve
+  [ -n "$RESOLVED" ] && [ -z "$INIT" ] || ctx_resolve
   if [ "$MODE" = existing ]; then
     H="$CTX_DIR/HANDOFF.md"
     SAME="$(printf '%s\t' "$CTX_DIR" "$(ctx_fm_get "$H" branch)" "$(ctx_fm_get "$H" status)" "$(ctx_fm_get "$H" updated)" \
       "$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD 2>/dev/null)" "$CTX_WORKTREE" \
       "$(ctx_free_name "$CTX_WS_DIR" "$(basename "$CTX_WORKTREE")")" "$CTX_WS" "$CTX_BRANCH_DIR")"
-    # No context link exists yet, so spill oversized blocks into the workspace playground.
+    # No context link exists yet, so pass the workspace dir for lesson checks.
     SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WS_DIR" CTX_DIR="$CTX_WS_DIR"
   elif [ "$MODE" = archived ]; then
     # First line is the checkout, then one line per matching archive.
@@ -156,7 +162,7 @@ else
       REBIND_INFO="$(printf '%s\t%s' "$REBIND_FROM" "$CTX_WS")"
       MODE=rebind NAME="$CTX_WS" LINK="$CTX_ROOT/.agent-context" CTX_DIR="$CTX_WS_DIR"
     else
-      if [ -e "$CTX_WS_DIR/$TARGET/$CTX_PENDING" ]; then
+      if [ -f "$(ctx_pending_path "$CTX_WS" "$TARGET")" ]; then
         if ! INIT_OUT="$(CTX_NO_STANDALONE_WARN=1 "$CTX_BIN/ctx-init" --on --topic "$TARGET" 2>&1)"; then
           printf '%s\n\nctx-start: ctx-init stopped. Follow the instructions above, then run ctx-start again.\n' "$INIT_OUT"
           exit 1
@@ -172,7 +178,7 @@ STANDALONE_REMOTE="$(ctx_standalone_remote || true)"
 
 exec python3 - "$CTX_BIN" "$SID" "$BUDGET_BYTES" "$BUDGET_LINES" "$NAME" "$LINK" "$CTX_DIR" "$CTX_STRATEGY" \
     "$INIT_OUT" "$MODE" "$TARGET" "$TABLE" "$SAME" "$REBIND_INFO" "$DIRTY" "$STANDALONE_REMOTE" <<'PY'
-import os, re, subprocess, sys, tempfile, time
+import hashlib, os, re, subprocess, sys, tempfile, time
 (bin_dir, sid, budget_b, budget_l, name, link, ctx_dir, strategy, init, mode,
  topic, table, same, rebind_info, dirty, standalone_remote) = sys.argv[1:17]
 budget_b, budget_l = int(budget_b), int(budget_l)
@@ -188,7 +194,7 @@ topic_arg = ["--topic", topic] if topic else []
 session, ok_session, ws, ok_ws, status, ok_status = "", True, "", True, "", True
 asking = mode in ("choose", "existing", "rebind", "archived")
 ws_dir_real = ctx_dir if asking else os.path.dirname(ctx_dir)
-lessons_dir = os.path.join(ws_dir_real, "lessons")
+lessons_dir = os.path.join(ws_dir_real, "_lessons")
 has_lessons = False
 if os.path.isdir(lessons_dir):
     try:
@@ -256,12 +262,16 @@ if standalone_remote:
     warn += ("⚠ Context is stored in the code repo (%s), which has git remote %s. "
              "Private context commits could be pushed there. Separate it with: %s/ctx-setup --context <path>\n"
              % (code_dir, standalone_remote, bin_dir))
-pg = os.path.join(base, "00_playground")
+spill_dir = os.path.expanduser("~/.local/state/z-agent/spill")
+scope_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".")[:71] or "ctx"
+scope_hash = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+safe_scope = "%s-%s" % (scope_prefix, scope_hash)
 safe_sid = re.sub(r"[^A-Za-z0-9._-]", "_", sid).lstrip(".")[:80] if sid else ""
 
 
 def spill_path(kind):
-    return os.path.join(pg, "ctx-start-%s%s.txt" % (kind, "-" + safe_sid if safe_sid else ""))
+    suffix = "-" + safe_sid if safe_sid else ""
+    return os.path.join(spill_dir, "ctx-start-%s-%s%s.txt" % (safe_scope, kind, suffix))
 
 
 head = ["ctx-start: %s\n" % name, warn]
@@ -422,10 +432,10 @@ body = render(moved)
 written = set()
 for label, text, path in blocks:
     if label in moved:
-        if not os.path.isdir(pg):
-            os.makedirs(pg, exist_ok=True)
         tmp = "%s.%d.tmp" % (path, os.getpid())
         try:
+            if not os.path.isdir(spill_dir):
+                os.makedirs(spill_dir, exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(text.rstrip("\n") + "\n")
             os.replace(tmp, path)
@@ -443,19 +453,19 @@ for label, text, path in blocks:
             pass
 
 # Sweep abandoned session spill files older than the TTL.
-if os.path.isdir(pg):
+if os.path.isdir(spill_dir):
     try:
         ttl = float(os.environ.get("CTX_SPILL_TTL", "86400"))
     except ValueError:
         ttl = 86400.0
     cutoff = time.time() - ttl
     try:
-        for entry in os.listdir(pg):
+        for entry in os.listdir(spill_dir):
             if entry in written or not entry.startswith("ctx-start-"):
                 continue
             if not (entry.endswith(".txt") or entry.endswith(".tmp")):
                 continue
-            full = os.path.join(pg, entry)
+            full = os.path.join(spill_dir, entry)
             try:
                 if os.path.isfile(full) and os.path.getmtime(full) < cutoff:
                     os.remove(full)

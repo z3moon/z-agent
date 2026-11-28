@@ -66,7 +66,7 @@ run_side() {
   step 0 start-first  "$A" "$B/ctx-start" --session s-1
   step 0 start-again  "$A" "$B/ctx-start" --session s-1
   step 0 start-relay  "$A" env ANTIGRAVITY_CONVERSATION_ID=cmp-other CODEX_THREAD_ID=cmp-third "$B/ctx-start" --session s-1
-  local L=$Z_AGENT_CONTEXT/workspaces/repo/lessons
+  local L=$Z_AGENT_CONTEXT/workspaces/repo/_lessons
   mkdir -p "$L"
   printf -- '---\nid: L1\napplies_if:\n  - tree_has: tools/a\n---\n# l-has\n\nx\n' > "$L/L1-t.md"
   printf -- '---\nid: L2\napplies_if:\n  - tree_has: no/such\n---\n# l-gone\n\ny\n' > "$L/L2-g.md"

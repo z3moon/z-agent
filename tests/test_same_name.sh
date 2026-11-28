@@ -234,12 +234,19 @@ git -C "$P" worktree add -q "$F4" b5
 AG=$W/AGENTS.md
 cp "$AG" "$S/ag.orig"
 { printf '# repo\n\n'; for i in $(seq 1 300); do printf -- '- line %03d padding padding padding padding\n' "$i"; done; } > "$AG"
-PGW=$W/00_playground/ctx-start-workspace-s-6.txt
+PGW=$(python3 - "$HOME/.local/state/z-agent/spill" repo/b5 workspace s-6 <<'PY'
+import hashlib, os, re, sys
+d, name, kind, sid = sys.argv[1:5]
+p = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".")[:71] or "ctx"
+h = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+print(os.path.join(d, "ctx-start-%s-%s-%s-%s.txt" % (p, h, kind, sid)))
+PY
+)
 st "$F4" --session s-6
 bytes=$(wc -c <"$S/out" | tr -d ' '); lines=$(wc -l <"$S/out" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "1. $PGW (" <<<"$out" \
    && grep -q '^  3\. Keep the existing' <<<"$out" && ! grep -q 'line 150' <<<"$out" && [ -f "$PGW" ] \
-   && [ ! -L "$F4/.agent-context" ]; then
+   && [ ! -L "$F4/.agent-context" ] && [ ! -e "$W/00_playground" ] && [ ! -e "$W/workfiles" ]; then
   ok "choice prompt enforces budget and spills workspace output ($bytes bytes, $lines lines)"
 else bad "choice budget rc=$rc bytes=$bytes lines=$lines $(head -12 "$S/out")"; fi
 cp "$S/ag.orig" "$AG"
@@ -265,8 +272,8 @@ if [ $rc -ne 0 ] && grep -q 'is a dir-mode topic' <<<"$out" && grep -q 'ctx-init
    && [ $rc2 -ne 0 ] && grep -q 'is a dir-mode topic' <<<"$out2" && [ ! -L "$S/wt/t1/.agent-context" ] \
    && [ ! -e "$W/t1-2" ] && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ]; then
   ok "stops without writing when name collides with a topic"; else bad "topic collision rc=$rc/$rc2 $out $out2"; fi
-mkdir -p "$W/lessons"; printf 'x\n' > "$W/lessons/L1-x.md"
-for name in lessons _archive; do
+mkdir -p "$W/_lessons"; printf 'x\n' > "$W/_lessons/L1-x.md"
+for name in _lessons _archive; do
   git -C "$P" worktree add -q -b "wt-$name" "$S/wt/$name" main
   st "$S/wt/$name" --session s-x
   if [ $rc -ne 0 ] && grep -q 'is not a context' <<<"$out" && [ ! -L "$S/wt/$name/.agent-context" ]; then
@@ -487,21 +494,21 @@ rm -f "$K2/.agent-context"
 kk_kill "$K2" before --session kk-4 --existing keep
 pre_ok=0
 [ $krc -ne 0 ] && [ ! -e "$KK/kill.ln" ] && [ ! -L "$K2/.agent-context" ] \
-  && [ -f "$KW/kp-2/00_playground/.bootstrap-incomplete" ] && pre_ok=1
+  && [ -f "$KK/data/.git/ctx-pending/repo/kp-2" ] && pre_ok=1
 # Another unlinked checkout must not steal K2's pending kp-2
 git -C "$P" worktree add -q -b kp-3 "$K3" main
 kk_start "$K3" --session kk-other
 other_ok=0
 [ $kkrc -eq 0 ] && [ "$(first "$kkout")" = "ctx-start: choose how to handle existing context (repo/kp, different branch)" ] \
   && grep -qF '(kp-4)' <<<"$kkout" && [ ! -L "$K3/.agent-context" ] \
-  && [ -f "$KW/kp-2/00_playground/.bootstrap-incomplete" ] && other_ok=1
+  && [ -f "$KK/data/.git/ctx-pending/repo/kp-2" ] && other_ok=1
 kk_start "$K2" --session kk-4
 st_k2=$(git -C "$KK/data" status --porcelain -- workspaces/repo/kp-2 | grep -vxF " M workspaces/repo/kp-2/HANDOFF.md" || true)
 if [ $pre_ok -eq 1 ] && [ $other_ok -eq 1 ] && [ $kkrc -eq 0 ] \
    && [ "$(first "$kkout")" = "ctx-start: repo/kp-2" ] \
    && grep -qxF "ctx-init: $KW/kp-2 (finishing an interrupted bootstrap)" <<<"$kkout" \
    && [ "$(readlink "$K2/.agent-context")" = "$KW/kp-2" ] \
-   && [ ! -e "$KW/kp-2/00_playground/.bootstrap-incomplete" ] && [ -z "$st_k2" ]; then
+   && [ ! -e "$KK/data/.git/ctx-pending/repo/kp-2" ] && [ -z "$st_k2" ]; then
   ok "--existing keep killed before ln resumes kp-2 via ctx-start without B5 or cross-checkout theft"
 else bad "keep before ln pre=$pre_ok other=$other_ok rc=$kkrc st=[$st_k2] out=[$(head -5 <<<"$kkout")]"; fi
 
@@ -510,12 +517,12 @@ git -C "$KK/data" add -A && git -C "$KK/data" commit -q -m kk-resumed
 kk_kill "$K3" before --session kk-5 --existing keep
 pre_ok=0
 [ $krc -ne 0 ] && [ ! -e "$KK/kill.ln" ] && [ ! -L "$K3/.agent-context" ] \
-  && [ -f "$KW/kp-4/00_playground/.bootstrap-incomplete" ] && pre_ok=1
+  && [ -f "$KK/data/.git/ctx-pending/repo/kp-4" ] && pre_ok=1
 kk_start "$K3" --session kk-5 --existing keep
 st_k4=$(git -C "$KK/data" status --porcelain -- workspaces/repo/kp-4 | grep -vxF " M workspaces/repo/kp-4/HANDOFF.md" || true)
 if [ $pre_ok -eq 1 ] && [ $kkrc -eq 0 ] && [ "$(first "$kkout")" = "ctx-start: repo/kp-4" ] \
    && [ "$(readlink "$K3/.agent-context")" = "$KW/kp-4" ] && [ ! -e "$KW/kp-5" ] \
-   && [ ! -e "$KW/kp-4/00_playground/.bootstrap-incomplete" ] && [ -z "$st_k4" ]; then
+   && [ ! -e "$KK/data/.git/ctx-pending/repo/kp-4" ] && [ -z "$st_k4" ]; then
   ok "retrying ctx-start --existing keep after kill before ln finishes kp-4 cleanly"
 else bad "keep retry before ln pre=$pre_ok rc=$kkrc st=[$st_k4] out=[$(head -5 <<<"$kkout")]"; fi
 
@@ -530,7 +537,7 @@ kk_start "$K4" --session kk-6 --existing keep
 st_k5=$(git -C "$KK/data" status --porcelain -- workspaces/repo/kp-5 | grep -vxF " M workspaces/repo/kp-5/HANDOFF.md" || true)
 if [ $pre_ok -eq 1 ] && [ $kkrc -eq 0 ] && [ "$(first "$kkout")" = "ctx-start: repo/kp-5" ] \
    && [ "$(readlink "$K4/.agent-context")" = "$KW/kp-5" ] && [ ! -e "$KW/kp-6" ] \
-   && [ ! -e "$KW/kp-5/00_playground/.bootstrap-incomplete" ] && [ -z "$st_k5" ]; then
+   && [ ! -e "$KK/data/.git/ctx-pending/repo/kp-5" ] && [ -z "$st_k5" ]; then
   ok "--existing keep killed during commit finishes cleanly on retry with --existing keep"
 else bad "keep kill commit pre=$pre_ok rc=$kkrc st=[$st_k5] out=[$(head -5 <<<"$kkout")]"; fi
 

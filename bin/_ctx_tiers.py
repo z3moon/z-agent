@@ -6,7 +6,7 @@ import sys
 
 # Short form of the Tiers table in AGENTS.md, so keep both in sync.
 FULL_GUIDE = """\
---- Full-tier directories (curated docs; raw output and scripts go in 00_playground/) ---
+--- Full-tier directories (curated docs; scripts, raw data, and drafts go in workfiles/) ---
 01_research/  Collected facts: code notes, measurements, audits, external links. While investigating
 02_analysis/  Causes, trade-offs, option comparisons, review findings. Before deciding
 03_design/    Chosen design, design doc drafts and revisions. Once the direction is settled

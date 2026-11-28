@@ -99,8 +99,8 @@ if [ $rc -eq 0 ] && grep -qxF 'ctx-archive: b -> _archive/b-2 (abandoned)' <<<"$
    && [ "$(fm "$AB" status)" = abandoned ] && [ "$(last_msg)" = "notes/b: archive (abandoned)" ] && [ -z "$(data_status)" ]; then
   ok "-w archives topic with -2 collision suffix without checking session ID"; else bad "-w topic rc=$rc $out"; fi
 
-mkdir -p "$W/notes/00_playground"
-for a in "-w notes 00_playground" "-w notes _archive" "-w notes ../notes" "--topic main -w notes" "--topic main main"; do
+mkdir -p "$W/notes/_lessons"
+for a in "-w notes _lessons" "-w notes _archive" "-w notes ../notes" "--topic main -w notes" "--topic main main"; do
   out=$(ar - /tmp $a --abandoned); rc=$?
   if [ $rc -ne 0 ] && [ -d "$W/notes/main" ] && [ -z "$(data_status)" ]; then ok "rejects: $a"; else bad "accepted: $a rc=$rc $out"; fi
 done
