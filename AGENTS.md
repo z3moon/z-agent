@@ -335,7 +335,7 @@ In full-tier contexts, `ctx-status` (and so `ctx-start`) prints a short form of 
 **Promotion triggers** (propose to the user when any trigger is met; never self-promote):
 
 1. Entering the 3rd session
-2. 2 or more research/history artifacts
+2. 2 or more history files
 3. 2 or more design alternatives needing structured decision records
 4. 2 or more subsystems or 10+ changed files
 5. Explicit user request

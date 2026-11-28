@@ -187,8 +187,29 @@ if os.path.isfile(path):
 PY
 }
 
+# Match _ctx_strategy._scalar on bare or quoted values with trailing `#` comments.
+_ctx_fm_val() {
+  local v="$1" ws=$' \t\r' sp=$' \t'
+  v="${v#"${v%%[!$ws]*}"}"
+  v="${v%"${v##*[!$ws]}"}"
+  case "$v" in
+    \"*\"*)
+      v="${v#\"}"
+      v="${v%%\"*}" ;;
+    \'*\'*)
+      v="${v#\'}"
+      v="${v%%\'*}" ;;
+    '#'*)
+      v="" ;;
+    *)
+      v="${v%%[$sp]#*}"
+      v="${v%"${v##*[!$ws]}"}" ;;
+  esac
+  _CTX_FM_VAL="$v"
+}
+
 _ctx_fm_read() {
-  local line val trim first=1 prefix="$1:" ws=$' \t\r'
+  local line trim first=1 prefix="$1:" ws=$' \t\r' _CTX_FM_VAL=""
   while IFS= read -r line || [ -n "$line" ]; do
     [ "$first" -eq 0 ] || line="${line#$'\xef\xbb\xbf'}"
     trim="${line#"${line%%[!$ws]*}"}"
@@ -201,10 +222,8 @@ _ctx_fm_read() {
     [ "$trim" != "---" ] || return 0
     case "$line" in
       "$prefix"*)
-        val="${line#"$prefix"}"
-        val="${val#"${val%%[!$ws]*}"}"
-        val="${val%"${val##*[!$ws]}"}"
-        printf '%s\n' "$val"
+        _ctx_fm_val "${line#"$prefix"}"
+        printf '%s\n' "$_CTX_FM_VAL"
         return 0 ;;
     esac
   done
@@ -591,7 +610,7 @@ ctx_is_kept_name() {
 # Returns 1 for missing files and dir-mode topics.
 ctx_match_handoff() {
   local h="$1" wt="$2" real="$3" host="$4" cur="$5"
-  local line trim first=1 on="" item p b="" ws=$' \t\r'
+  local line trim first=1 on="" item p b="" ws=$' \t\r' _CTX_FM_VAL=""
   CTX_MATCH_WT="" CTX_MATCH_BRANCH=""
   [ -f "$h" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
@@ -607,22 +626,20 @@ ctx_match_handoff() {
     [ "$trim" != "---" ] || break
     case "$line" in
       topic:*)
-        p="${line#topic:}"
-        p="${p#"${p%%[!$ws]*}"}"
-        p="${p%"${p##*[!$ws]}"}"
-        [ -z "$p" ] || return 1
+        _ctx_fm_val "${line#topic:}"
+        [ -z "$_CTX_FM_VAL" ] || return 1
         on="" ;;
       branch:*)
-        b="${line#branch:}"
-        b="${b#"${b%%[!$ws]*}"}"
-        b="${b%"${b##*[!$ws]}"}"
+        _ctx_fm_val "${line#branch:}"
+        b="$_CTX_FM_VAL"
         on="" ;;
       worktrees:*) on=1 ;;
       [[:space:]]*)
         if [ -n "$on" ] && [ -z "$CTX_MATCH_WT" ]; then
           case "$trim" in
             "- "*)
-              item="${trim#- }"
+              _ctx_fm_val "${trim#- }"
+              item="$_CTX_FM_VAL"
               case "$item" in
                 *": "*)
                   if [ "${item%%: *}" = "$host" ]; then
@@ -637,6 +654,7 @@ ctx_match_handoff() {
               esac ;;
           esac
         fi ;;
+      ""|'#'*) ;;
       *) on="" ;;
     esac
   done < "$h"
@@ -825,10 +843,12 @@ ctx_has_ancestor_link() {
 
 # Walk ancestors above $2 for active .agent-context links (mode "warn" for ctx-start, "on" for ctx-init --on).
 ctx_ancestors() {
-  python3 - "$CTX_WS_ROOT" "$@" <<'PY'
+  python3 - "$CTX_BIN" "$CTX_WS_ROOT" "$@" <<'PY'
 import os, sys
 
-ws_root, mode, start_dir, cur_dir = sys.argv[1:5]
+bin_dir, ws_root, mode, start_dir, cur_dir = sys.argv[1:6]
+sys.path.insert(0, bin_dir)
+import _ctx_strategy  # noqa: E402
 ws_root_real = os.path.realpath(ws_root)
 home = os.path.realpath(os.path.expanduser("~"))
 cur_real = os.path.realpath(cur_dir)
@@ -861,9 +881,9 @@ def read_topics(ws_dir):
             if line.strip() == "---":
                 break
             if line.startswith("topic:"):
-                topic = line[len("topic:"):].strip()
+                topic = _ctx_strategy._scalar(line[len("topic:"):])
             elif line.startswith("updated:"):
-                updated = line[len("updated:"):].strip()
+                updated = _ctx_strategy._scalar(line[len("updated:"):])
         if topic:
             out.append((name, updated))
     # Stable sort keeps alphabetical order when updated dates match.
@@ -904,8 +924,8 @@ if mode == "warn":
         print("  - %s (%s, offset %s)" % (short(anc), kind, offset(anc)))
     print("Not attaching automatically. Restart in an ancestor directory to use its context, or run /z-ctx-on here to create a separate workspace.")
 elif mode == "on":
-    ws, bin_dir, topic, main_branch = sys.argv[5:9]
-    cmd = "%s/ctx-init --on --topic %s --nested" % (bin_dir, topic)
+    ws, bin_arg, topic, main_branch = sys.argv[6:10]
+    cmd = "%s/ctx-init --on --topic %s --nested" % (bin_arg, topic)
     if main_branch:
         cmd += " --main-branch " + main_branch
     anc_paths = ", ".join(short(anc) for anc, _, _ in found)
@@ -1006,6 +1026,7 @@ import os, re, sys
 bin_dir, mode, ws_dir = sys.argv[1:4]
 sys.path.insert(0, bin_dir)
 import _ctx_handoff  # noqa: E402
+import _ctx_strategy  # noqa: E402
 
 
 def front(path):
@@ -1024,9 +1045,9 @@ def front(path):
     _, sessions, _, _ = _ctx_handoff.parse_sessions(fm_lines)
     for line in fm_lines:
         if line.startswith("topic:"):
-            topic = line[len("topic:"):].strip()
+            topic = _ctx_strategy._scalar(line[len("topic:"):])
         elif line.startswith("updated:"):
-            updated = line[len("updated:"):].strip()
+            updated = _ctx_strategy._scalar(line[len("updated:"):])
     return topic, sessions, updated, lines[body:]
 
 

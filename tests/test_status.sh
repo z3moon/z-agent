@@ -344,6 +344,25 @@ good=1
   [ -z "$(ctx_fm_get "$S/fm1.md" empty)" ] || exit 1
   [ -z "$(ctx_fm_get "$S/fm1.md" missing)" ] || exit 1
   [ -z "$(ctx_fm_get "$S/fm2.md" foo)" ] || exit 1
+  printf -- '---\r\ntier: full # promoted\r\nbranch: feat/fix#123 # issue\r\ntopic: # empty\r\ntab: val\t# tab note\r\nquoted: "a # b" # dquote\r\nsingle: '\''c # d'\'' # squote\r\nworktrees:\r\n# standalone comment inside worktrees\r\n  - box1: %s # primary\r\n---\r\n' "$WT" > "$S/fmcmt.md"
+  [ "$(ctx_fm_get "$S/fmcmt.md" tier)" = "full" ] || exit 1
+  [ "$(ctx_fm_get "$S/fmcmt.md" branch)" = "feat/fix#123" ] || exit 1
+  [ -z "$(ctx_fm_get "$S/fmcmt.md" topic)" ] || exit 1
+  [ "$(ctx_fm_get "$S/fmcmt.md" tab)" = "val" ] || exit 1
+  [ "$(ctx_fm_get "$S/fmcmt.md" quoted)" = "a # b" ] || exit 1
+  [ "$(ctx_fm_get "$S/fmcmt.md" single)" = "c # d" ] || exit 1
+  ctx_match_handoff "$S/fmcmt.md" "$WT" "$WT" "box1" "feat/fix#123" || exit 1
+  [ -n "$CTX_MATCH_WT" ] && [ -n "$CTX_MATCH_BRANCH" ] || exit 1
+  mkdir -p "$S/tdir/wt-blank" "$S/tdir/top-cmt" "$S/anc/sub"
+  printf -- '---\ntopic: # empty\nupdated: 2026-01-01 # note\n---\n' > "$S/tdir/wt-blank/HANDOFF.md"
+  printf -- '---\ntopic: top-cmt # active\nupdated: 2026-01-02 # stamp\nsessions: []\n---\n## Current Status\nOk.\n' > "$S/tdir/top-cmt/HANDOFF.md"
+  [ "$(ctx_topic list "$S/tdir")" = "top-cmt" ] || exit 1
+  [ "$(ctx_topic table "$S/tdir" "" | cut -f1,2)" = "$(printf 'top-cmt\t2026-01-02')" ] || exit 1
+  printf '{"path":"%s","main_branch":"main"}\n' "$S/anc" > "$S/tdir/workspace.json"
+  ln -s "$S/tdir" "$S/anc/.agent-context"
+  anc_out="$(ctx_ancestors on "$S/anc/sub" "$S/anc/sub" sub "$BIN" main "")" || exit 1
+  grep -qF '    - top-cmt  (updated 2026-01-02)' <<<"$anc_out" || exit 1
+  ! grep -qF 'wt-blank' <<<"$anc_out" || exit 1
   ctx_is_ascii_id "A_1.2-3" || exit 1
   for bad_id in "" ".dot" "-dash" "a b" "café" "élan"; do
     ! ctx_is_ascii_id "$bad_id" || exit 1
@@ -423,6 +442,54 @@ else
   bad "full-tier guide missing=[$missing] guide=[$guide]"
 fi
 cp "$S/handoff.tier" "$H"; rm -f "$H.bak"
+
+# Trailing # comments in HANDOFF frontmatter values do not break ctx-status.
+mkdir -p "$S/strat/okr"
+printf -- '---\nas_of: 2026-01-01\nreview_by: 2099-01-01\nactive_layers: [okr]\nokr_file: okr/q.md\n---\n## Focus This Quarter\n- KR1001 test\n' > "$S/strat/STRATEGY.md"
+printf -- '# OKR\n- KR1001 test\n' > "$S/strat/okr/q.md"
+cp "$H" "$S/handoff.cmt"
+python3 - "$H" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r"^tier: .*$", "tier: full # promoted", s, count=1, flags=re.M)
+s = re.sub(r"^status: .*$", "status: active # wip", s, count=1, flags=re.M)
+s = re.sub(r"^metrics: .*$", 'metrics: ["KR1001"] # q4 goal', s, count=1, flags=re.M)
+s = re.sub(r"^branch: .*$", "branch: feat/fix#42 # issue ref", s, count=1, flags=re.M)
+s = re.sub(r"^updated: .*$", "updated: 2026-01-02 # stamp", s, count=1, flags=re.M)
+open(sys.argv[1], "w").write(s)
+PY
+cp "$WS_CTX/wt-detached/HANDOFF.md" "$S/wt-det.orig"
+printf -- '---\nworkspace: repo\nbranch_dir: wt-detached\nbranch: wt-detached # detached\nmetrics: [] # none\ntier: lite # stay\nstatus: active # live\nupdated: 2026-01-02 # stamp\nsessions: []\nworktrees:\n  - %s: %s # primary\n---\n' "$HOST" "$WT_DET" > "$WS_CTX/wt-detached/HANDOFF.md"
+cmt_full=$(cd "$WT" && Z_AGENT_STRATEGY="$S/strat" "$BIN/ctx-status" 2>&1); cmt_rc=$?
+printf -- '---\nworkspace: repo\nbranch_dir: wt-detached\nbranch: wt-detached\nmetrics: []\ntier: lite\nstatus: active\nupdated: 2026-01-02\nsessions: []\nworktrees: "%s: %s" # inline\n---\n' "$HOST" "$WT_DET" > "$WS_CTX/wt-detached/HANDOFF.md"
+cmt_inline=$(cd "$WT" && Z_AGENT_STRATEGY="$S/strat" "$BIN/ctx-status" 2>&1); cmt_irc=$?
+cp "$S/wt-det.orig" "$WS_CTX/wt-detached/HANDOFF.md"
+python3 - "$H" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r"^tier: .*$", "tier: lite # stay lite", s, count=1, flags=re.M)
+open(sys.argv[1], "w").write(s)
+PY
+cmt_lite=$(cd "$WT" && Z_AGENT_STRATEGY="$S/strat" "$BIN/ctx-status" 2>&1); cmt_lrc=$?
+if [ $cmt_rc -eq 0 ] && [ $cmt_irc -eq 0 ] && [ $cmt_lrc -eq 0 ] \
+   && grep -qx 'tier      : full' <<<"$cmt_full" \
+   && grep -qx 'status    : active' <<<"$cmt_full" \
+   && grep -qx 'branch    : feat/fix#42' <<<"$cmt_full" \
+   && grep -qF 'Branch metrics: KR1001 · ★ Impact' <<<"$cmt_full" \
+   && ! grep -qF 'IDs not found in OKR files' <<<"$cmt_full" \
+   && grep -q '^--- Full-tier directories' <<<"$cmt_full" \
+   && grep -qF 'updated             : 2026-01-02 (latest history:' <<<"$cmt_full" \
+   && grep -qE '^ +\* wt-a +active +full +2026-01-02 +\["KR1001"\]$' <<<"$cmt_full" \
+   && ! grep -qF 'wt-detached (' <<<"$cmt_full" \
+   && ! grep -qF 'wt-detached (' <<<"$cmt_inline" \
+   && grep -qx 'tier      : lite' <<<"$cmt_lite" \
+   && grep -qF 'propose ctx-promote to the user' <<<"$cmt_lite" \
+   && ! grep -q '^--- Full-tier directories' <<<"$cmt_lite"; then
+  ok "ctx-status strips trailing # comments in HANDOFF frontmatter while keeping # inside values"
+else
+  bad "ctx-status frontmatter comments rc=$cmt_rc/$cmt_irc/$cmt_lrc full=[$cmt_full] inline=[$cmt_inline] lite=[$cmt_lite]"
+fi
+cp "$S/handoff.cmt" "$H"
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

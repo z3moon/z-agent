@@ -76,18 +76,19 @@ def parse_handoff(path):
         inside_worktrees = False
         for line in fm_lines:
             if line.startswith("worktrees:"):
-                v = line.split(":", 1)[1].strip()
-                if v and not v.startswith("#"):
-                    for item in v.strip("[]").split(","):
-                        item = item.strip()
+                v = _ctx_strategy._scalar(line.split(":", 1)[1])
+                if v:
+                    items = ([_ctx_strategy._scalar(i) for i in v[1:-1].split(",")]
+                             if v.startswith("[") and v.endswith("]") else [v])
+                    for item in items:
                         if ": " in item:
                             h, _, p = item.partition(": ")
                             worktrees.append((h.strip(), p.strip()))
-                inside_worktrees = not v or v.startswith("#")
+                inside_worktrees = not v
                 continue
             if inside_worktrees:
                 if re.match(r"\s*- ", line):
-                    item = re.sub(r"^\s*-\s+", "", line).strip()
+                    item = _ctx_strategy._scalar(re.sub(r"^\s*-\s+", "", line))
                     if ": " in item:
                         h, _, p = item.partition(": ")
                         worktrees.append((h.strip(), p.strip()))
@@ -99,7 +100,7 @@ def parse_handoff(path):
             if ":" in line and not line[0].isspace() and not line.startswith("#"):
                 k, _, v = line.partition(":")
                 if k != "sessions" and k not in fm:
-                    fm[k] = v.strip()
+                    fm[k] = _ctx_strategy._scalar(v)
     return fm, sessions, worktrees, lines[start:]
 
 
@@ -230,7 +231,7 @@ else:
     if review_date and review_date.isoformat() < today:
         print("  ⚠ review_by has passed. KPIs may be outdated; notify the user.")
 
-    ids = [x for x in re.split(r"[\s,\[\]]+", metrics) if x]
+    ids = [x for x in re.split(r"[\s,\[\]'\"]+", metrics) if x]
     okr_active = st.layer_on("okr")
     known = set()
     okr_files = set(glob.glob(os.path.join(strategy_dir, "okr", "*.md")))

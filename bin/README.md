@@ -49,7 +49,7 @@ Helper modules prefixed with `_` are sourced or invoked by the CLI scripts above
 | `_ctx_impact.py` | `ctx-impact`, `ctx-status`, `ctx-archive`, `_ctx_decisions.py` | Shared parser and linter for `## ★ Impact:` entries |
 | `_ctx_jsonspan.py` | `ctx-install` | Byte-preserving JSON member add, replace, and remove for tool hook configs |
 | `_ctx_lessons.py` | `ctx-lessons`, `ctx-workspace`, `ctx-status` | Evaluate `applies_if` conditions with OID caching and time budgets |
-| `_ctx_strategy.py` | `str-status`, `ctx-status`, `ctx-impact`, `ctx-remind`, `_ctx_backlog.py` | Shared `STRATEGY.md` frontmatter and layer reader |
+| `_ctx_strategy.py` | `str-status`, `ctx-status`, `ctx-impact`, `ctx-remind`, `_ctx_backlog.py`, `_ctx-lib.sh` | Shared `STRATEGY.md` frontmatter and layer reader |
 | `_ctx_tiers.py` | `ctx-status`, `ctx-promote` | Full-tier directory guide text shared across scripts |
 | `_ctx_todo.py` | `ctx-remind`, `ctx-save` | Count open/done checklist items in `TODO.md` and warn when empty |
 

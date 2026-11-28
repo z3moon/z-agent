@@ -411,6 +411,41 @@ if [ $rc -ne 0 ]; then
   ok "ctx-promote rejects unknown options"
 else bad "ctx-promote unknown opt rc=$rc $out"; fi
 
+# Trailing # comments on tier, status, and metrics work through ctx-promote.
+git -C "$S/repo" worktree add -q -b wt-cmt "$S/wt/wt-cmt" main
+(cd "$S/wt/wt-cmt" && "$BIN/ctx-init" >/dev/null 2>&1)
+HCMT="$Z_AGENT_CONTEXT/workspaces/repo/wt-cmt/HANDOFF.md"
+python3 - "$HCMT" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r"^tier: .*$", "tier: lite # start lite", s, count=1, flags=re.M)
+s = re.sub(r"^status: .*$", "status: active # wip", s, count=1, flags=re.M)
+s = re.sub(r"^metrics: .*$", "metrics: [hygiene] # note", s, count=1, flags=re.M)
+open(sys.argv[1], "w").write(s)
+PY
+git -C "$Z_AGENT_CONTEXT" commit -q -am "wt-cmt commented lite"
+out=$(cd "$S/wt/wt-cmt" && "$BIN/ctx-promote" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qx 'tier: full' "$HCMT" && grep -qx 'status: active # wip' "$HCMT" \
+   && [ -f "$Z_AGENT_CONTEXT/workspaces/repo/wt-cmt/05_decision/.gitkeep" ] \
+   && grep -q '^--- Full-tier directories' <<<"$out"; then
+  ok "ctx-promote promotes commented lite HANDOFF and drops stale tier comment"
+else bad "ctx-promote commented lite rc=$rc tier=[$(grep '^tier:' "$HCMT")] $out"; fi
+
+python3 - "$HCMT" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r"^tier: .*$", "tier: full # promoted", s, count=1, flags=re.M)
+open(sys.argv[1], "w").write(s)
+PY
+git -C "$Z_AGENT_CONTEXT" commit -q -am "wt-cmt commented full"
+before=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
+out=$(cd "$S/wt/wt-cmt" && "$BIN/ctx-promote" 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -qxF 'ctx-promote: already full.' <<<"$out" \
+   && grep -qx 'tier: full # promoted' "$HCMT" \
+   && [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" = "$before" ]; then
+  ok "ctx-promote recognizes commented tier: full as already full"
+else bad "ctx-promote commented full rc=$rc $out"; fi
+
 # Dir mode supports --topic
 N=$S/notes
 mkdir -p "$N"
