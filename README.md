@@ -1,96 +1,163 @@
 # z-agent
 
-Persistent **context handoff** and **strategy alignment** framework for AI coding sessions (Antigravity, Claude Code, and Codex).
+**Agents forget. Directories don't.**
 
-When a single task spans multiple sessions, prior design decisions, dead ends, and reproduction commands get lost—and day-to-day execution drifts from quarterly goals. `z-agent` stores context and strategy state in separate git repositories and loads the relevant parts automatically.
+Persistent, git-backed memory for AI coding sessions in **Antigravity**, **Claude Code**, and **Codex**.
 
-It works with plain `git worktree` in any terminal as well as worktree managers (such as herdr or Orca), with zero dependency on personal dotfiles.
+`z-agent` attaches structured Markdown memory (`HANDOFF.md`, `TODO.md`, and append-only `history/`) to any project directory or git worktree, loads it automatically on session start, and stores everything in a separate git repository so your code tree stays clean. It runs on macOS 12.3+ and Linux with only `bash` 3.2+, `git` 2.31+, and `python3` 3.7+ (standard library only).
 
-## Quick Start
+## Why z-agent
 
-Requirements: macOS 12.3+ or Linux, bash 3.2+, git 2.31+, and python3 3.7+.
+Multi-day tasks break down between sessions. Every fresh chat asks for the same background, forgets why an earlier option was rejected, and walks straight back into dead ends you already disproved. Long chat threads and `/compact` compress state in ways you cannot inspect or diff, built-in auto-memory mixes unrelated tasks without topic lifecycles, and manual notes fall behind the code.
 
-```bash
-# 1. Clone this repository anywhere you like
-git clone <repo-url> ~/dev/z-agent
+| Approach | Inspectable & diffable | Survives new sessions & machines | Separates dead ends from decisions | Multi-tool (Antigravity, Claude, Codex) | Zero DB / runtime deps |
+|---|---|---|---|---|---|
+| Long chats & `/compact` | No (opaque summary) | No (tied to one thread) | Mixed in one scrollback | No | Yes |
+| Built-in auto-memory | Limited (tool-managed) | Tool-specific | Mixes tasks; no topic lifecycle | One tool | Yes |
+| Hand-edited `CLAUDE.md` / `AGENTS.md` | Yes | Yes (if committed to repo) | Manual | Partial | Yes |
+| Vector / SQLite memory plugins | Limited | Requires DB sync | Automatic heuristic | Usually one tool | No (Node / DB runtime) |
+| **`z-agent`** | **Plain git + Markdown** | **Central git repo** | **`HANDOFF.md` + append-only `history/`** | **One installer for all three** | **Bash + Python stdlib** |
 
-# 2. Link context & strategy repos, run checks, and install rules, skills, and hooks
-~/dev/z-agent/bin/ctx-setup --context ~/z-agent-data/context --strategy ~/z-agent-data/strategy --install --with strategy
+## Two ways to use it
+
+- **Directory mode (any terminal or IDE):** Run `/z-ctx-on <topic>` (`$z-ctx-on` in Codex) in any project folder to enable memory. You can keep multiple topics in the same directory for parallel tracks; the next session asks which topic to attach or lets you skip memory.
+- **Git worktree mode (automatic):** Open any git linked worktree (plain `git worktree add`, herdr, Orca, or similar) and the `SessionStart` hook bootstraps and attaches an isolated context automatically with one context per worktree.
+
+**Why bind to a directory?** Scoping memory to a directory keeps the topic picker focused on the project you are in instead of a flat global list. Shared project instructions (`AGENTS.md`), `_backlog/`, and cross-topic `lessons/` live once at the workspace level and load for every topic and worktree under that repo.
+
+## What a session looks like
+
+**Session 1** (turn memory on in a project directory, capture a decision and a dead end):
+
+```text
+You:   /z-ctx-on cache-migration
+Agent: Enabled dir mode and created topic cache-migration.
+
+You:   We are moving the shader cache to mmap. Cap it at 64 MB because mobile
+       devices hit OOM kills around 128 MB. We tested zlib compression and it
+       added 14 ms cold-start latency, so do not revisit zlib. Next step: write
+       the eviction unit test.
+Agent: Recorded Decision D1 and the zlib Dead End in history/2026-04-12-cache-migration.md,
+       updated HANDOFF.md and TODO.md, and committed via ctx-save.
 ```
 
-- If `--context` or `--strategy` does not exist or is empty, `ctx-setup` creates it and runs `git init`. Context, strategy, and code must be separate git repositories; if you are migrating an existing non-git strategy or context folder, run `git -C <path> init` first and retry.
-- Setting up git remotes (`git push`) is optional and up to the user.
-- Run the same command a second time. Setup is complete when every line reports `OK` (or `INFO` for optional items) with no `FIX`, `WARN`, or `FAIL`. Add `--test` to run `tests/run` at the end.
-- If you linked a new strategy repo, run `/z-str-init` (`$z-str-init` in Codex) in your next session to populate OKRs, deadlines, non-goals, and growth criteria (accepts plain text or `.md`/`.csv` files).
+**Session 2** (close the chat and open a fresh session in the same directory):
 
-## How It Works
+```text
+Hook:  [z-agent hook] ctx-start: choose a topic (cache-migration, or proceed without a topic)
+You:   cache-migration
+Agent: Attached to cache-migration and loaded HANDOFF.md.
 
-### 1. Context Layer (`.context` -> `~/z-agent-data/context`)
+You:   Should we compress cache entries with zlib so we can raise the limit to 128 MB?
+Agent: Decision D1 caps the mmap cache at 64 MB due to mobile OOM kills around 128 MB,
+       and zlib was already ruled out as a dead end after adding 14 ms cold-start latency
+       (see history/2026-04-12-cache-migration.md). Next open item in TODO.md is the
+       eviction unit test.
+```
 
-In any **git linked worktree**, the SessionStart hook (`bin/ctx-hook`) runs `bin/ctx-start`. On first visit, it creates `workspaces/<workspace>/<branch_dir>/` inside the context repo and symlinks `.agent-context` at the worktree root (registered in `.git/info/exclude`).
+## How it fits together
 
-| File | Purpose |
-|---|---|
-| `HANDOFF.md` | Session entry point: status, next steps, one-line links to confirmed decisions and dead ends, and repro/verify commands (150 lines max) |
-| `TODO.md` | Action items for this branch |
-| `history/YYYY-MM-DD-<slug>.md` | Append-only daily log for decisions (`## ✓ Decision: D<n>`), failures (`## ✗ Dead End:`), and impact (`## ★ Impact:`) |
-| `00_playground/` | Temporary scratch output (only `shared/` is committed) |
-| `../_backlog/` | Workspace backlog, one `B<n>-<slug>.md` file per item. `ctx-backlog take` moves an item into the branch directory when work starts |
-| `../lessons/` | Conditional workspace lessons shared across branches, injected only when HEAD and host match |
+Your code directories hold only a single `.agent-context` symlink (registered in `.git/info/exclude` for git repos). All state lives in one central git repository, organized by workspace and topic or worktree:
 
-Branches start in `lite` tier and promote to `full` (`01_research/` through `05_decision/`) via `ctx-promote`. Finish with `/z-ctx-archive` (`$z-ctx-archive` in Codex).
+```mermaid
+flowchart LR
+  subgraph Code["Your Code Directories (Unpolluted)"]
+    D1["~/dev/app (dir mode)"]
+    W1["~/worktrees/lib/feat-a (worktree of ~/dev/lib)"]
+    W2["~/worktrees/lib/fix-b (worktree of ~/dev/lib)"]
+  end
 
-Outside linked worktrees (main checkouts, regular branches, non-git directories), `ctx-start` skips by default. Opt in per directory with `/z-ctx-on [topic]` and disable with `/z-ctx-off`. In an enabled directory, a new session picks a topic or proceeds without one.
+  subgraph Store["Central Context Repo (~/z-agent-data/context)"]
+    S1["workspaces/dev-app/ (topics, _backlog, lessons, _archive)"]
+    S2["workspaces/dev-lib/feat-a/"]
+    S3["workspaces/dev-lib/fix-b/"]
+  end
 
-### 2. Strategy Layer (`.strategy` -> `~/z-agent-data/strategy`)
+  D1 -->|".agent-context symlink"| S1
+  W1 -->|".agent-context symlink"| S2
+  W2 -->|".agent-context symlink"| S3
+```
 
-Works standalone in **any session** (even where context is not active) and integrates with context when both are enabled.
+Inside each topic or worktree context, four pieces separate fast session boot from deep history:
 
-- `STRATEGY.md` (under 60 lines) is the lightweight entry point loaded at session start, with `active_layers` (`[okr, promo, deadlines, non_goals]`) so any organization or solo developer can enable only the layers they use.
-- Detailed `okr/YYYY-qN.md` and `promo/checklist.md` load on demand; `raw/` snapshots stay out of default context.
-- Universal working principles live in `_template_strategy/principles.md`; optional organization-specific extensions live in `.strategy/principles.local.md`.
+```mermaid
+flowchart LR
+  Hook["SessionStart Hook (ctx-start)"] --> Handoff["HANDOFF.md (150-line cap, status, repro, links)"]
+  Handoff --> Todo["TODO.md (active checklist)"]
+  Handoff --> History["history/YYYY-MM-DD-slug.md (append-only decisions & dead ends)"]
+  Handoff -.->|"ctx-promote (optional)"| Full["full tier: 01_research/ .. 05_decision/"]
+```
 
-| Skill | Purpose |
-|---|---|
-| `/z-str-init [file-or-notes]` | Initialize strategy data from plain text, `.md`/`.csv` files, or Q&A (user-invoked only) |
-| `/z-str-update [file-or-notes]` | Update OKRs (quarter rollover), deadlines, non-goals, or rubric without deleting history (user-invoked only) |
-| `/z-str-next` | Rank top 1–3 next tasks by priority and deadline |
-| `/z-str-review` | Review goal progress and missing rubric evidence (`ctx-impact --gaps`) |
-| `/z-str-check [task-or-file]` | Audit a task or design doc against active goals and non-goals |
+Deterministic scripts handle the repetitive parts so agents do not drift:
 
-## Optional Rule Modules
+- `ctx-save` commits only the active topic or worktree under `fcntl.flock` and literal git pathspecs, so parallel tabs or worktrees never corrupt the shared git index.
+- Workspace lessons in `lessons/` carry declarative conditions (`tree_has`, `tree_grep`, `os`, `host_has`). `ctx-start` evaluates them against HEAD, injects full text for matching lessons, and flags lessons whose conditions no longer hold on the main branch.
+- Project-wide backlog items live in `_backlog/` (`ctx-backlog take` moves an item into a branch or topic), and `/z-ctx-archive` preserves history in `_archive/` while detaching linked worktrees safely.
 
-`ctx-install` detects installed tools (`~/.gemini/config` or `~/.gemini/antigravity` for Antigravity, `~/.claude` for Claude Code, `~/.codex` for Codex) and installs rules, skills, and hooks only for detected tools.
+## Install
 
-| Module | Default | Purpose |
-|---|---|---|
-| `publishing_approval` | Enabled on first install | Require explicit user approval before external publishing (GitHub, issue trackers, code review tools, etc.) |
-| `strategy` | Disabled | Load standalone strategy guidance (`agent_strategy.md`) across all sessions |
+Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+ (no external packages, shell rc edits, `PATH` changes, or dotfiles required).
 
 ```bash
-~/dev/z-agent/bin/ctx-install --with strategy
-~/dev/z-agent/bin/ctx-install --without publishing_approval
-~/dev/z-agent/bin/ctx-install --check
+# 1. Clone z-agent anywhere
+git clone https://github.com/z3moon/z-agent.git ~/dev/z-agent
+
+# 2. Initialize the context repo and install rules, skills, and hooks
+~/dev/z-agent/bin/ctx-setup --context ~/z-agent-data/context --install
+```
+
+`ctx-setup` creates `~/z-agent-data/context` (if missing), links `~/dev/z-agent/.context` and `~/.config/z-agent/.code`, symlinks rules and skills into each detected tool, and registers two hooks while preserving unrelated JSON entries byte-for-byte: `SessionStart` loads context on startup (`ctx-start`), and the per-turn hook runs read-only `ctx-remind` to remind the agent of the active goal, next TODO item, and `z-agent: on/off` footer.
+
+`~/z-agent-data` stays local by default with no external sync or cloud storage. Add a private git remote only if you want to sync across machines.
+
+1. Run the `ctx-setup` command a second time. The first run prints `FIX` as it creates links; the second confirms every check reports `OK` (add `--test` to run the test suite in temporary directories, or run `~/dev/z-agent/bin/ctx-install --check` anytime).
+2. Open any git linked worktree, or run `/z-ctx-on <topic>` (`$z-ctx-on <topic>` in Codex) in any directory.
+
+| Tool | Auto-detected via | Skill syntax | Hooks wired by `ctx-install` |
+|---|---|---|---|
+| **Antigravity** | `~/.gemini/config` or `~/.gemini/antigravity` | `/z-*` | `SessionStart` + `PreInvocation` |
+| **Claude Code** | `~/.claude` | `/z-*` | `SessionStart` + `UserPromptSubmit` |
+| **Codex** | `~/.codex` | `$z-*` | `SessionStart` + `UserPromptSubmit` (approve once via `/hooks`) |
+
+See [SETUP.md](SETUP.md) for custom paths, `--tools` filtering, symlinked dotfiles directories, and diagnostic output.
+
+## Optional: strategy layer
+
+If you also want quarterly goals, deadlines, and non-goals visible across every session (even outside context-enabled directories), link a separate strategy git repository and enable the `strategy` rule module:
+
+```bash
+~/dev/z-agent/bin/ctx-setup \
+  --context ~/z-agent-data/context \
+  --strategy ~/z-agent-data/strategy \
+  --install --with strategy
+```
+
+Run `/z-str-init` (`$z-str-init` in Codex) in your next session to populate `STRATEGY.md` (capped at 60 lines) from plain text, Markdown, or CSV. Use `/z-str-next`, `/z-str-check`, `/z-str-review`, and `/z-str-update` afterward.
+
+## Uninstall
+
+```bash
+# 1. Remove installed rules, skills, hooks, the Codex AGENTS.md block, and ~/.config/z-agent/.code
 ~/dev/z-agent/bin/ctx-install --uninstall
+
+# 2. (Optional) Remove the cloned repository
+rm -rf ~/dev/z-agent
+
+# 3. (Optional) Delete saved context and strategy git repositories
+rm -rf ~/z-agent-data
 ```
 
-## Common Commands
+- `ctx-install --uninstall` removes only symlinks and hook handlers added by `z-agent` (deleting a hook config file only if `ctx-install` created it). Unrelated rules, skills, and hooks stay intact.
+- Your context and strategy repos (`.context` and `.strategy` targets) are never deleted by `--uninstall`. To remove `.agent-context` symlinks from project directories, run `/z-ctx-off` before uninstalling or delete `<dir>/.agent-context` afterward.
+- Pass `--tools claude,codex` (or `antigravity`) to uninstall only selected tools.
 
-| Command | Purpose |
+## Documentation
+
+| Document | Contents |
 |---|---|
-| `bin/ctx-setup` | Check environment, link `.context` / `.strategy` repos, `--install`, `--test` |
-| `bin/ctx-install` | Install rules, skills, and SessionStart and per-turn hooks for detected tools; `--check`, `--uninstall` |
-| `bin/ctx-start` | Single-command session start (`ctx-init`, `ctx-session`, `ctx-workspace`, `ctx-status`) |
-| `bin/ctx-status` | Show context status, HANDOFF health checks, promotion triggers, and cleanup or stale candidates |
-| `bin/str-status` | Print compact standalone strategy summary (focus, deadlines, non-goals, rubric gaps) |
-| `bin/ctx-decide` | Count and validate decision records (`## ✓ Decision: D<n>`) and show the next decision ID |
-| `bin/ctx-impact` | Aggregate `## ★ Impact:` entries by goal, rubric (`rp:`), or branch, and list `--gaps` |
-| `bin/ctx-save` | Commit only the current branch (or topic) scope safely under a file lock |
-| `bin/ctx-backlog` | List and check workspace backlog items (`--all` for every workspace), `take` one into the current context, or `drop` one into `_archive/_dropped/` |
-| `bin/ctx-promote` | Promote a context from `lite` to `full` |
-| `bin/ctx-archive` | Move a context to `_archive/` and detach its worktree |
-
-## Further Reading
-
-- [SETUP.md](SETUP.md): Detailed setup steps, interactive path prompts, and per-tool install paths
-- [AGENTS.md](AGENTS.md): Full operating manual, file formats, conditional lessons, and script reference
+| [SETUP.md](SETUP.md) | Full setup steps, prerequisites, per-tool install paths, and `ctx-setup` diagnostics |
+| [AGENTS.md](AGENTS.md) | Complete operating protocol, file formats, conditional lessons, tiers, and concurrency model |
+| [bin/README.md](bin/README.md) | All `ctx-*` and `str-status` CLI commands, internal helpers, and the `_ctx-lib.sh` extension contract |
+| [rules/README.md](rules/README.md) | Core and optional rule modules (`agent_context`, `agent_strategy`, `publishing_approval`) |
+| [skills/README.md](skills/README.md) | Context and strategy slash skills (`/z-ctx-*`, `/z-str-*`) and invocation policies |
+| [tests/README.md](tests/README.md) | Test runner, bash 3.2 compatibility matrix, and per-suite coverage |

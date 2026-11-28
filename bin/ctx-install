@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install rules/*.md, skills/*, and SessionStart and per-turn hooks for Antigravity, Claude, and Codex. Idempotent.
+"""Install rules/*.md (excluding README.md), skills/*, and SessionStart and per-turn hooks for Antigravity, Claude, and Codex. Idempotent.
 
 Usage
   ctx-install [--check | --uninstall] [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]
@@ -112,7 +112,8 @@ def short(p):
 def rule_names(modules):
     on = [MODULES[m] for m in modules]
     return sorted(n for n in os.listdir(RULES)
-                  if n.endswith(".md") and (n not in MODULES.values() or n in on))
+                  if n.endswith(".md") and n.lower() != "readme.md"
+                  and (n not in MODULES.values() or n in on))
 
 
 def skill_names():

@@ -16,9 +16,9 @@ pass=0; fail=0
 ok()  { echo "PASS $*"; pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=$((fail+1)); }
 off_mods="agent_strategy.md"
-names=$(cd "$RULES" && ls *.md | grep -vxF "$(printf '%s\n' $off_mods)")
+names=$(cd "$RULES" && ls *.md | grep -vxF "$(printf '%s\n' $off_mods README.md)")
 SKILLS="$(cd "$BIN/../skills" && pwd -P)"
-snames=$(cd "$SKILLS" && ls)
+snames=$(for d in "$SKILLS"/*; do [ -f "$d/SKILL.md" ] && basename "$d"; done)
 root=$(cd "$BIN/.." && pwd -P)
 first=agent_context.md
 sfirst=$(echo "$snames" | head -1)
@@ -771,7 +771,10 @@ for n in z-ctx-off z-ctx-archive z-str-next z-str-review z-str-check; do
 done
 if [ $good -eq 1 ]; then ok "skill frontmatter and invocation policies"; else bad "skill frontmatter $(for n in $snames; do fm "$n"; done)"; fi
 
-refs=$(grep -ho '~/.config/z-agent/.code/skills/[^` ]*' "$RULES"/*.md | sort -u)
+refs=$(for f in "$RULES"/*.md; do
+  [ "$(basename "$f")" = README.md ] && continue
+  grep -ho '~/.config/z-agent/.code/skills/[^` ]*' "$f"
+done | sort -u)
 good=1
 for r in $refs; do [ -f "$root/${r#*/.code/}" ] || good=0; done
 if [ -n "$refs" ] && [ $good -eq 1 ]; then ok "skill paths referenced in rules exist"; else bad "rule skill paths [$refs]"; fi
@@ -781,6 +784,30 @@ if [ "$(head -1 "$RULES/agent_strategy.md" 2>/dev/null)" = "---" ] \
    && sed -n '2,3p' "$RULES/agent_strategy.md" | grep -qx 'trigger: always_on' \
    && ! grep -q 'ignore this file' "$RULES/agent_strategy.md"; then
   ok "agent_strategy.md is standalone and always_on"; else bad "agent_strategy.md header"; fi
+
+# Directory README.md files under rules/ and skills/ must never be installed or overwrite user README.md files.
+H=$S/docskip; tools3 "$H"
+mkdir -p "$H/.claude/rules" "$H/.claude/skills"
+printf 'keep-rule-doc\n' > "$H/.claude/rules/README.md"
+printf 'keep-skill-doc\n' > "$H/.claude/skills/README.md"
+out=$(HOME=$H "$BIN/ctx-install" --with strategy 2>&1); rc1=$?
+out2=$(HOME=$H "$BIN/ctx-install" --check 2>&1); rc2=$?
+good=1
+[ -f "$RULES/README.md" ] && [ -f "$SKILLS/README.md" ] || good=0
+for p in .gemini/config/rules/README.md .codex/rules/README.md \
+         .gemini/config/skills/README.md .agents/skills/README.md; do
+  [ ! -e "$H/$p" ] && [ ! -L "$H/$p" ] || good=0
+done
+[ -f "$H/.claude/rules/README.md" ] && [ ! -L "$H/.claude/rules/README.md" ] \
+  && [ "$(cat "$H/.claude/rules/README.md")" = "keep-rule-doc" ] || good=0
+[ -f "$H/.claude/skills/README.md" ] && [ ! -L "$H/.claude/skills/README.md" ] \
+  && [ "$(cat "$H/.claude/skills/README.md")" = "keep-skill-doc" ] || good=0
+! grep -q 'README\.md' "$H/.codex/AGENTS.md" || good=0
+out3=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc3=$?
+[ -f "$H/.claude/rules/README.md" ] && [ "$(cat "$H/.claude/rules/README.md")" = "keep-rule-doc" ] || good=0
+[ -f "$H/.claude/skills/README.md" ] && [ "$(cat "$H/.claude/skills/README.md")" = "keep-skill-doc" ] || good=0
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 0 ] && [ $good -eq 1 ]; then
+  ok "ignores README.md under rules/ and skills/ and preserves user README.md files"; else bad "readme skip rc=$rc1/$rc2/$rc3 $out $out2 $out3"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

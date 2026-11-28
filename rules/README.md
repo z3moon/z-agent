@@ -1,0 +1,39 @@
+# `rules/`: Agent Rule Modules
+
+Markdown rule files loaded into AI coding sessions by [`bin/ctx-install`](../bin/README.md). Every file here except this `README.md` is managed by `ctx-install` (which explicitly skips `README.md`).
+
+## Modules
+
+| File | Module name | Default | Purpose |
+|---|---|---|---|
+| `agent_context.md` | Core (always enabled) | Always on | SessionStart startup flow (`ctx-start`, reading `HANDOFF.md`), dir-mode topic prompts, continuous `HANDOFF.md` / `TODO.md` / `history/` upkeep, and archiving rules |
+| `publishing_approval.md` | `publishing_approval` | On at first install | Require explicit user approval before any externally visible action (GitHub PRs/pushes/comments, issue trackers, code review tools, emails, chat) |
+| `agent_strategy.md` | `strategy` | Opt-in (`--with strategy`) | Standalone strategy guidance loaded in any session when `.strategy/STRATEGY.md` exists, even outside context-enabled directories |
+
+No separate state file tracks enabled modules; the symlinks installed per tool are the source of truth.
+
+## Managing Modules
+
+```bash
+# Enable or disable optional modules
+~/dev/z-agent/bin/ctx-install --with strategy
+~/dev/z-agent/bin/ctx-install --without publishing_approval
+
+# Inspect installed links and hooks without modifying files
+~/dev/z-agent/bin/ctx-install --check
+
+# Remove symlinks, managed blocks, and hooks installed by this clone
+~/dev/z-agent/bin/ctx-install --uninstall
+```
+
+## Per-Tool Install Targets
+
+| Tool | Rule symlink directory | Notes |
+|---|---|---|
+| Antigravity | `~/.gemini/config/rules/` | Symlinks point through `~/.config/z-agent/.code/rules/` |
+| Claude Code | `~/.claude/rules/` | Symlinks point through `~/.config/z-agent/.code/rules/` |
+| Codex | `~/.codex/rules/` + managed block in `~/.codex/AGENTS.md` | Codex does not auto-load `.md` files from `~/.codex/rules/`, so `ctx-install` maintains a delimited block in `~/.codex/AGENTS.md` |
+
+If a tool's rules directory or `~/.codex/AGENTS.md` is itself a symlink (for example, managed by a dotfiles repo), `ctx-install` leaves the target untouched and reports missing links with exit code `3`.
+
+See [SETUP.md](../SETUP.md#4-install-details-ctx-install) for full installer details and [README.md](../README.md) for the project overview.

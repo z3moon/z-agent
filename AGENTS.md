@@ -521,6 +521,7 @@ bash -c 'source "$1" && ctx_resolve_ctx "$2" && printf "%s\n%s\n" "$CTX_DIR" "$C
 - `_ctx_lessons.py`: `tests/test_lessons.sh`
 - English/Korean dual-language parsers: `tests/test_i18n_parsers.sh`
 - Public-release string lint across tracked files: `tests/test_public_strings.sh`
+- Documentation links, subdirectory README coverage, English-only public docs, and Mermaid fences: `tests/test_docs.sh`
 - Workspace name derivation and traversal (`_ctx-lib.sh`, `ctx-impact`, `ctx-setup`): `tests/test_names.sh`
 
 ### Workspace Names and `workspace.json`
