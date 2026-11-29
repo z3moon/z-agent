@@ -66,6 +66,7 @@ PY
 # Skip on main checkout
 out=$(cd "$S/repo" && "$BIN/ctx-start" --session x 2>/dev/null); rc=$?
 if [ $rc -eq 0 ] && [ "$(head -1 <<<"$out")" = "ctx-start: skip (not a linked worktree) $S/repo" ] \
+   && ! grep -q '^Status line: ' <<<"$out" \
    && [ ! -e "$S/repo/.agent-context" ]; then
   ok "main checkout skips"; else bad "skip rc=$rc $out"; fi
 
@@ -73,6 +74,7 @@ if [ $rc -eq 0 ] && [ "$(head -1 <<<"$out")" = "ctx-start: skip (not a linked wo
 (cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out1" 2>"$S/err1"); rc=$?
 if [ $rc -eq 0 ] && [ -L "$WT/.agent-context" ] && grep -q '^ctx-init: ' "$S/out1" \
    && grep -q '^ctx-session: s-1 added$' "$S/out1" && grep -q "$CANARY" "$S/out1" \
+   && grep -qxF 'Status line: z-agent: on repo/wt-a (supersedes any earlier [z-agent turn] line for this turn)' "$S/out1" \
    && grep -q '^--- promotion triggers ---$' "$S/out1"; then
   ok "first session runs init, session, workspace, and status"; else bad "first session rc=$rc $(cat "$S/out1" "$S/err1")"; fi
 
@@ -195,9 +197,14 @@ cp "$S/ag.orig" "$AG"
 mv "$H" "$S/h.moved"
 (cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out7" 2>"$S/err7"); rc=$?
 if [ $rc -ne 0 ] && grep -qF "1. $WT/.agent-context/HANDOFF.md (missing)" "$S/out7" \
-   && grep -q 'HANDOFF not found' "$S/out7" && ! grep -q Traceback "$S/err7"; then
+   && grep -q 'HANDOFF not found' "$S/out7" && ! grep -q '^Status line: ' "$S/out7" && ! grep -q Traceback "$S/err7"; then
   ok "missing HANDOFF surfaces subscript error and exits non-zero"; else bad "missing HANDOFF rc=$rc $(cat "$S/out7" "$S/err7")"; fi
 mv "$S/h.moved" "$H"
+
+# Failed ctx-session with existing HANDOFF omits Status line
+out_bad=$(cd "$WT" && "$BIN/ctx-start" --session 'a b' 2>/dev/null); rc_bad=$?
+if [ $rc_bad -ne 0 ] && grep -q 'ctx-session: ID must use' <<<"$out_bad" && ! grep -q '^Status line: ' <<<"$out_bad"; then
+  ok "failed ctx-session with existing HANDOFF omits Status line"; else bad "bad session status line rc=$rc_bad [$out_bad]"; fi
 
 # New repo attaches automatically when main branch is detectable
 git init -q -b main "$S/repo2" && git -C "$S/repo2" commit -q --allow-empty -m init

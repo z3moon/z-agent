@@ -104,6 +104,7 @@ st sid-a "$N" --session sid-a
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose a topic (notes, this session is not bound to a topic)" ] \
    && grep -q '^  main  ' <<<"$out" \
    && grep -qxF "      To proceed without a topic, run $START --session sid-a --no-topic." <<<"$out" \
+   && ! grep -q '^Status line: ' <<<"$out" \
    && cmp -s "$HM" "$S/hm.before"; then
   ok "single topic asks instead of binding"; else bad "single ask rc=$rc $out $err"; fi
 
@@ -115,12 +116,16 @@ rc2=$rc; o2=$out
 s=$(ag sid-a "$N" ctx-status); rcs=$?
 v=$(ag sid-a "$N" ctx-save --topic main "x"); rcv=$?
 st - "$N" --no-topic
-if [ $rc1 -eq 0 ] && [ "$o1" = "ctx-start: skip (no topic for this session) $N" ] && [ -f "$NT/sid-a" ] \
+if [ $rc1 -eq 0 ] && [ "$(first "$o1")" = "ctx-start: skip (no topic for this session) $N" ] \
+   && grep -qxF 'Status line: z-agent: off (supersedes any earlier [z-agent turn] line for this turn)' <<<"$o1" \
+   && [ -f "$NT/sid-a" ] \
    && [ $rc2 -eq 0 ] && [ "$o2" = "ctx-start: skip (no topic for this session) $N" ] \
    && [ $rcs -ne 0 ] && grep -q 'session sid-a chose to proceed without a topic' <<<"$s" \
    && [ $rcv -ne 0 ] && grep -q 'session sid-a chose to proceed without a topic' <<<"$v" \
    && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: skip (no topic for this session) $N" ] \
-   && grep -q '^No session ID, so nothing was recorded' <<<"$out" && [ "$(ls "$NT")" = sid-a ] \
+   && grep -q '^No session ID, so nothing was recorded' <<<"$out" \
+   && grep -qxF 'Status line: z-agent: off (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
+   && [ "$(ls "$NT")" = sid-a ] \
    && cmp -s "$HM" "$S/hm.before"; then
   ok "--no-topic skips this and later starts, and other ctx-* commands stop without writing"
 else bad "no-topic rc=$rc1/$rc2/$rcs/$rcv/$rc [$o1] [$o2] [$s] [$v] [$out] [$(ls "$NT")]"; fi
@@ -142,6 +147,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: notes/main" ] && grep -qx 
    && [ "$(ids "$HM")" = "sid-a" ] && grep -qF "1. $N/.agent-context/main/HANDOFF.md (" <<<"$out" \
    && grep -qF "$Z_AGENT_STRATEGY/STRATEGY.md" <<<"$out" && [ "$(topic_of "$out")" = main ] \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && grep -qF -- 'Pass --topic main to ctx-*' <<<"$out" \
+   && grep -qxF 'Status line: z-agent: on notes/main (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
    && [ ! -e "$NT/sid-a" ]; then
   ok "--topic clears --no-topic, binds, and prints HANDOFF, strategy, workspace, and status"; else bad "single topic rc=$rc $out $err"; fi
 n=$(footer_bytes "$out"); real=$(wc -c <"$S/out" | tr -d ' ')
@@ -225,6 +231,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: confirm switching topic (n
    && grep -qF "$SAVE --topic b \"<summary>\"" <<<"$out" \
    && grep -qF "$START --session sid-n --topic main --rebind" <<<"$out" \
    && grep -qF 'No : keep topic b' <<<"$out" \
+   && ! grep -q '^Status line: ' <<<"$out" \
    && [ -n "$n" ] && [ "$n" = "$real" ] \
    && cmp -s "$HM" "$S/hm.before" && cmp -s "$HB" "$S/hb.before" \
    && [ ! -e "$(spill_file notes workspace sid-n)" ]; then
@@ -252,6 +259,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: notes/main" ] \
    && grep -qx 'ctx-session: sid-n added (topic main), removed from topic b' <<<"$out" \
    && [ "$(ids "$HM")" = "sid-a sid-n" ] && [ "$(ids "$HB")" = "" ] && grep -qx 'sessions: \[\]' "$HB" \
    && [ "$(rest_of "$HB")" = "$(cat "$S/hb.rest")" ] && [ $rcs -eq 0 ] && [ "$(topic_of "$s")" = main ] \
+   && grep -qxF 'Status line: z-agent: on notes/main (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
    && grep -q '^--- promotion triggers ---$' <<<"$out"; then
   ok "--rebind moves session ID without altering other HANDOFF lines"; else bad "rebind rc=$rc/$rcs $out $err $s"; fi
 
@@ -381,6 +389,7 @@ PGT=$(spill_file notes/main workspace sid-a)
 st sid-a "$N" --session sid-a
 bytes=$(wc -c <"$S/out" | tr -d ' '); lines=$(wc -l <"$S/out" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$bytes" -le 9000 ] && [ "$lines" -le 240 ] && grep -qF "$PGT" <<<"$out" && [ -f "$PGT" ] \
+   && grep -qxF 'Status line: z-agent: on notes/main (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
    && grep -q '^--- promotion triggers ---$' <<<"$out"; then
   ok "bound session spills into state spill dir ($bytes bytes, $lines lines)"; else bad "bound budget rc=$rc bytes=$bytes lines=$lines $(head -20 "$S/out")"; fi
 printf 'stale\n' > "$SPILL/ctx-start-workspace-old.txt"

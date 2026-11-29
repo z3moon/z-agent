@@ -58,7 +58,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose how to handle exist
    && grep -qxF "  2. Archive the existing context and start fresh: follow the archive flow with $B/ctx-archive -w repo fix --merged|--abandoned, then run $B/ctx-start --session s-new --existing fresh" <<<"$out" \
    && grep -qxF "  3. Keep the existing context and start fresh (fix-2): $B/ctx-start --session s-new --existing keep" <<<"$out" \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && ! grep -q '^--- promotion triggers' <<<"$out" \
-   && ! grep -q '^--- Files to read' <<<"$out" && [ -z "$err" ]; then
+   && ! grep -q '^--- Files to read' <<<"$out" && ! grep -q '^Status line: ' <<<"$out" && [ -z "$err" ]; then
   ok "same branch lists Continue first"; else bad "same branch rc=$rc $out $err"; fi
 if [ ! -e "$F/.agent-context" ] && [ ! -L "$F/.agent-context" ] && cmp -s "$HF" "$S/hf.before" \
    && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ] && [ ! -e "$W/fix-2" ]; then
@@ -76,6 +76,7 @@ if [ $rc -ne 0 ] && grep -qF -- "$B/ctx-init --existing continue" <<<"$out" && g
 st "$F" --session s-new --existing continue
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/fix" ] && grep -qxF "ctx-init: $W/fix (continuing existing context)" <<<"$out" \
    && grep -qx 'ctx-session: s-new added' <<<"$out" && [ "$(readlink "$F/.agent-context")" = "$W/fix" ] \
+   && grep -qxF 'Status line: z-agent: on repo/fix (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
    && [ "$(fm "$HF" branch)" = fix ] && grep -q '^--- promotion triggers' <<<"$out"; then
   ok "--existing continue attaches to existing context"; else bad "continue rc=$rc $out $err"; fi
 st "$F" --session s-new --existing continue
@@ -102,6 +103,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/fix-2" ] && grep -qxF
    && [ "$(readlink "$F2/.agent-context")" = "$W/fix-2" ] && [ "$(fm "$H2" branch_dir)" = fix-2 ] \
    && [ "$(fm "$H2" branch)" = other ] && [ -z "$(fm "$H2" issue)" ] && grep -qx 'ctx-session: s-2 added' <<<"$out" \
    && grep -qx 'branch_dir: fix-2' <<<"$out" && cmp -s "$HF" "$S/hf.cont" \
+   && grep -qxF 'Status line: z-agent: on repo/fix-2 (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
    && [ "$(git -C "$Z_AGENT_CONTEXT" log -2 --format=%s -- workspaces/repo/fix-2 | tr '\n' '|')" = "repo/fix-2: session s-2|repo/fix-2: bootstrap|" ]; then
   ok "--existing keep creates fix-2 and leaves fix untouched"; else bad "keep rc=$rc $out $err"; fi
 
@@ -199,6 +201,7 @@ if [ $rca -eq 0 ] && [ $rc -eq 0 ] \
    && grep -qxF "  Yes: run $B/ctx-start --session s-k2 --existing fresh" <<<"$out" \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && ! grep -q '^--- promotion triggers' <<<"$out" \
    && [ ! -L "$K/.agent-context" ] && [ ! -e "$W/kw" ] && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ] \
+   && ! grep -q '^Status line: ' <<<"$out" \
    && [ -z "$err" ]; then
   ok "archived context of this checkout prompts instead of bootstrapping"; else bad "archived prompt rca=$rca rc=$rc $out $err"; fi
 out=$(cd "$K" && "$BIN/ctx-init" 2>&1); rc=$?
@@ -208,6 +211,7 @@ if [ $rc -ne 0 ] && grep -qxF "  $W/_archive/kw" <<<"$out" && grep -qF -- "$B/ct
 st "$K" --session s-k2 --existing fresh
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/kw" ] && grep -qxF "ctx-init: $W/kw (new context, keeping _archive/kw)" <<<"$out" \
    && [ "$(readlink "$K/.agent-context")" = "$W/kw" ] && [ "$(fm "$W/kw/HANDOFF.md" status)" = active ] \
+   && grep -qxF 'Status line: z-agent: on repo/kw (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
    && [ "$(fm "$W/_archive/kw/HANDOFF.md" status)" = abandoned ]; then
   ok "--existing fresh starts a new context beside the archived one"; else bad "fresh rc=$rc $out $err"; fi
 

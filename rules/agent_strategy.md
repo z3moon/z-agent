@@ -21,7 +21,7 @@ Standalone strategy guidance for coding and planning sessions. Applies in **any 
 ## During Work
 
 - For non-trivial tasks, apply the working principles: confirm the target goal before starting, compare options on goal impact, push back on `Non-Goals` or misaligned work, and report completion with measured vs. estimated evidence.
-- A `[z-agent turn]` reminder may repeat the goal and focus on each user turn. Unless the reply is trivial, check it against them before answering. End every reply, trivial or not, with the `z-agent:` status line it gives.
+- A `[z-agent turn]` reminder may repeat the goal and focus on each user turn. Unless the reply is trivial, check it against them before answering. End every reply, trivial or not, with the `z-agent:` status line it gives (unless a later `Status line:` from `ctx-start` or `ctx-init --off` supersedes it for that turn).
 - Strategy data is **read-only** during regular work. Update it only when the user invokes `/z-str-init` or `/z-str-update` (or explicitly asks to edit strategy files).
 - When writing to an `agent-context` repo (`HANDOFF.md`, `history/`), record IDs only (`KR...`, `G...`, `rp:...`), never strategy descriptions or private details.
 

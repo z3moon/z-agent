@@ -256,10 +256,11 @@ before=$(data_head)
 out=$(off "$N"); rc=$?
 if [ $rc -eq 0 ] && [ ! -e "$N/.agent-context" ] && [ ! -L "$N/.agent-context" ] \
    && [ -f "$W/notes/main/HANDOFF.md" ] && [ -f "$W/notes/b/HANDOFF.md" ] && [ "$(data_head)" = "$before" ] \
+   && grep -qxF 'Status line: z-agent: off (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
    && [ -z "$(data_status)" ]; then
   ok "--off removes only symlink and keeps topics"; else bad "--off rc=$rc $out"; fi
 out=$(off "$N"); rc=$?
-if [ $rc -eq 0 ] && grep -q 'already disabled' <<<"$out"; then
+if [ $rc -eq 0 ] && grep -q 'already disabled' <<<"$out" && ! grep -q '^Status line: ' <<<"$out"; then
   ok "--off on already disabled directory"; else bad "second --off rc=$rc $out"; fi
 out=$(off "$P/src"); rc=$?
 if [ $rc -eq 0 ] && [ ! -L "$P/.agent-context" ]; then

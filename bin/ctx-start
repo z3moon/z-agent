@@ -140,6 +140,7 @@ else
   if [ "$NO_TOPIC" -eq 1 ] || { [ -z "$TOPIC" ] && { { [ -n "$NT" ] && [ -e "$NT" ]; } || { [ -n "$NT_ENV" ] && [ -e "$NT_ENV" ]; }; }; }; then
     printf 'ctx-start: skip (no topic for this session) %s\n' "$PWD"
     [ -n "$SID" ] || printf 'No session ID, so nothing was recorded and the next ctx-start asks again.\n'
+    [ "$NO_TOPIC" -eq 0 ] || printf 'Status line: z-agent: off (supersedes any earlier [z-agent turn] line for this turn)\n'
     exit 0
   fi
   PICK="$(ctx_topic pick "$CTX_WS_DIR" "$TOPIC" "$SID")" || exit 1
@@ -373,6 +374,8 @@ else:
         head.append("Topic for this session: %s. Pass --topic %s to ctx-* commands, and edit context files only under %s.\n"
                     % (topic, topic, base))
         hint = "ctx-workspace and ctx-status --topic " + topic
+    if ok_session:
+        head.append("Status line: z-agent: on %s (supersedes any earlier [z-agent turn] line for this turn)\n" % name)
     # Put workspace rules and lessons ahead of status so they stay inline whenever budget is tight.
     blocks = [("ctx-workspace", ws, spill_path("workspace")),
               ("ctx-status", status, spill_path("status"))]

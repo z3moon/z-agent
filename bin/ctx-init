@@ -56,6 +56,7 @@ elif [ "$MODE" = off ]; then
     TARGET="$(readlink "$LINK")"
     rm -f "$LINK"
     printf 'ctx-init: disabled %s\n          topics remain in %s\n' "$ROOT" "$TARGET"
+    printf 'Status line: z-agent: off (supersedes any earlier [z-agent turn] line for this turn)\n'
   elif [ -e "$LINK" ]; then
     die "$LINK is a regular file or directory, not a symlink. Leaving untouched."
   else
