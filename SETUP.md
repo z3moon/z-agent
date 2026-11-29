@@ -51,16 +51,29 @@ Before running `ctx-setup`, ask the user explicitly using the tool's multiple-ch
    - **Important:** When the user enables strategy, inform them clearly that after installation finishes, they should run `/z-str-init` (`$z-str-init` in Codex) in a session to populate OKRs, deadlines, non-goals, and growth criteria (accepts plain text, pasted notes, or `.md`/`.csv` files).
 3. **Rules, skills, hooks, and optional modules**:
    - Confirm running `--install`, whether to pass `--with strategy` (not automatic with `--strategy`), and whether to keep `publishing_approval` (enabled by default on first install).
+4. **Global chat reply language** (`--reply-lang`, saved in `~/.config/z-agent/config.json`):
+   - Briefly explain that this sets the default language agents use for chat replies across sessions (including directories where context is off).
+   - Option 1: `(Recommended) Auto (follow prompt language)` (pass `--reply-lang auto` or omit)
+   - Option 2: `English`
+   - Option 3: `Korean` (or another language name / ISO code such as `ja`, `zh-cn`)
+5. **Global context file language** (`--context-lang`, saved in `~/.config/z-agent/config.json`):
+   - Briefly explain that this sets the default language for writing `HANDOFF.md`, `TODO.md`, `history/`, `_backlog/`, and `_lessons/` (script-parsed English headings/fields, verbatim quotes, and past `history/` stay unchanged).
+   - Option 1: `(Recommended) Auto (follow prompt language)` (pass `--context-lang auto` or omit)
+   - Option 2: `English`
+   - Option 3: `Korean` (or another language name / ISO code)
+   - New worktrees and `/z-ctx-on` inherit these global defaults automatically without prompting; per-workspace overrides are only changed on explicit user request with `ctx-config --workspace`.
 
 ## 2. One-Command Setup
 
 If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` creates it and runs `git init`. If it is already a git repo, it must be empty or match the role (`workspaces/` for `--context`, `STRATEGY.md` for `--strategy`). Context, strategy, and the code clone must be separate, non-nested repositories, and existing valid symlinks are never overwritten silently. If you already have a plain non-git strategy or context folder, run `git -C <path> init` first and retry.
 
 ```bash
-# Link context & strategy repos + run checks + install rules, skills, and hooks
-<repo>/bin/ctx-setup --context ~/z-agent-data/context --strategy ~/z-agent-data/strategy --install --with strategy [--test]
+# Link context & strategy repos + optional global languages + run checks + install rules, skills, and hooks
+<repo>/bin/ctx-setup --context ~/z-agent-data/context --strategy ~/z-agent-data/strategy \
+  [--reply-lang <lang|auto>] [--context-lang <lang|auto>] --install --with strategy [--test]
 ```
 
+- `--reply-lang` and `--context-lang` write machine-local defaults to `~/.config/z-agent/config.json` (`auto` clears enforcement). Change global or per-workspace settings anytime with `<repo>/bin/ctx-config`.
 - `--install` invokes `ctx-install` for detected tools (`--tools`, `--with`, `--without` require `--install`).
 - `--test` runs `tests/run` in temporary directories at the end.
 - Run the same command a second time: setup is complete when every line reports `OK` (or `INFO` for optional items) with no `FIX`, `WARN`, or `FAIL`.
@@ -79,7 +92,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | `FAIL .../.code points to another clone` (with `--install`) | Confirm with the user, remove `.code`, and re-run |
 | `FAIL git user.name / user.email` | Ask for name, email, and scope (repo / global) and configure |
 | `WARN ... .context is missing` | Running in standalone mode inside the code repo (flags any configured git remote because private context commits could be pushed there). Ask for a path (default `~/z-agent-data/context`) and run `ctx-setup --context <path>` |
-| `WARN env ...` | A test override (`Z_AGENT_CONTEXT`, `Z_AGENT_STRATEGY`) is set. Unset for normal use |
+| `WARN env ...` | A test override (`Z_AGENT_CONTEXT`, `Z_AGENT_STRATEGY`, `Z_AGENT_CONFIG`) is set. Unset for normal use |
 | `WARN sessions use another clone` | Without `--install`, `.code` points to another clone. Confirm with the user, remove `.code`, and run `ctx-setup --install` to switch |
 | `WARN core.hooksPath is already set` | The context repo has a custom `core.hooksPath` (local or global), so `ctx-setup` left it untouched. Ask the user before replacing it or chain `.githooks/pre-commit` from their hook |
 | `WARN ... strategy module is off` | `.strategy` is linked while the `strategy` rule module is disabled. Run `ctx-install --with strategy` |
@@ -108,7 +121,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 - **Codex rules and symlinked directories.** Codex reads rules only through the block in `~/.codex/AGENTS.md`. When `~/.codex/AGENTS.md` or any tool's rules or skills directory is a symlink (for example, managed by dotfiles), `ctx-install` never writes into its target. If all expected `.code` links (or the Codex block) are already present in the target, it reports `OK`; otherwise it reports the missing or incomplete items (without claiming `on` for unloaded modules) and exits 3, which `ctx-setup` reports as `WARN`.
 - **`--check`** reports status without modifying files and exits 1 when no tools are detected or when links or hooks are missing, drifted, shadowed, or point to another clone (exit 1 takes precedence over exit 3).
 - **Skills.** Write-gated skills (`/z-ctx-on`, `/z-str-init`, `/z-str-update`) are user-invoked only (`disable-model-invocation: true` / `allow_implicit_invocation: false`). Read-only and confirmation-gated skills (`/z-ctx-off`, `/z-ctx-archive`, `/z-str-next`, `/z-str-review`, `/z-str-check`) can also be triggered by natural-language requests.
-- **`--uninstall`** removes only symlinks, the Codex block, hook entries, and `~/.config/z-agent/.code`. `.context`, `.strategy`, and all data repos stay untouched. It removes only our handler from mixed hook entries, deletes a hook config file only when `ctx-install` created it, and keeps `~/.config/z-agent/.code` (exiting 1) if any hook config still references `ctx-hook`.
+- **`--uninstall`** removes only symlinks, the Codex block, hook entries, and `~/.config/z-agent/.code`. `.context`, `.strategy`, `~/.config/z-agent/config.json`, and all data repos stay untouched. It removes only our handler from mixed hook entries, deletes a hook config file only when `ctx-install` created it, and keeps `~/.config/z-agent/.code` (exiting 1) if any hook config still references `ctx-hook`.
 
 ## 5. First Use
 

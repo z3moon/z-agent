@@ -42,6 +42,7 @@ import _ctx_backlog  # noqa: E402
 import _ctx_decisions  # noqa: E402
 import _ctx_handoff  # noqa: E402
 import _ctx_impact  # noqa: E402
+import _ctx_lang  # noqa: E402
 import _ctx_lessons  # noqa: E402
 import _ctx_strategy  # noqa: E402
 import _ctx_tiers  # noqa: E402
@@ -216,6 +217,9 @@ else:
 print("tier      : " + tier)
 print("status    : " + status)
 print("context   : " + shown_dir)
+lang_res = _ctx_lang.resolve(ws_dir)
+if _ctx_lang.has_custom(lang_res):
+    print("language  : " + _ctx_lang.format_summary(lang_res))
 print()
 print("--- Strategy (%s) ---" % strategy_path)
 

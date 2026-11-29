@@ -23,9 +23,9 @@ Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hoo
                   PreInvocation fires on every model call, so Antigravity injects only when
                   executionId (or lastUserInput without it) changes, tracked per conversation under
                   ~/.local/state/z-agent/turn/, and skips when both are missing (logged as turn-nokey).
-                  Emits the off line without spawning when no context or STRATEGY.md can apply. Only
-                  failures are logged, prefixed turn-, so per-turn lines do not push SessionStart lines
-                  out of the log.
+                  Emits the off line (plus global reply language if configured) without spawning
+                  when outside any git repo, context, or STRATEGY.md. Only failures are logged,
+                  prefixed turn-, so per-turn lines do not push SessionStart lines out of the log.
   CTX_HOOK_LIMIT  Test override for the ctx-start and ctx-remind timeout in seconds.
 """
 import hashlib
@@ -36,6 +36,9 @@ import signal
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_lang  # noqa: E402
 
 # Tool -> (stdin session ID key, shell session ID env var)
 TOOLS = {
@@ -89,8 +92,8 @@ def location(tool, data):
     return d
 
 
-def surely_skip(d):
-    """Return True when ctx-start is guaranteed to skip directory d."""
+def surely_skip(d, any_git=False):
+    """Return True when directory d cannot resolve a context (or any git workspace when any_git is True)."""
     # False negatives are safe because the session rule still runs ctx-start.
     if any(os.environ.get(k) for k in GIT_ENV):
         return False
@@ -98,7 +101,7 @@ def surely_skip(d):
     while True:
         g = os.path.join(p, ".git")
         if os.path.lexists(os.path.join(p, ".agent-context")) or (
-            os.path.lexists(g) and (os.path.islink(g) or not os.path.isdir(g))
+            os.path.lexists(g) and (any_git or os.path.islink(g) or not os.path.isdir(g))
         ):
             return False
         if p == os.path.dirname(p):
@@ -229,8 +232,10 @@ def decide(tool, f, turn):
     if turn:
         if tool == "antigravity" and not new_turn(sid, data):
             raise Skip("same")
-        if surely_skip(d) and not os.path.isfile(STRATEGY):
-            return OFF + "\n", "turn"
+        # Plain non-git directories cannot resolve a workspace, so handle global reply language inline.
+        if surely_skip(d, any_git=True) and not os.path.isfile(STRATEGY):
+            lang_line = _ctx_lang.turn_line(_ctx_lang.resolve(None), include_context=False)
+            return (OFF + "\n" + lang_line + "\n" if lang_line else OFF + "\n"), "turn"
         return run_remind(d, sid, env_name)
     if surely_skip(d):
         raise Skip("skip")

@@ -4,12 +4,15 @@
 #
 # Usage
 #   ctx-setup [--context <path>] [--strategy <path>]
+#             [--reply-lang <lang|auto>] [--context-lang <lang|auto>]
 #             [--install [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]] [--test]
 #
-#   --context   Link .context to a separate context git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
-#   --strategy  Link .strategy to a separate strategy git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
-#   --install   Run ctx-install to install rules, skills, and hooks (forwards --tools/--with/--without).
-#   --test      Run tests/run at the end of the check.
+#   --context       Link .context to a separate context git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
+#   --strategy      Link .strategy to a separate strategy git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
+#   --reply-lang    Set global chat reply language in ~/.config/z-agent/config.json ('auto' clears it).
+#   --context-lang  Set global context file language in ~/.config/z-agent/config.json ('auto' clears it).
+#   --install       Run ctx-install to install rules, skills, and hooks (forwards --tools/--with/--without).
+#   --test          Run tests/run at the end of the check.
 #
 # Output prefixes (one item per line)
 #   OK    Healthy
@@ -142,6 +145,10 @@ setup_git_repo() {
 
 CONTEXT_ARG=""
 STRATEGY_ARG=""
+HAS_REPLY_LANG=0
+REPLY_LANG_ARG=""
+HAS_CONTEXT_LANG=0
+CONTEXT_LANG_ARG=""
 DO_INSTALL=0
 DO_TEST=0
 HAS_INSTALL_OPT=0
@@ -156,6 +163,14 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [ -n "$2" ] || die "--strategy requires a path."
       [ -z "$STRATEGY_ARG" ] || die "pass --strategy at most once."
       STRATEGY_ARG="$2"; shift 2 ;;
+    --reply-lang)
+      [ $# -ge 2 ] || die "--reply-lang requires a language name or 'auto'."
+      [ "$HAS_REPLY_LANG" -eq 0 ] || die "pass --reply-lang at most once."
+      HAS_REPLY_LANG=1; REPLY_LANG_ARG="$2"; shift 2 ;;
+    --context-lang)
+      [ $# -ge 2 ] || die "--context-lang requires a language name or 'auto'."
+      [ "$HAS_CONTEXT_LANG" -eq 0 ] || die "pass --context-lang at most once."
+      HAS_CONTEXT_LANG=1; CONTEXT_LANG_ARG="$2"; shift 2 ;;
     --install)  DO_INSTALL=1; shift ;;
     --test)     DO_TEST=1; shift ;;
     --tools|--with|--without)
@@ -168,6 +183,9 @@ while [ $# -gt 0 ]; do
 done
 [ "$DO_INSTALL" -eq 1 ] || [ "$HAS_INSTALL_OPT" -eq 0 ] \
   || die "--tools, --with, and --without require --install."
+# Validate language arguments before touching repos or symlinks.
+[ "$HAS_REPLY_LANG" -eq 0 ] || python3 "$CTX_BIN/_ctx_lang.py" validate "$REPLY_LANG_ARG" >/dev/null || exit 1
+[ "$HAS_CONTEXT_LANG" -eq 0 ] || python3 "$CTX_BIN/_ctx_lang.py" validate "$CONTEXT_LANG_ARG" >/dev/null || exit 1
 if [ -n "$CONTEXT_ARG$STRATEGY_ARG" ]; then
   CTX_TARGET=""
   STRAT_TARGET=""
@@ -204,6 +222,8 @@ if [ -n "$CONTEXT_ARG$STRATEGY_ARG" ]; then
   echo
   # Re-exec so the check below resolves the newly created symlinks.
   NEXT=()
+  [ "$HAS_REPLY_LANG" -eq 0 ] || NEXT+=(--reply-lang "$REPLY_LANG_ARG")
+  [ "$HAS_CONTEXT_LANG" -eq 0 ] || NEXT+=(--context-lang "$CONTEXT_LANG_ARG")
   [ "$DO_INSTALL" -eq 0 ] || NEXT+=(--install)
   [ "$HAS_INSTALL_OPT" -eq 0 ] || NEXT+=("${INSTALL_ARGS[@]}")
   [ "$DO_TEST" -eq 0 ] || NEXT+=(--test)
@@ -231,6 +251,7 @@ echo
 
 [ -z "${Z_AGENT_CONTEXT-}" ] || warn "env Z_AGENT_CONTEXT is set ($Z_AGENT_CONTEXT). Test override; unset for normal use"
 [ -z "${Z_AGENT_STRATEGY-}" ] || warn "env Z_AGENT_STRATEGY is set ($Z_AGENT_STRATEGY). Test override; unset for normal use"
+[ -z "${Z_AGENT_CONFIG-}" ] || warn "env Z_AGENT_CONFIG is set ($Z_AGENT_CONFIG). Test override; unset for normal use"
 
 case "$os" in
   Darwin) hint_git="xcode-select --install"; hint_py="xcode-select --install (or brew install python)" ;;
@@ -410,6 +431,24 @@ if [ "$strategy" != "none" ]; then
   if [ -n "$CTX_DATA" ] && [ -d "$CTX_DATA" ] && paths_overlap "$CTX_DATA" "$strategy"; then
     bad "context ($CTX_DATA) and strategy ($strategy) overlap. Use separate, non-nested repositories"
   fi
+fi
+
+echo
+LANG_ARGS=()
+[ "$HAS_REPLY_LANG" -eq 0 ] || LANG_ARGS+=(--reply-lang "$REPLY_LANG_ARG")
+[ "$HAS_CONTEXT_LANG" -eq 0 ] || LANG_ARGS+=(--context-lang "$CONTEXT_LANG_ARG")
+if lang_out="$(python3 "$CTX_BIN/_ctx_lang.py" setup ${LANG_ARGS[@]+"${LANG_ARGS[@]}"} 2>&1)"; then
+  lang_kind="${lang_out%%$'\t'*}"
+  lang_msg="${lang_out#*$'\t'}"
+  case "$lang_kind" in
+    OK)   ok "language: $lang_msg" ;;
+    FIX)  fix "language: $lang_msg" ;;
+    WARN) warn "language: $lang_msg" ;;
+    INFO) info "language: $lang_msg" ;;
+    *)    info "language: $lang_out" ;;
+  esac
+else
+  bad "language config failed ($lang_out)"
 fi
 
 if [ "$DO_TEST" -eq 1 ]; then

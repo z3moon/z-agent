@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# View or update global and workspace reply_language / context_language settings.
+#
+# Usage
+#   ctx-config                                    Show effective language settings and sources
+#   ctx-config --global [options]                 Show or update ~/.config/z-agent/config.json
+#   ctx-config --workspace [options]              Show or update workspaces/<ws>/workspace.json
+#
+# Options (require --global or --workspace)
+#   --reply-lang <lang|auto>      Set chat reply language ('auto' disables enforcement)
+#   --context-lang <lang|auto>    Set context file language ('auto' disables enforcement)
+#   --unset reply|context|all     Remove setting (in workspace scope, restores global inheritance)
+#
+# Global config lives in ~/.config/z-agent/config.json (override via Z_AGENT_CONFIG for tests).
+# Workspace changes commit only workspaces/<ws>/workspace.json via ctx_git_commit_scoped.
+set -euo pipefail
+CTX_ALLOW_BROKEN_DATA=1
+source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+
+SCOPE=""
+HAS_REPLY=0
+REPLY_VAL=""
+HAS_CONTEXT=0
+CONTEXT_VAL=""
+UNSETS=()
+
+add_unset() {
+  local rest="$1," part
+  while [ -n "$rest" ]; do
+    part="${rest%%,*}"
+    rest="${rest#*,}"
+    case "$part" in
+      reply|reply_language) UNSETS+=(reply_language) ;;
+      context|context_language) UNSETS+=(context_language) ;;
+      all) UNSETS+=(reply_language context_language) ;;
+      *) die "invalid --unset target '$part' (use reply, context, or all)." ;;
+    esac
+  done
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --global)
+      [ -z "$SCOPE" ] || { [ "$SCOPE" = global ] && die "duplicate option: --global" || die "cannot combine --global and --workspace."; }
+      SCOPE=global
+      shift ;;
+    --workspace)
+      [ -z "$SCOPE" ] || { [ "$SCOPE" = workspace ] && die "duplicate option: --workspace" || die "cannot combine --global and --workspace."; }
+      SCOPE=workspace
+      shift ;;
+    --reply-lang)
+      [ $# -ge 2 ] || die "--reply-lang requires a language name or 'auto'."
+      [ "$HAS_REPLY" -eq 0 ] || die "duplicate option: --reply-lang"
+      HAS_REPLY=1
+      REPLY_VAL="$2"
+      shift 2 ;;
+    --context-lang)
+      [ $# -ge 2 ] || die "--context-lang requires a language name or 'auto'."
+      [ "$HAS_CONTEXT" -eq 0 ] || die "duplicate option: --context-lang"
+      HAS_CONTEXT=1
+      CONTEXT_VAL="$2"
+      shift 2 ;;
+    --unset)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--unset requires reply, context, or all."
+      add_unset "$2"
+      shift 2 ;;
+    *) die "unknown argument: $1 (see usage in $0 header)" ;;
+  esac
+done
+
+HAS_MUTATION=0
+if [ "$HAS_REPLY" -eq 1 ] || [ "$HAS_CONTEXT" -eq 1 ] || [ "${#UNSETS[@]}" -gt 0 ]; then
+  HAS_MUTATION=1
+fi
+[ "$HAS_MUTATION" -eq 0 ] || [ -n "$SCOPE" ] \
+  || die "specify --global or --workspace when changing language settings."
+
+# Reject contradictory flags before touching any file.
+if [ "$HAS_REPLY" -eq 1 ] && [ "${#UNSETS[@]}" -gt 0 ]; then
+  for u in "${UNSETS[@]}"; do
+    [ "$u" != reply_language ] || die "cannot combine --reply-lang with --unset reply."
+  done
+fi
+if [ "$HAS_CONTEXT" -eq 1 ] && [ "${#UNSETS[@]}" -gt 0 ]; then
+  for u in "${UNSETS[@]}"; do
+    [ "$u" != context_language ] || die "cannot combine --context-lang with --unset context."
+  done
+fi
+
+# Validate language inputs before resolving or writing.
+[ "$HAS_REPLY" -eq 0 ] || python3 "$CTX_BIN/_ctx_lang.py" validate "$REPLY_VAL" >/dev/null || exit 1
+[ "$HAS_CONTEXT" -eq 0 ] || python3 "$CTX_BIN/_ctx_lang.py" validate "$CONTEXT_VAL" >/dev/null || exit 1
+
+WS_NAME=""
+WS_DIR=""
+if [ "$SCOPE" = workspace ]; then
+  [ -n "$CTX_DATA" ] || die "$CTX_CODE/.context is a broken symlink ($(readlink "$CTX_CODE/.context" 2>/dev/null || echo 'not a symlink'))."
+  ctx_resolve_ws ""
+  WS_NAME="$CTX_WS"
+  WS_DIR="$CTX_WS_DIR"
+  [ -f "$WS_DIR/workspace.json" ] || die "workspace.json not found for workspace $WS_NAME ($WS_DIR/workspace.json).
+  Initialize the workspace first with ctx-start (worktree) or /z-ctx-on (dir mode)."
+elif [ -z "$SCOPE" ] && [ -n "$CTX_DATA" ]; then
+  WS_INFO="$( (ctx_resolve_ws "" >/dev/null 2>&1 && [ -f "$CTX_WS_DIR/workspace.json" ] && printf '%s\n%s' "$CTX_WS" "$CTX_WS_DIR") 2>/dev/null || true )"
+  if [ -n "$WS_INFO" ]; then
+    WS_NAME="${WS_INFO%%$'\n'*}"
+    WS_DIR="${WS_INFO#*$'\n'}"
+  fi
+fi
+
+if [ "$HAS_MUTATION" -eq 1 ] && [ "$SCOPE" = workspace ]; then
+  [ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
+  ctx_require_git_identity
+  # Serialize read-modify-write + commit outside ctx.lock so sibling worktrees never lose updates.
+  ctx_lock "$CTX_DATA/.git/ctx-config.lock"
+  WJ="$WS_DIR/workspace.json"
+  BACKUP="$(mktemp "${TMPDIR:-/tmp}/ctx-config.XXXXXX")"
+  PENDING=""
+  cleanup_ws() {
+    local rc=$?
+    set +e
+    if [ -n "$PENDING" ] && [ -f "$BACKUP" ]; then
+      local rtmp="$WJ.restore.$$"
+      if cp "$BACKUP" "$rtmp" 2>/dev/null; then
+        mv -f "$rtmp" "$WJ" 2>/dev/null || rm -f "$rtmp"
+      fi
+    fi
+    rm -f "$BACKUP"
+    ctx_unlock 2>/dev/null || true
+    exit $rc
+  }
+  trap cleanup_ws EXIT
+  cp "$WJ" "$BACKUP"
+  PENDING=1
+
+  CHANGED="$(python3 - "$CTX_BIN" "$WJ" "$HAS_REPLY" "$REPLY_VAL" "$HAS_CONTEXT" "$CONTEXT_VAL" ${UNSETS[@]+"${UNSETS[@]}"} <<'PY'
+import sys
+bin_dir, path, has_r, r_val, has_c, c_val = sys.argv[1:7]
+unsets = sys.argv[7:]
+sys.path.insert(0, bin_dir)
+import _ctx_lang  # noqa: E402
+
+updates = {}
+if has_r == "1":
+    updates["reply_language"] = r_val
+if has_c == "1":
+    updates["context_language"] = c_val
+try:
+    changed, _ = _ctx_lang.update_file(path, updates, unsets, is_global=False, sweep=True)
+except (OSError, ValueError) as e:
+    sys.stderr.write("ctx: %s\n" % e)
+    sys.exit(1)
+print("1" if changed else "0")
+PY
+  )" || exit 1
+
+  if [ "$CHANGED" = "1" ]; then
+    ctx_git_commit_scoped "workspaces/$WS_NAME/workspace.json" "$WS_NAME: update language config"
+  else
+    printf 'ctx-config: no changes (workspaces/%s/workspace.json)\n' "$WS_NAME"
+  fi
+  PENDING=""
+  rm -f "$BACKUP"
+  ctx_unlock
+  trap - EXIT
+elif [ "$HAS_MUTATION" -eq 1 ] && [ "$SCOPE" = global ]; then
+  python3 - "$CTX_BIN" "$HAS_REPLY" "$REPLY_VAL" "$HAS_CONTEXT" "$CONTEXT_VAL" ${UNSETS[@]+"${UNSETS[@]}"} <<'PY' || exit 1
+import sys
+bin_dir, has_r, r_val, has_c, c_val = sys.argv[1:6]
+unsets = sys.argv[6:]
+sys.path.insert(0, bin_dir)
+import _ctx_lang  # noqa: E402
+
+updates = {}
+if has_r == "1":
+    updates["reply_language"] = r_val
+if has_c == "1":
+    updates["context_language"] = c_val
+path = _ctx_lang.global_path()
+try:
+    changed, _ = _ctx_lang.update_file(path, updates, unsets, is_global=True)
+except (OSError, ValueError) as e:
+    sys.stderr.write("ctx: %s\n" % e)
+    sys.exit(1)
+if not changed:
+    print("ctx-config: no changes (%s)" % _ctx_lang.short_path(path))
+PY
+fi
+
+python3 - "$CTX_BIN" "$SCOPE" "$WS_NAME" "$WS_DIR" <<'PY'
+import os, sys
+bin_dir, scope, ws_name, ws_dir = sys.argv[1:5]
+sys.path.insert(0, bin_dir)
+import _ctx_lang  # noqa: E402
+
+gpath = _ctx_lang.global_path()
+graw, gwarns = _ctx_lang.inspect_file(gpath)
+wpath = os.path.join(ws_dir, "workspace.json") if ws_dir else ""
+wraw, wwarns = _ctx_lang.inspect_file(wpath) if wpath else ({}, [])
+res = _ctx_lang.resolve(ws_dir or None)
+warns = gwarns if scope == "global" else (wwarns if scope == "workspace" else gwarns + wwarns)
+for w in warns:
+    sys.stderr.write("ctx-config: warning: %s\n" % w)
+
+if scope == "global":
+    print("config          : " + _ctx_lang.short_path(gpath))
+    for key in _ctx_lang.KEYS:
+        val = _ctx_lang.normalize_quiet(graw.get(key)) if key in graw else None
+        shown = val if (val and val != "auto") else "auto (unset)"
+        print("%-16s: %s" % (key, shown))
+elif scope == "workspace":
+    print("workspace       : %s (workspaces/%s/workspace.json)" % (ws_name, ws_name))
+    for key in _ctx_lang.KEYS:
+        wval = _ctx_lang.normalize_quiet(wraw.get(key)) if key in wraw else None
+        eff, src = res[key]
+        if wval is not None:
+            print("%-16s: %s" % (key, wval))
+        else:
+            print("%-16s: unset (inherits %s from %s)" % (key, eff or "auto", src))
+else:
+    print("config          : " + _ctx_lang.short_path(gpath))
+    if ws_name:
+        print("workspace       : " + ws_name)
+    for key in _ctx_lang.KEYS:
+        eff, src = res[key]
+        print("%-16s: %s (%s)" % (key, eff or "auto", src))
+PY

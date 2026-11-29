@@ -7,7 +7,7 @@ SRC="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
-unset Z_AGENT_CONTEXT Z_AGENT_STRATEGY
+unset Z_AGENT_CONTEXT Z_AGENT_STRATEGY Z_AGENT_CONFIG
 unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID
 export HOME=$S/home XDG_CONFIG_HOME=$S/home/.config GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t

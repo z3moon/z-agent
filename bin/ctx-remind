@@ -1,23 +1,29 @@
 #!/usr/bin/env bash
 # Print the short reminder ctx-hook injects on each new user turn, a reply-ending context on/off line
-# followed by the branch goal, strategy focus, and TODO state. Never writes.
+# followed by the branch goal, strategy focus, TODO state, and language config. Never writes.
 #
 # Usage  ctx-remind   (dir-mode topic binding reads the session ID env var, as ctx-start does)
 set -uo pipefail
 CTX_ALLOW_BROKEN_DATA=1
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
 
-# An unresolved context (skip, warning, unbound topic) only drops the TODO part.
-# Prints the context directory, the TODO path as the session sees it, and 1 when ctx-start has attached it.
-# The resolver also finds unlinked worktrees and unbound sole topics, so the on flag needs the link or binding.
-RES="$( (ctx_resolve_ctx >/dev/null 2>&1 || exit
+# Fall back to ctx_resolve_ws in a separate subshell because ctx_resolve_ctx exits via die on failure.
+RES="$( (
+  [ -n "$CTX_DATA" ] || exit 1
+  ctx_resolve_ctx >/dev/null 2>&1 || exit
   on=""
   if [ "$CTX_MODE" = worktree ]; then
     [ -e "$CTX_WORKTREE/.agent-context" ] && on=1
   else
     [ "$(ctx_topic pick "$CTX_WS_DIR" "" "$(ctx_session_id)")" = "$CTX_TOPIC" ] && on=1
   fi
-  printf '%s\n.agent-context/%sTODO.md\n%s' "$CTX_DIR" "${CTX_TOPIC:+$CTX_TOPIC/}" "$on") 2>/dev/null || true)"
+  printf '%s\n.agent-context/%sTODO.md\n%s\n%s' "$CTX_DIR" "${CTX_TOPIC:+$CTX_TOPIC/}" "$on" "$CTX_WS_DIR"
+) 2>/dev/null || true)"
+
+if [ -z "$RES" ] && [ -n "$CTX_DATA" ]; then
+  WS_FALLBACK="$( (ctx_resolve_ws "" >/dev/null 2>&1 && printf '%s' "$CTX_WS_DIR") 2>/dev/null || true)"
+  [ -z "$WS_FALLBACK" ] || RES=$'\n\n\n'"$WS_FALLBACK"
+fi
 
 exec python3 - "$CTX_BIN" "$RES" "$CTX_STRATEGY" <<'PY'
 import os
@@ -25,9 +31,9 @@ import re
 import sys
 
 bin_dir, res, strategy_dir = sys.argv[1:4]
-ctx_dir, _, rest = res.partition("\n")
-todo_label, _, attached = rest.partition("\n")
+ctx_dir, todo_label, attached, ws_dir = (res.split("\n", 3) + ["", "", "", ""])[:4]
 sys.path.insert(0, bin_dir)
+import _ctx_lang  # noqa: E402
 import _ctx_strategy  # noqa: E402
 import _ctx_todo  # noqa: E402
 
@@ -45,13 +51,17 @@ def clip(s, n=100):
 
 strategy = os.path.join(strategy_dir, "STRATEGY.md")
 has_ctx = bool(ctx_dir) and os.path.isfile(os.path.join(ctx_dir, "HANDOFF.md"))
+has_ws = bool(ws_dir) and os.path.isfile(os.path.join(ws_dir, "workspace.json"))
 has_str = os.path.isfile(strategy)
+lang_line = _ctx_lang.turn_line(_ctx_lang.resolve(ws_dir or None), include_context=(has_ctx or has_ws))
 status = "z-agent: " + ("on %s/%s" % (os.path.basename(os.path.dirname(ctx_dir)), os.path.basename(ctx_dir))
                         if has_ctx and attached == "1" else "off")
 # ctx-hook prints the off-only form itself, so keep its OFF in sync with this line.
 out = ["[z-agent turn] End every reply, even a trivial one, with this exact last line: " + status]
 if not has_ctx and not has_str:
-    print(out[0])
+    if lang_line:
+        out.append(lang_line)
+    print("\n".join(out))
     sys.exit(0)
 
 out.append("Unless the reply is trivial, check it against these.")
@@ -88,5 +98,7 @@ if has_ctx:
     else:
         out.append("- TODO: no open items in %s. Write the task there before the first file edit (one line is enough)."
                    % todo_label)
+if lang_line:
+    out.append(lang_line)
 print("\n".join(out))
 PY
