@@ -5,6 +5,7 @@
 set -u
 BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
+S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
 DATA=$S/ctx
 export Z_AGENT_CONTEXT=$DATA
