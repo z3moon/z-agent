@@ -415,5 +415,98 @@ if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/backlog: drop B2" ] \
    && [ "$(renames)" = "$(printf 'A\tworkspaces/notes/_archive/_dropped/B2-two.md')" ] && [ ! -e "$NB/B2-two.md" ]; then
   ok "drop works in dir mode and with an untracked item"; else bad "dir drop rc=$rc files=[$(renames)] $out"; fi
 
+# Main checkout with an existing workspace resolves workspace-level backlog commands without creating a link.
+M2="$HOME/repo2"
+mkdir -p "$M2/sub"
+out_root=$(cd "$M2" && "$BIN/ctx-backlog" 2>&1); rc_root=$?
+out_sub=$(cd "$M2/sub" && "$BIN/ctx-backlog" 2>&1); rc_sub=$?
+if [ $rc_root -eq 0 ] && [ $rc_sub -eq 0 ] && grep -q '^--- Backlog (repo2) ---' <<<"$out_root" \
+   && grep -q 'B1  *open .*low one' <<<"$out_root" && grep -q '^--- Backlog (repo2) ---' <<<"$out_sub" \
+   && [ ! -e "$M2/.agent-context" ] && [ ! -L "$M2/.agent-context" ]; then
+  ok "main checkout and its subdir list backlog when workspace.json exists"; else bad "main list rc=$rc_root/$rc_sub $out_root | $out_sub"; fi
+
+pitem B32 open P1 "from main" > "$BL2/B32-main.md"
+out_save=$(cd "$M2" && "$BIN/ctx-save" --backlog B32-main.md "add B32 from main" 2>&1); rc_save=$?
+save_files=$(git -C "$Z_AGENT_CONTEXT" log -1 --name-status --format=)
+out_drop=$(cd "$M2" && "$BIN/ctx-backlog" drop B32 "dropped from main" 2>&1); rc_drop=$?
+drop_files=$(renames | sort)
+want_drop=$(printf 'A\tworkspaces/repo2/_archive/_dropped/B32-main.md\nD\tworkspaces/repo2/_backlog/B32-main.md\n')
+if [ $rc_save -eq 0 ] && [ "$save_files" = "A	workspaces/repo2/_backlog/B32-main.md" ] \
+   && [ $rc_drop -eq 0 ] && [ "$drop_files" = "$want_drop" ] && [ "$(last_msg)" = "repo2/backlog: drop B32" ] \
+   && [ ! -e "$M2/.agent-context" ] && [ ! -L "$M2/.agent-context" ]; then
+  ok "main checkout saves and drops backlog items"; else bad "main save/drop rc=$rc_save/$rc_drop $out_save | $out_drop"; fi
+
+out_take=$(cd "$M2" && "$BIN/ctx-backlog" take B1 2>&1); rc_take=$?
+out_topic=$(cd "$M2" && "$BIN/ctx-backlog" --topic main 2>&1); rc_topic=$?
+out_ws_save=$(cd "$M2" && "$BIN/ctx-save" --workspace "no" 2>&1); rc_ws_save=$?
+out_start=$(cd "$M2" && "$BIN/ctx-start" 2>&1); rc_start=$?
+if [ $rc_take -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_take" \
+   && [ $rc_topic -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_topic" \
+   && [ $rc_ws_save -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_ws_save" \
+   && [ $rc_start -eq 0 ] && grep -q '^ctx-start: skip (not a linked worktree)' <<<"$out_start" \
+   && [ -f "$BL2/B1-low.md" ] && [ ! -e "$M2/.agent-context" ] && [ ! -L "$M2/.agent-context" ]; then
+  ok "main checkout still rejects take, --topic, and ctx-save --workspace, and ctx-start still skips"; else bad "main invariants rc=$rc_take/$rc_topic/$rc_ws_save/$rc_start $out_take | $out_topic | $out_ws_save | $out_start"; fi
+
+# Boundary conditions for main-checkout workspace resolution.
+NOWS="$HOME/no-ws-repo"
+git init -q -b main "$NOWS" && git -C "$NOWS" commit -q --allow-empty -m init
+out_nows=$(cd "$NOWS" && "$BIN/ctx-backlog" 2>&1); rc_nows=$?
+if [ $rc_nows -ne 0 ] && grep -q 'no workspace found for repository' <<<"$out_nows" \
+   && [ ! -e "$Z_AGENT_CONTEXT/workspaces/no-ws-repo" ] && [ ! -e "$NOWS/.agent-context" ] && [ ! -L "$NOWS/.agent-context" ]; then
+  ok "git repo without workspace.json fails without creating a workspace"; else bad "no-ws rc=$rc_nows $out_nows"; fi
+
+mkdir -p "$S/wrong-target"
+ln -s "$S/wrong-target" "$M2/.agent-context"
+out_badlink=$(cd "$M2" && "$BIN/ctx-backlog" 2>&1); rc_badlink=$?
+ln -sfn "$S/no-such-target" "$M2/.agent-context"
+out_dangle=$(cd "$M2" && "$BIN/ctx-backlog" 2>&1); rc_dangle=$?
+rm -f "$M2/.agent-context"
+if [ $rc_badlink -ne 0 ] && grep -q 'does not point to this directory' <<<"$out_badlink" \
+   && [ $rc_dangle -ne 0 ] && grep -q 'does not point to this directory' <<<"$out_dangle"; then
+  ok "mismatched or dangling .agent-context on main checkout is not bypassed"; else bad "badlink rc=$rc_badlink/$rc_dangle $out_badlink | $out_dangle"; fi
+
+BARE="$HOME/bare-repo.git"
+git init -q --bare "$BARE"
+out_bare=$(cd "$BARE" && "$BIN/ctx-backlog" 2>&1); rc_bare=$?
+out_gitdir=$(cd "$M2/.git" && "$BIN/ctx-backlog" 2>&1); rc_gitdir=$?
+if [ $rc_bare -ne 0 ] && grep -qE 'git directory without a working tree|not a linked worktree' <<<"$out_bare" \
+   && [ $rc_gitdir -ne 0 ] && grep -q 'git directory without a working tree' <<<"$out_gitdir"; then
+  ok "bare repo and .git directory stay rejected"; else bad "bare/gitdir rc=$rc_bare/$rc_gitdir $out_bare | $out_gitdir"; fi
+
+COL_A="$HOME/col-a-b"
+COL_B="$HOME/col-a/b"
+git init -q -b main "$COL_A" && git -C "$COL_A" commit -q --allow-empty -m init
+git init -q -b main "$COL_B" && git -C "$COL_B" commit -q --allow-empty -m init
+mkdir -p "$Z_AGENT_CONTEXT/workspaces/col-a-b/_backlog"
+printf '{"path": "~/col-a-b", "main_branch": "main"}\n' > "$Z_AGENT_CONTEXT/workspaces/col-a-b/workspace.json"
+pitem B1 open P1 "owner only" > "$Z_AGENT_CONTEXT/workspaces/col-a-b/_backlog/B1-owner.md"
+out_cola=$(cd "$COL_A" && "$BIN/ctx-backlog" 2>&1); rc_cola=$?
+out_colb=$(cd "$COL_B" && "$BIN/ctx-backlog" 2>&1); rc_colb=$?
+if [ $rc_cola -eq 0 ] && grep -q 'owner only' <<<"$out_cola" \
+   && [ $rc_colb -ne 0 ] && grep -q 'no workspace found for repository' <<<"$out_colb" && ! grep -q 'owner only' <<<"$out_colb"; then
+  ok "workspace name collision does not leak another repository's workspace"; else bad "collision rc=$rc_cola/$rc_colb $out_cola | $out_colb"; fi
+
+NESTED="$M2/nested-repo"
+git init -q -b main "$NESTED" && git -C "$NESTED" commit -q --allow-empty -m init
+out_nested=$(cd "$NESTED" && "$BIN/ctx-backlog" 2>&1); rc_nested=$?
+rm -rf "$NESTED"
+if [ $rc_nested -ne 0 ] && grep -q 'no workspace found for repository' <<<"$out_nested"; then
+  ok "nested git repo does not resolve parent repo workspace"; else bad "nested rc=$rc_nested $out_nested"; fi
+
+SUBSRC="$S/subsrc"
+git init -q -b main "$SUBSRC" && git -C "$SUBSRC" commit -q --allow-empty -m init
+git -C "$M2" -c protocol.file.allow=always submodule add -q "$SUBSRC" submod
+out_submod=$(cd "$M2/submod" && "$BIN/ctx-backlog" 2>&1); rc_submod=$?
+if [ $rc_submod -ne 0 ] && grep -q 'no workspace found for repository' <<<"$out_submod"; then
+  ok "git submodule does not resolve superproject workspace"; else bad "submod rc=$rc_submod $out_submod"; fi
+
+mkdir -p "$N/sub"
+out_nsub=$(cd "$N/sub" && "$BIN/ctx-backlog" 2>&1); rc_nsub=$?
+(cd "$N" && "$BIN/ctx-init" --off >/dev/null 2>&1)
+out_noff=$(cd "$N" && "$BIN/ctx-backlog" 2>&1); rc_noff=$?
+if [ $rc_nsub -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_nsub" \
+   && [ $rc_noff -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_noff"; then
+  ok "non-git subdir and disabled non-git dir stay rejected"; else bad "non-git rc=$rc_nsub/$rc_noff $out_nsub | $out_noff"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

@@ -1161,12 +1161,33 @@ ctx_resolve_ctx() {
   CTX_DIR="$CTX_WS_DIR/$CTX_TOPIC"
 }
 
-# Resolve workspace without requiring a bound topic in dir mode unless --topic is passed.
+# Resolve workspace for linked worktrees, dir mode, or git checkouts with an existing workspace.
 ctx_resolve_ws() {
+  local root
   if [ -n "${1-}" ] || ctx_is_linked_worktree; then
     ctx_resolve_ctx "${1-}"
-  else
+    return 0
+  fi
+  [ -z "${CTX_GIT_DUBIOUS-}" ] || die "git refused repository due to dubious ownership: $PWD
+$CTX_GIT_DUBIOUS"
+  root="$(ctx_dir_root)" || exit 1
+  if [ -L "$root/.agent-context" ] || [ -e "$root/.agent-context" ]; then
     ctx_resolve_dir_on
     CTX_MODE=dir CTX_TOPIC=""
+    return 0
   fi
+  if git -C "$root" rev-parse --path-format=absolute --git-dir >/dev/null 2>&1; then
+    CTX_ROOT="$root"
+    CTX_GIT=1
+    CTX_WS="$(ctx_workspace_name "$CTX_ROOT")" || exit 1
+    CTX_WS_DIR="$CTX_WS_ROOT/$CTX_WS"
+    if [ -f "$CTX_WS_DIR/workspace.json" ]; then
+      CTX_MODE=dir CTX_TOPIC="" CTX_CHECKOUT="$CTX_ROOT"
+      return 0
+    fi
+    die "no workspace found for repository: $CTX_ROOT
+  Create one from a linked worktree or enable dir mode with /z-ctx-on."
+  fi
+  die "not a linked worktree: $PWD
+  agent-context is only used in git worktrees and user-enabled directories."
 }

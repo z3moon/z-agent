@@ -35,9 +35,37 @@ if [ $rc -eq 0 ] && grep -q '^--- workspace AGENTS.md' <<<"$out" && grep -q "$CA
    && grep -q '^### L1 lesson-xyz · applies$' <<<"$out" && grep -q '^lesson body$' <<<"$out"; then
   ok "ctx-workspace output"; else bad "ctx-workspace rc=$rc $out"; fi
 
+# Main checkout with an existing workspace resolves workspace commands without creating a link.
+printf -- '---\nid: L0t\napplies_if:\n  - tree_has: no/such/path\n---\n# main-tree-check\n\nx\n' > "$LS/L0t-tree.md"
 out=$(cd "$S/repo" && "$BIN/ctx-workspace" 2>&1); rc=$?
-if [ $rc -ne 0 ] && grep -q 'not a linked worktree' <<<"$out"; then
-  ok "rejects main checkout"; else bad "main checkout rc=$rc $out"; fi
+if [ $rc -eq 0 ] && grep -q '^--- workspace AGENTS.md' <<<"$out" && grep -q "$CANARY" <<<"$out" \
+   && grep -q '^### L1 lesson-xyz · applies$' <<<"$out" && grep -q '^- L0t main-tree-check (false' <<<"$out" \
+   && [ ! -e "$S/repo/.agent-context" ] && [ ! -L "$S/repo/.agent-context" ]; then
+  ok "ctx-workspace resolves existing workspace and evaluates tree conditions from main checkout"; else bad "main checkout workspace rc=$rc $out"; fi
+
+out_l=$(cd "$S/repo" && "$BIN/ctx-lessons" 2>&1); rc_l=$?
+rm -f "$LS/L0t-tree.md"
+head_before=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
+printf -- '---\nid: L0\napplies_if: always\n---\n# main-lesson\n\nbody\n' > "$LS/L0-main.md"
+out_s=$(cd "$S/repo" && "$BIN/ctx-save" --lesson L0-main.md "add L0 from main" 2>&1); rc_s=$?
+saved_l=$(git -C "$Z_AGENT_CONTEXT" log -1 --name-only --format=)
+if [ "$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)" != "$head_before" ]; then
+  git -C "$Z_AGENT_CONTEXT" reset -q --hard "$head_before"
+fi
+rm -f "$LS/L0-main.md"
+if [ $rc_l -eq 0 ] && grep -q '^### L1 lesson-xyz · applies$' <<<"$out_l" && grep -q '^- L0t main-tree-check (false' <<<"$out_l" \
+   && [ $rc_s -eq 0 ] && [ "$saved_l" = "workspaces/repo/_lessons/L0-main.md" ] \
+   && [ ! -e "$S/repo/.agent-context" ] && [ ! -L "$S/repo/.agent-context" ]; then
+  ok "ctx-lessons and ctx-save --lesson work from main checkout"; else bad "main checkout lessons rc=$rc_l/$rc_s saved=[$saved_l] $out_l | $out_s"; fi
+
+# A git repo without workspace.json and a non-git directory still fail.
+git init -q -b main "$S/no-ws" && git -C "$S/no-ws" commit -q --allow-empty -m init
+out_nows=$(cd "$S/no-ws" && "$BIN/ctx-workspace" 2>&1); rc_nows=$?
+mkdir -p "$S/plain"
+out_plain=$(cd "$S/plain" && "$BIN/ctx-workspace" 2>&1); rc_plain=$?
+if [ $rc_nows -ne 0 ] && grep -q 'no workspace found for repository' <<<"$out_nows" \
+   && [ $rc_plain -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_plain"; then
+  ok "rejects repo without workspace and non-git dir"; else bad "reject rc=$rc_nows/$rc_plain $out_nows | $out_plain"; fi
 
 mv "$Z_AGENT_CONTEXT/workspaces/repo/AGENTS.md" "$S/agents.bak"
 out=$(cd "$WT" && "$BIN/ctx-workspace" 2>&1); rc=$?
