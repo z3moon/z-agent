@@ -4,7 +4,8 @@
 # Usage  tests/test_backlog.sh
 set -u
 BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
-PROTO="$(cd "$BIN/.." && pwd -P)/rules/attached/agent_context.md"
+SRC="$(cd "$BIN/.." && pwd -P)"
+PROTO="$SRC/rules/attached/agent_context.md"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
@@ -508,6 +509,18 @@ out_noff=$(cd "$N" && "$BIN/ctx-backlog" 2>&1); rc_noff=$?
 if [ $rc_nsub -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_nsub" \
    && [ $rc_noff -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_noff"; then
   ok "non-git subdir and disabled non-git dir stay rejected"; else bad "non-git rc=$rc_nsub/$rc_noff $out_nsub | $out_noff"; fi
+
+every=$(awk '/^## Every Session$/{on=1;next} on&&/^## /{exit} on' "$SRC/rules/agent_context.md")
+missing=""
+for tok in '~/.config/z-agent/.code/bin/' '`ctx-backlog`' '`ctx-backlog --all`' '`ctx-lessons`' '`ctx-workspace`' \
+           '`ctx-save --backlog' '`ctx-backlog drop' '`ctx-save --lesson'; do
+  grep -qF -- "$tok" <<<"$every" || missing="${missing:+$missing, }$tok"
+done
+if [ -z "$missing" ]; then
+  ok "core rule documents workspace-level backlog and lessons commands under Every Session"
+else
+  bad "core rule missing under Every Session: $missing"
+fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
