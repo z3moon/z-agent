@@ -57,7 +57,7 @@ Agent: Decision D1 caps the mmap cache at 64 MB due to mobile OOM kills around 1
 
 ## How it fits together
 
-Your code directories hold only a single `.agent-context` symlink (registered in `.git/info/exclude` for git repos). All state lives in one central git repository, organized by workspace and topic or worktree:
+Your code directories stay untouched (no symlinks or exclude edits). Directory-to-context bindings live in `~/.local/state/z-agent/links.json`, and all context state lives in one central git repository, organized by workspace and topic or worktree:
 
 ```mermaid
 flowchart LR
@@ -73,9 +73,9 @@ flowchart LR
     S3["workspaces/dev-lib/fix-b/"]
   end
 
-  D1 -->|".agent-context symlink"| S1
-  W1 -->|".agent-context symlink"| S2
-  W2 -->|".agent-context symlink"| S3
+  D1 -->|"links.json binding"| S1
+  W1 -->|"links.json binding"| S2
+  W2 -->|"links.json binding"| S3
 ```
 
 Inside each topic or worktree context, four pieces separate fast session boot from deep history:
@@ -148,7 +148,7 @@ rm -rf ~/z-agent-data
 ```
 
 - `ctx-install --uninstall` removes only symlinks and hook handlers added by `z-agent` (deleting a hook config file only if `ctx-install` created it). Unrelated rules, skills, and hooks stay intact.
-- Your context and strategy repos (`.context` and `.strategy` targets) are never deleted by `--uninstall`. To remove `.agent-context` symlinks from project directories, run `/z-ctx-off` before uninstalling or delete `<dir>/.agent-context` afterward.
+- Your context and strategy repos (`.context` and `.strategy` targets) are never deleted by `--uninstall`. Local directory bindings live in `~/.local/state/z-agent/links.json` (run `/z-ctx-off` for dir-mode directories or remove that file after uninstalling).
 - Pass `--tools claude,codex` (or `antigravity`) to uninstall only selected tools.
 
 ## Documentation

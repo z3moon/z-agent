@@ -5,12 +5,14 @@
 # Usage
 #   ctx-setup [--context <path>] [--strategy <path>]
 #             [--reply-lang <lang|auto>] [--context-lang <lang|auto>]
+#             [--migrate-links]
 #             [--install [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]] [--test]
 #
 #   --context       Link .context to a separate context git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
 #   --strategy      Link .strategy to a separate strategy git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
 #   --reply-lang    Set global chat reply language in ~/.config/z-agent/config.json ('auto' clears it).
 #   --context-lang  Set global context file language in ~/.config/z-agent/config.json ('auto' clears it).
+#   --migrate-links Move legacy .agent-context symlinks into ~/.local/state/z-agent/links.json and remove the symlinks.
 #   --install       Run ctx-install to install rules, skills, and hooks (forwards --tools/--with/--without).
 #   --test          Run tests/run at the end of the check.
 #
@@ -150,6 +152,7 @@ REPLY_LANG_ARG=""
 HAS_CONTEXT_LANG=0
 CONTEXT_LANG_ARG=""
 DO_INSTALL=0
+DO_MIGRATE=0
 DO_TEST=0
 HAS_INSTALL_OPT=0
 INSTALL_ARGS=()
@@ -171,6 +174,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || die "--context-lang requires a language name or 'auto'."
       [ "$HAS_CONTEXT_LANG" -eq 0 ] || die "pass --context-lang at most once."
       HAS_CONTEXT_LANG=1; CONTEXT_LANG_ARG="$2"; shift 2 ;;
+    --migrate-links) DO_MIGRATE=1; shift ;;
     --install)  DO_INSTALL=1; shift ;;
     --test)     DO_TEST=1; shift ;;
     --tools|--with|--without)
@@ -224,6 +228,7 @@ if [ -n "$CONTEXT_ARG$STRATEGY_ARG" ]; then
   NEXT=()
   [ "$HAS_REPLY_LANG" -eq 0 ] || NEXT+=(--reply-lang "$REPLY_LANG_ARG")
   [ "$HAS_CONTEXT_LANG" -eq 0 ] || NEXT+=(--context-lang "$CONTEXT_LANG_ARG")
+  [ "$DO_MIGRATE" -eq 0 ] || NEXT+=(--migrate-links)
   [ "$DO_INSTALL" -eq 0 ] || NEXT+=(--install)
   [ "$HAS_INSTALL_OPT" -eq 0 ] || NEXT+=("${INSTALL_ARGS[@]}")
   [ "$DO_TEST" -eq 0 ] || NEXT+=(--test)
@@ -449,6 +454,41 @@ if lang_out="$(python3 "$CTX_BIN/_ctx_lang.py" setup ${LANG_ARGS[@]+"${LANG_ARGS
   esac
 else
   bad "language config failed ($lang_out)"
+fi
+
+if [ "$DO_MIGRATE" -eq 1 ]; then
+  if [ -z "$CTX_DATA" ] || [ ! -d "$CTX_WS_ROOT" ]; then
+    info "links: no workspaces directory to migrate"
+  elif mig_out="$(python3 "$CTX_BIN/_ctx_links.py" migrate "$CTX_WS_ROOT" 2>&1)"; then
+    if [ -z "$mig_out" ]; then
+      ok "links: no legacy .agent-context symlinks to migrate"
+    else
+      while IFS=$'\t' read -r m_st m_root m_mode m_ws m_target m_cur; do
+        [ -n "$m_root" ] || continue
+        if [ "$m_st" = SKIP ]; then
+          warn "links: skipped legacy .agent-context at $m_root ($m_mode -> $m_target); already bound to $m_cur"
+        else
+          fix "links: migrated $m_mode $m_root -> $m_target (removed .agent-context)"
+        fi
+      done <<<"$mig_out"
+    fi
+  else
+    bad "links migration failed ($mig_out)"
+  fi
+fi
+
+if dl_out="$(python3 "$CTX_BIN/_ctx_links.py" setup-check "${CTX_DATA:+$CTX_WS_ROOT}" 2>&1)"; then
+  while IFS=$'\t' read -r dl_kind dl_msg; do
+    [ -n "$dl_kind" ] || continue
+    case "$dl_kind" in
+      OK)   ok "$dl_msg" ;;
+      WARN) warn "$dl_msg" ;;
+      INFO) info "$dl_msg" ;;
+      *)    info "$dl_kind $dl_msg" ;;
+    esac
+  done <<<"$dl_out"
+else
+  bad "links check failed ($dl_out)"
 fi
 
 if [ "$DO_TEST" -eq 1 ]; then

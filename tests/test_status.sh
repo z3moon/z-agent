@@ -317,8 +317,8 @@ else
   bad "stale candidates negative rc=$rc stale=[$stale_sec]"
 fi
 
-# Unlinked live worktree stays non-stale through its worktrees entry.
-rm -f "$WT_DET/.agent-context"
+# Unbound live worktree stays non-stale through its worktrees entry.
+python3 "$BIN/_ctx_links.py" remove "$WT_DET" worktree >/dev/null
 out=$(cd "$WT" && "$BIN/ctx-status" 2>&1); rc=$?
 stale_sec=$(awk '/^--- Stale candidates/{flag=1} /^--- /{if(!/^--- Stale candidates/) flag=0} flag' <<<"$out")
 if [ $rc -eq 0 ] && grep -qxF '  wt-stale (branch: wt-stale)' <<<"$stale_sec" \
@@ -359,7 +359,7 @@ good=1
   [ "$(ctx_topic list "$S/tdir")" = "top-cmt" ] || exit 1
   [ "$(ctx_topic table "$S/tdir" "" | cut -f1,2)" = "$(printf 'top-cmt\t2026-01-02')" ] || exit 1
   printf '{"path":"%s","main_branch":"main"}\n' "$S/anc" > "$S/tdir/workspace.json"
-  ln -s "$S/tdir" "$S/anc/.agent-context"
+  python3 "$BIN/_ctx_links.py" set "$S/anc" dir tdir "$S/tdir"
   anc_out="$(ctx_ancestors on "$S/anc/sub" "$S/anc/sub" sub "$BIN" main "")" || exit 1
   grep -qF '    - top-cmt  (updated 2026-01-02)' <<<"$anc_out" || exit 1
   ! grep -qF 'wt-blank' <<<"$anc_out" || exit 1

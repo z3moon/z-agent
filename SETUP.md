@@ -97,6 +97,8 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | `WARN core.hooksPath is already set` | The context repo has a custom `core.hooksPath` (local or global), so `ctx-setup` left it untouched. Ask the user before replacing it or chain `.githooks/pre-commit` from their hook |
 | `WARN ... strategy module is off` | `.strategy` is linked while the `strategy` rule module is disabled. Run `ctx-install --with strategy` |
 | `WARN some rules or skills are NOT loaded or incomplete` | `~/.codex/AGENTS.md` or a tool's rules or skills directory is a symlink whose target is broken, lacks expected `.code` links (or the Codex block), or still holds a disabled module link, so affected sessions run without those rules or skills. Tell the user; updating symlink targets needs their approval |
+| `WARN links: stale ...` | A directory or target recorded in `~/.local/state/z-agent/links.json` is missing or replaced. Run `ctx-init --prune` to clean stale bindings |
+| `WARN links: legacy .agent-context symlink ...` | An existing worktree or dir-mode directory still uses a legacy `.agent-context` symlink. Run `ctx-setup --migrate-links` to move bindings into `links.json` and remove the symlinks |
 | `WARN GitHub SSH` | Only needed for `git push`; safe to ignore for local-only use |
 | `INFO strategy repo linked ..., not initialized yet` | Remind the user to run `/z-str-init` (`$z-str-init` in Codex) with plain text or `.md`/`.csv` files |
 

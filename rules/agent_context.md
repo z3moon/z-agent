@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: "Persistent context protocol (agent-context) for coding sessions. Run ctx-start at session start and read the files it lists, starting with .agent-context/HANDOFF.md."
+description: "Persistent context protocol (agent-context) for coding sessions. Run ctx-start at session start and read the files it lists, starting with HANDOFF.md."
 ---
 
 # Agent Context

@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# Bootstrap a context directory and create the .agent-context symlink. Idempotent.
+# Bootstrap a context directory and register its local binding in ~/.local/state/z-agent/links.json. Idempotent.
 #
 # Usage
 #   ctx-init [--main-branch <branch>] [--existing continue|keep|fresh]
 #   ctx-init --on [--topic <topic>] [--main-branch <branch>] [--nested]
 #   ctx-init --off
+#   ctx-init --prune
 #
 #   In a linked worktree, creates a context named after the worktree directory; outside one, skips.
-#   --existing  User choice when an unlinked worktree meets a same-name context (continue or keep)
+#   --existing  User choice when an unbound worktree meets a same-name context (continue or keep)
 #               or an archived context of this checkout (fresh).
 #   --on        Enable dir mode outside a worktree and create or join a topic (default main).
-#               If no .agent-context exists here yet and an ancestor has dir mode enabled, prints
+#               If no binding exists here yet and an ancestor has dir mode enabled, prints
 #               "ctx-init: confirm nested workspace ..." and exits 0 without writing unless --nested is set.
 #   --nested    Confirm creating an independent dir-mode workspace under an enabled ancestor.
-#   --off       Remove the dir-mode .agent-context symlink while keeping all topics intact.
+#   --off       Remove the dir-mode local binding while keeping all topics intact.
+#   --prune     Remove stale entries from ~/.local/state/z-agent/links.json whose directory or target is missing.
 #   A new context keeps a marker under .git/ctx-pending/ until its bootstrap commit lands.
-#   A later run from that checkout or directory finishes the link, info/exclude, hook wiring, and commit.
+#   A later run from that checkout or directory finishes the binding, hook wiring, and commit.
 #   CTX_INIT_BARRIER  Test hook that holds concurrent runs before mv so tests can force a race.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
@@ -28,7 +30,7 @@ NESTED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --main-branch) [ $# -ge 2 ] || die "--main-branch requires a branch name."; MAIN="$2"; shift 2 ;;
-    --on|--off) [ -z "$MODE" ] || die "pass only one of --on or --off."; MODE="${1#--}"; shift ;;
+    --on|--off|--prune) [ -z "$MODE" ] || die "pass only one of --on, --off, or --prune."; MODE="${1#--}"; shift ;;
     --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
     --existing) [ $# -ge 2 ] || die "--existing requires continue, keep, or fresh."; EXISTING="$2"; shift 2 ;;
     --nested) NESTED=1; shift ;;
@@ -38,8 +40,22 @@ done
 [ -z "$TOPIC" ] || [ "$MODE" = on ] || die "--topic requires --on."
 [ "$NESTED" -eq 0 ] || [ "$MODE" = on ] || die "--nested requires --on."
 [ -z "$MAIN" ] || [ "$MODE" != off ] || die "--off does not accept other arguments."
+[ -z "$MAIN" ] || [ "$MODE" != prune ] || die "--prune does not accept other arguments."
 case "$EXISTING" in ""|continue|keep|fresh) ;; *) die "--existing must be continue, keep, or fresh: $EXISTING" ;; esac
-[ -z "$EXISTING" ] || [ -z "$MODE" ] || die "--existing cannot be combined with --on or --off."
+[ -z "$EXISTING" ] || [ -z "$MODE" ] || die "--existing cannot be combined with --on, --off, or --prune."
+
+if [ "$MODE" = prune ]; then
+  PRUNED="$(python3 "$CTX_BIN/_ctx_links.py" prune)" || exit 1
+  if [ -z "$PRUNED" ]; then
+    printf 'ctx-init: no stale bindings\n'
+  else
+    while IFS=$'\t' read -r p_root p_mode p_target p_reason; do
+      [ -n "$p_root" ] || continue
+      printf 'ctx-init: pruned %s (%s) -> %s (%s)\n' "$p_root" "$p_mode" "$p_target" "$p_reason"
+    done <<<"$PRUNED"
+  fi
+  exit 0
+fi
 
 if ctx_is_linked_worktree; then
   [ -z "$MODE" ] || die "worktrees are always enabled and do not use --$MODE: $PWD"
@@ -51,14 +67,10 @@ elif [ -z "$MODE" ]; then
   exit 0
 elif [ "$MODE" = off ]; then
   ROOT="$(ctx_dir_root)" || exit 1
-  LINK="$ROOT/.agent-context"
-  if [ -L "$LINK" ]; then
-    TARGET="$(readlink "$LINK")"
-    rm -f "$LINK"
+  TARGET="$(python3 "$CTX_BIN/_ctx_links.py" remove "$ROOT" dir)" || exit 1
+  if [ -n "$TARGET" ]; then
     printf 'ctx-init: disabled %s\n          topics remain in %s\n' "$ROOT" "$TARGET"
     printf 'Status line: z-agent: off (supersedes any earlier [z-agent turn] line for this turn)\n'
-  elif [ -e "$LINK" ]; then
-    die "$LINK is a regular file or directory, not a symlink. Leaving untouched."
   else
     printf 'ctx-init: already disabled %s\n' "$ROOT"
   fi
@@ -68,8 +80,9 @@ else
   ctx_check_topic "$TOPIC"
 fi
 
-# Verify git identity before writing any files so failed commits never leave partial state.
+# Verify git identity and local registry before writing any files so failures never leave partial state.
 ctx_require_git_identity
+python3 "$CTX_BIN/_ctx_links.py" check || exit 1
 
 FINISH=""
 STATE=""
@@ -81,8 +94,9 @@ if [ -z "$MODE" ]; then
   IS_GIT=1
   RERUN="$CTX_BIN/ctx-init"
   EXISTING_USED=""
-  # Refuse to attach silently when an unlinked worktree meets a same-name context (B5).
-  if [ ! -e "$CTX_WORKTREE/.agent-context" ] && [ ! -L "$CTX_WORKTREE/.agent-context" ]; then
+  WT_BINDING="$(ctx_link_get "$CTX_WORKTREE" worktree)"
+  # Refuse to attach silently when an unbound worktree meets a same-name context (B5).
+  if [ -z "$WT_BINDING" ]; then
     case "$(ctx_same_name "$CTX_DIR" "$CTX_WORKTREE")" in
       topic) die "$CTX_DIR is a dir-mode topic. Cannot use the same name for a worktree context.
   Notify the user (rename the worktree or archive the topic)." ;;
@@ -106,7 +120,7 @@ if [ -z "$MODE" ]; then
         case "$EXISTING" in
           continue) STATE="continuing existing context" EXISTING_USED=1 ;;
           keep) STATE="new context, keeping $NAME" CTX_DIR="$CTX_WS_DIR/$KEEP_NAME" EXISTING_USED=1 ;;
-          *) die "context $CTX_WS/$NAME already exists (branch $(ctx_fm_get "$CTX_DIR/HANDOFF.md" branch)). This worktree (branch $(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD)) has no link, so nothing was written.
+          *) die "context $CTX_WS/$NAME already exists (branch $(ctx_fm_get "$CTX_DIR/HANDOFF.md" branch)). This worktree (branch $(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD)) has no binding, so nothing was written.
   Ask the user how to proceed and run the chosen command.
     continue here              : $CTX_BIN/ctx-init --existing continue
     archive and fresh          : $CTX_BIN/ctx-archive -w $CTX_WS $NAME --merged|--abandoned, then $CTX_BIN/ctx-init --existing fresh
@@ -126,12 +140,12 @@ $(sed 's/^/  /' <<<"$ARCH")
           STATE="new context, keeping $KEPT"
         fi ;;
     esac
-  elif [ -L "$CTX_WORKTREE/.agent-context" ] && [ ! -e "$CTX_WORKTREE/.agent-context" ]; then
+  elif [ ! -d "$WT_BINDING" ]; then
     if ctx_is_kept_name "$NAME" "$BASE_NAME"; then
       if [ ! -f "$CTX_DIR/HANDOFF.md" ] || [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic)" ]; then
-        die "broken link $CTX_WORKTREE/.agent-context points to $(readlink "$CTX_WORKTREE/.agent-context") ($NAME), which is not an active worktree context in $CTX_WS_DIR.
+        die "broken binding for $CTX_WORKTREE points to $WT_BINDING ($NAME), which is not an active worktree context in $CTX_WS_DIR.
   Leaving it untouched instead of redirecting to $BASE_NAME or creating an empty context.
-  Check $CTX_WS_DIR/_archive/ or remove $CTX_WORKTREE/.agent-context and run ctx-start again."
+  Check $CTX_WS_DIR/_archive/ or run ctx-init --prune and ctx-start again."
       fi
       if [ -f "$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")" ]; then
         STATE="finishing an interrupted bootstrap" FINISH=1
@@ -146,7 +160,7 @@ $(sed 's/^/  /' <<<"$ARCH")
   fi
   case "$EXISTING" in
     ""|fresh) ;;
-    *) [ -n "$EXISTING_USED" ] || die "--existing is only used when an unlinked worktree meets an existing context of the same name. Retry without --existing." ;;
+    *) [ -n "$EXISTING_USED" ] || die "--existing is only used when an unbound worktree meets an existing context of the same name. Retry without --existing." ;;
   esac
 else
   ctx_resolve_dir
@@ -157,13 +171,23 @@ else
   RERUN="$CTX_BIN/ctx-init --on --topic $TOPIC"
   [ "$NESTED" -eq 0 ] || RERUN="$RERUN --nested"
   CTX_DIR="$CTX_WS_DIR/$TOPIC"
-  LINK="$ROOT/.agent-context"
-  # Stop if .agent-context points elsewhere so an active session's context is not silently redirected.
-  if [ -L "$LINK" ] && [ -e "$LINK" ] \
-      && [ "$(cd "$LINK" && pwd -P)" != "$(cd "$CTX_WS_DIR" 2>/dev/null && pwd -P)" ]; then
-    die "$LINK already points to $(readlink "$LINK"). To change it, confirm with the user, run --off, and enable again."
-  elif [ -e "$LINK" ] && [ ! -L "$LINK" ]; then
-    die "$LINK is a regular file or directory, not a symlink. Leaving untouched."
+  REG_TARGET="$(ctx_link_get "$ROOT" dir)"
+  # Stop if this directory is already bound to another workspace so an active session is not redirected.
+  if [ -n "$REG_TARGET" ]; then
+    if [ -d "$CTX_WS_DIR" ]; then
+      REG_REAL="$(cd "$REG_TARGET" 2>/dev/null && pwd -P || true)"
+      WS_REAL="$(cd "$CTX_WS_DIR" && pwd -P)"
+      [ "$REG_REAL" = "$WS_REAL" ] \
+        || die "$ROOT is already bound to $REG_TARGET (expected $CTX_WS_DIR). To change it, confirm with the user, run --off, and enable again."
+    else
+      python3 - "$CTX_BIN" "$REG_TARGET" "$CTX_WS_DIR" <<'PY' \
+        || die "$ROOT is already bound to $REG_TARGET (expected $CTX_WS_DIR). To change it, confirm with the user, run --off, and enable again."
+import sys
+sys.path.insert(0, sys.argv[1])
+import _ctx_links
+sys.exit(0 if _ctx_links.canon(sys.argv[2]) == _ctx_links.canon(sys.argv[3]) else 1)
+PY
+    fi
   fi
   if [ -e "$CTX_DIR" ] || [ -L "$CTX_DIR" ]; then
     [ -f "$CTX_DIR/HANDOFF.md" ] || die "$CTX_DIR is not a context (missing HANDOFF.md). Choose another topic name."
@@ -172,7 +196,7 @@ else
       STATE="finishing an interrupted bootstrap" FINISH=1
     fi
   fi
-  if [ "$NESTED" -eq 0 ] && [ ! -e "$LINK" ] && [ -z "$FINISH" ] && ctx_has_ancestor_link "$ROOT"; then
+  if [ "$NESTED" -eq 0 ] && [ -z "$REG_TARGET" ] && [ -z "$FINISH" ] && ctx_has_ancestor_link "$ROOT"; then
     if ctx_ancestors on "$ROOT" "$ROOT" "$CTX_WS" "$CTX_BIN" "$TOPIC" "$MAIN"; then
       exit 0
     fi
@@ -345,9 +369,15 @@ if [ -n "$CREATED" ]; then
   elif [ -n "$MODE" ] && [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic 2>/dev/null)" ]; then
     # Another run created the same topic first, so join it.
     CREATED=""
-  elif [ -z "$MODE" ] && [ "$(readlink "$CTX_WORKTREE/.agent-context")" = "$CTX_DIR" ]; then
-    # Another run in this checkout created and linked it first.
-    CREATED=""
+  elif [ -z "$MODE" ] && [ -d "$CTX_DIR" ]; then
+    EXISTING_BND="$(ctx_link_get "$CTX_WORKTREE" worktree)"
+    if [ -n "$EXISTING_BND" ] && [ "$(cd "$EXISTING_BND" 2>/dev/null && pwd -P)" = "$(cd "$CTX_DIR" 2>/dev/null && pwd -P)" ]; then
+      # Another run in this checkout created and bound it first.
+      CREATED=""
+    else
+      die "$CTX_DIR was created by another session while this run was starting, so nothing was written.
+  Run $RERUN again to see how to proceed."
+    fi
   else
     die "$CTX_DIR was created by another session while this run was starting, so nothing was written.
   Run $RERUN again to see how to proceed."
@@ -355,18 +385,9 @@ if [ -n "$CREATED" ]; then
 fi
 
 if [ -z "$MODE" ]; then
-  ln -sfn "$CTX_DIR" "$CTX_WORKTREE/.agent-context"
-elif [ ! -e "$LINK" ]; then
-  rm -f "$LINK"
-  ln -s "$CTX_WS_DIR" "$LINK"
-fi
-
-if [ -n "$IS_GIT" ]; then
-  # info/exclude lives in the shared common dir, so registering once covers every worktree.
-  EXCLUDE="$(git -C "$ROOT" rev-parse --path-format=absolute --git-path info/exclude)"
-  mkdir -p "$(dirname "$EXCLUDE")"
-  touch "$EXCLUDE"
-  grep -qxF '.agent-context' "$EXCLUDE" || printf '.agent-context\n' >>"$EXCLUDE"
+  python3 "$CTX_BIN/_ctx_links.py" set "$CTX_WORKTREE" worktree "$CTX_WS" "$CTX_DIR"
+else
+  python3 "$CTX_BIN/_ctx_links.py" set "$ROOT" dir "$CTX_WS" "$CTX_WS_DIR"
 fi
 
 # Wire hooks and compiled-output excludes before the bootstrap commit so the 5MB guard applies immediately.
@@ -404,12 +425,12 @@ fi
 
 if [ -z "$MODE" ]; then
   printf 'ctx-init: %s%s\n' "$CTX_DIR" "${STATE:+ ($STATE)}"
-  printf '          link: %s/.agent-context\n' "$CTX_WORKTREE"
+  printf '          binding: %s -> %s\n' "$CTX_WORKTREE" "$CTX_DIR"
 else
   if [ -z "$STATE" ]; then
     STATE="joined existing topic"
     [ -z "$CREATED" ] || STATE="new topic"
   fi
   printf 'ctx-init: %s (%s)\n' "$CTX_DIR" "$STATE"
-  printf '          link: %s -> %s\n' "$LINK" "$CTX_WS_DIR"
+  printf '          binding: %s -> %s\n' "$ROOT" "$CTX_WS_DIR"
 fi

@@ -26,7 +26,7 @@ mkctx() {
   printf -- '---\nbranch: %s\nstatus: active\nupdated: 2000-01-01\n---\n' "$1" > "$d/HANDOFF.md"
   printf '# day\n' > "$d/history/2026-01-01-x.md"
   git -C "$S/repo" worktree add -q -b "$1" "$S/wt/$1" main
-  ln -s "$d" "$S/wt/$1/.agent-context"
+  python3 "$BIN/_ctx_links.py" set "$S/wt/$1" worktree demo "$d"
 }
 for b in b1 b2 b3 b4 b5 b6 b7 b8 b9 b10; do mkctx $b; done
 git -C "$DATA" add -A && git -C "$DATA" commit -q -m seed
@@ -162,7 +162,7 @@ if [ $rc -eq 0 ] && [ "$(ref $AR/b10)" = "$old" ] && [ "$(ref refs/z-agent/archi
 linkctx() {
   local d=$DATA/workspaces/$1/$2
   mkdir -p "$d" && printf -- '---\nbranch: %s\nstatus: active\nupdated: 2000-01-01\n---\n' "$3" > "$d/HANDOFF.md"
-  ln -s "$d" "$S/wt/$2/.agent-context"
+  python3 "$BIN/_ctx_links.py" set "$S/wt/$2" worktree "$1" "$d"
 }
 kept() { grep -qxF "ctx-archive: HANDOFF branch $1 is a main branch (main_branch, repo HEAD or origin/HEAD), so it was not deleted." <<<"$out"; }
 
@@ -195,7 +195,7 @@ else bad "archive main_branch rc=$rc $out"; fi
 # Everything a failed archive must leave as it was.
 snap() {
   git -C "$DATA" status --porcelain; git -C "$DATA" rev-parse HEAD; cksum < "$DATA/workspaces/demo/$1/HANDOFF.md"
-  readlink "$S/wt/$1/.agent-context"; cat "$S/wt/$1/.git"; git -C "$S/repo" for-each-ref; ls "$DATA/workspaces/demo/_archive"
+  python3 "$BIN/_ctx_links.py" get "$S/wt/$1" worktree; cat "$S/wt/$1/.git"; git -C "$S/repo" for-each-ref; ls "$DATA/workspaces/demo/_archive"
 }
 fresh() { mkctx "$1" && git -C "$DATA" add -A && git -C "$DATA" commit -q -m "$1"; }
 
@@ -237,7 +237,7 @@ if [ $rc -ne 0 ] && [ "$(snap d4)" = "$before" ] && grep -q 'test hook rejects' 
 # only itself, though sibling d4 has a big file and its unsaved HANDOFF note from above.
 D=$DATA/workspaces/demo
 mkdir -p "$D/d*/history" && printf -- '---\nbranch: dstar\nstatus: active\nupdated: 2000-01-01\n---\n' > "$D/d*/HANDOFF.md" \
-  && git -C "$S/repo" worktree add -q -b dstar "$S/wt/d*" main && ln -s "$D/d*" "$S/wt/d*/.agent-context"
+  && git -C "$S/repo" worktree add -q -b dstar "$S/wt/d*" main && python3 "$BIN/_ctx_links.py" set "$S/wt/d*" worktree demo "$D/d*"
 head -c 6000000 /dev/zero > "$D/d4/big.bin"
 out=$("$BIN/ctx-archive" -w demo 'd*' --abandoned 2>&1); rc=$?
 files=$(git -C "$DATA" show --name-only --format= HEAD)
@@ -285,8 +285,8 @@ git -C "$S/srepo" worktree add -q -b s1 "$S/wt/s1" main
 git -C "$S/srepo" worktree add -q -b s2 "$S/wt/s2" main
 (cd "$S/wt/s1" && "$BIN/ctx-init" >/dev/null 2>&1)
 (cd "$S/wt/s2" && "$BIN/ctx-init" >/dev/null 2>&1)
-S1_DIR="$(cd "$S/wt/s1/.agent-context" && pwd -P)"
-S2_DIR="$(cd "$S/wt/s2/.agent-context" && pwd -P)"
+S1_DIR="$(python3 "$BIN/_ctx_links.py" get "$S/wt/s1" worktree)"
+S2_DIR="$(python3 "$BIN/_ctx_links.py" get "$S/wt/s2" worktree)"
 S1_REL="${S1_DIR#"$DATA/"}"
 S2_REL="${S2_DIR#"$DATA/"}"
 SWS="${S1_REL#workspaces/}"; SWS="${SWS%%/*}"

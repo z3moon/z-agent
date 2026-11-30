@@ -71,14 +71,15 @@ if [ $rc -eq 0 ] && [ "$(head -1 <<<"$out")" = "ctx-start: skip (not a linked wo
   ok "main checkout skips"; else bad "skip rc=$rc $out"; fi
 
 # First session
+CTXD="$Z_AGENT_CONTEXT/workspaces/repo/wt-a"
 (cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out1" 2>"$S/err1"); rc=$?
-if [ $rc -eq 0 ] && [ -L "$WT/.agent-context" ] && grep -q '^ctx-init: ' "$S/out1" \
+if [ $rc -eq 0 ] && [ "$(python3 "$BIN/_ctx_links.py" get "$WT" worktree)" = "$CTXD" ] && [ ! -e "$WT/.agent-context" ] && grep -q '^ctx-init: ' "$S/out1" \
    && grep -q '^ctx-session: s-1 added$' "$S/out1" && grep -q "$CANARY" "$S/out1" \
    && grep -qxF 'Status line: z-agent: on repo/wt-a (supersedes any earlier [z-agent turn] line for this turn)' "$S/out1" \
    && grep -q '^--- promotion triggers ---$' "$S/out1"; then
   ok "first session runs init, session, workspace, and status"; else bad "first session rc=$rc $(cat "$S/out1" "$S/err1")"; fi
 
-if grep -qF "1. $WT/.agent-context/HANDOFF.md (" "$S/out1" \
+if grep -qF "1. $CTXD/HANDOFF.md (" "$S/out1" \
    && grep -qF "$Z_AGENT_STRATEGY/STRATEGY.md, $Z_AGENT_STRATEGY/principles.md" "$S/out1"; then
   ok "files to read lists HANDOFF first and includes strategy files"; else bad "files to read $(cat "$S/out1")"; fi
 
@@ -183,22 +184,21 @@ cp "$S/ag.orig" "$AG"
 if [ ! -e "$WS_FILE" ] && grep -q "$CANARY" "$S/out5" && ! grep -qF "$WS_FILE" "$S/out5"; then
   ok "removes spill file once output fits inline again"; else bad "restore inline $(cat "$S/out5")"; fi
 
-# Symlink pointing elsewhere
-CTXD="$Z_AGENT_CONTEXT/workspaces/repo/wt-a"
-mkdir -p "$S/elsewhere"; ln -sfn "$S/elsewhere" "$WT/.agent-context"
+# Binding pointing elsewhere
+mkdir -p "$S/elsewhere"; python3 "$BIN/_ctx_links.py" set "$WT" worktree repo "$S/elsewhere"
 { printf '# demo\n\n'; for i in $(seq 1 300); do printf -- '- %s line %03d padding padding padding\n' "$CANARY" "$i"; done; } > "$AG"
 (cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out6" 2>/dev/null); rc=$?
 if [ $rc -eq 0 ] && [ -f "$WS_FILE" ] && [ -z "$(ls -A "$S/elsewhere")" ] \
    && grep -qF "1. $CTXD/HANDOFF.md (" "$S/out6" && grep -q '^⚠ .*points to' "$S/out6" \
-   && [ "$(readlink "$WT/.agent-context")" = "$S/elsewhere" ]; then
-  ok "warns on mismatched symlink and writes to resolved context"; else bad "mismatched link rc=$rc $(head -12 "$S/out6")"; fi
-ln -sfn "$CTXD" "$WT/.agent-context"
+   && [ "$(python3 "$BIN/_ctx_links.py" get "$WT" worktree)" = "$S/elsewhere" ]; then
+  ok "warns on mismatched binding and writes to resolved context"; else bad "mismatched link rc=$rc $(head -12 "$S/out6")"; fi
+python3 "$BIN/_ctx_links.py" set "$WT" worktree repo "$CTXD"
 cp "$S/ag.orig" "$AG"
 
 # Missing HANDOFF
 mv "$H" "$S/h.moved"
 (cd "$WT" && "$BIN/ctx-start" --session s-1 >"$S/out7" 2>"$S/err7"); rc=$?
-if [ $rc -ne 0 ] && grep -qF "1. $WT/.agent-context/HANDOFF.md (missing)" "$S/out7" \
+if [ $rc -ne 0 ] && grep -qF "1. $CTXD/HANDOFF.md (missing)" "$S/out7" \
    && grep -q 'HANDOFF not found' "$S/out7" && ! grep -q '^Status line: ' "$S/out7" && ! grep -q Traceback "$S/err7"; then
   ok "missing HANDOFF surfaces subscript error and exits non-zero"; else bad "missing HANDOFF rc=$rc $(cat "$S/out7" "$S/err7")"; fi
 mv "$S/h.moved" "$H"
@@ -212,7 +212,7 @@ if [ $rc_bad -ne 0 ] && grep -q 'ctx-session: ID must use' <<<"$out_bad" && ! gr
 git init -q -b main "$S/repo2" && git -C "$S/repo2" commit -q --allow-empty -m init
 git -C "$S/repo2" worktree add -q -b wt-b "$S/wt/wt-b" main
 out=$(cd "$S/wt/wt-b" && "$BIN/ctx-start" --session x 2>&1); rc=$?
-if [ $rc -eq 0 ] && [ "$(readlink "$S/wt/wt-b/.agent-context")" = "$Z_AGENT_CONTEXT/workspaces/repo2/wt-b" ] \
+if [ $rc -eq 0 ] && [ "$(python3 "$BIN/_ctx_links.py" get "$S/wt/wt-b" worktree)" = "$Z_AGENT_CONTEXT/workspaces/repo2/wt-b" ] \
    && grep -qF '"path": "~/repo2"' "$Z_AGENT_CONTEXT/workspaces/repo2/workspace.json"; then
   ok "new repo worktree attaches automatically"; else bad "new repo rc=$rc $out"; fi
 
@@ -221,7 +221,7 @@ git init -q -b trunk "$S/repo3" && git -C "$S/repo3" commit -q --allow-empty -m 
 git -C "$S/repo3" worktree add -q -b wt-c "$S/wt/wt-c" trunk
 out=$(cd "$S/wt/wt-c" && "$BIN/ctx-start" --session x 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -q -- '--main-branch' <<<"$out" && grep -q 'run ctx-start again' <<<"$out" \
-   && [ ! -e "$S/wt/wt-c/.agent-context" ] && [ ! -e "$Z_AGENT_CONTEXT/workspaces/repo3" ]; then
+   && [ -z "$(python3 "$BIN/_ctx_links.py" get "$S/wt/wt-c" worktree)" ] && [ ! -e "$Z_AGENT_CONTEXT/workspaces/repo3" ]; then
   ok "stops with instructions when main branch cannot be detected"; else bad "main branch rc=$rc $out"; fi
 
 # Dubious ownership

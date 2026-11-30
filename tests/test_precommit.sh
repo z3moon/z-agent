@@ -112,7 +112,7 @@ git init -q -b main "$Z_AGENT_CONTEXT" && git -C "$Z_AGENT_CONTEXT" commit -q --
 git init -q -b main "$S/app" && git -C "$S/app" commit -q --allow-empty -m init
 git -C "$S/app" worktree add -q -b w1 "$S/wt/w1" main
 (cd "$S/wt/w1" && "$BIN/ctx-init" > /dev/null 2>&1)
-C=$(readlink "$S/wt/w1/.agent-context")
+C=$(python3 "$BIN/_ctx_links.py" get "$S/wt/w1" worktree)
 head -c 6000000 /dev/zero > "$C/history/café.bin"
 before=$(git -C "$Z_AGENT_CONTEXT" rev-parse HEAD)
 out=$(cd "$S/wt/w1" && "$BIN/ctx-save" "non-ascii big" 2>&1); rc=$?

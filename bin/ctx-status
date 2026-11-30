@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 (bin_dir, data_dir, strategy_dir, mode, ws, ws_dir, branch_dir, ctx_dir,
  topic, root, worktree, checkout, repo, wired, standalone_remote) = sys.argv[1:16]
@@ -44,6 +45,7 @@ import _ctx_handoff  # noqa: E402
 import _ctx_impact  # noqa: E402
 import _ctx_lang  # noqa: E402
 import _ctx_lessons  # noqa: E402
+import _ctx_links  # noqa: E402
 import _ctx_strategy  # noqa: E402
 import _ctx_tiers  # noqa: E402
 
@@ -208,15 +210,12 @@ strategy_path = os.path.join(strategy_dir, "STRATEGY.md")
 print("workspace : " + ws)
 if mode == "dir":
     print("topic     : " + topic)
-    # Show the symlink path so tools that restrict reads outside the workspace can open files cleanly.
-    shown_dir = os.path.join(root, ".agent-context", topic)
 else:
     print("branch_dir: " + branch_dir)
     print("branch    : " + branch)
-    shown_dir = ctx_dir
 print("tier      : " + tier)
 print("status    : " + status)
-print("context   : " + shown_dir)
+print("context   : " + ctx_dir)
 lang_res = _ctx_lang.resolve(ws_dir)
 if _ctx_lang.has_custom(lang_res):
     print("language  : " + _ctx_lang.format_summary(lang_res))
@@ -435,6 +434,7 @@ if mode != "dir" and other_active:
             if maybe_stale:
                 rc_wt, wt_out = git_repo("worktree", "list", "--porcelain")
                 if rc_wt == 0:
+                    wt_links = _ctx_links.load_links_quiet(mode="worktree")
                     live_worktrees = {}
                     linked_contexts = set()
                     cur_wt = None
@@ -443,9 +443,10 @@ if mode != "dir" and other_active:
                     for line in wt_out.splitlines() + [""]:
                         if not line:
                             if cur_wt and not cur_bare and not cur_prunable and os.path.isdir(cur_wt):
-                                real_wt = os.path.realpath(cur_wt)
-                                link = os.path.join(cur_wt, ".agent-context")
-                                target = os.path.realpath(link) if os.path.islink(link) and os.path.exists(link) else None
+                                real_wt = unicodedata.normalize("NFC", os.path.realpath(cur_wt))
+                                entry = _ctx_links.lookup_binding(wt_links, real_wt, mode="worktree")
+                                target = (os.path.realpath(entry["target"])
+                                          if entry and os.path.isdir(entry["target"]) else None)
                                 live_worktrees[real_wt] = target
                                 if target:
                                     linked_contexts.add(target)
@@ -462,8 +463,8 @@ if mode != "dir" and other_active:
                         ctx_real = os.path.realpath(os.path.join(ws_dir, name))
                         if ctx_real in linked_contexts:
                             continue
-                        # Only an unlinked live worktree at this path can still belong to this context.
-                        if any(os.path.isdir(p) and live_worktrees.get(os.path.realpath(p), False) is None for p in this_paths):
+                        # Only an unbound live worktree at this path can still belong to this context.
+                        if any(os.path.isdir(p) and live_worktrees.get(unicodedata.normalize("NFC", os.path.realpath(p)), False) is None for p in this_paths):
                             continue
                         stale.append((name, b, other_hosts))
 if mode == "dir":

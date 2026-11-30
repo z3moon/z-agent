@@ -60,7 +60,7 @@ files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
 AB=$W/notes/_archive/b/HANDOFF.md
 if [ $rc -eq 0 ] && [ ! -e "$W/notes/b" ] && grep -qxF 'ctx-archive: b -> _archive/b (abandoned)' <<<"$out" \
    && [ "$(last_msg)" = "notes/b: archive (abandoned)" ] && ! grep -q 'notes/c/' <<<"$files" \
-   && [ "$(fm "$AB" status)" = abandoned ] && [ "$(fm "$AB" topic)" = b ] && [ "$(readlink "$N/.agent-context")" = "$W/notes" ] \
+   && [ "$(fm "$AB" status)" = abandoned ] && [ "$(fm "$AB" topic)" = b ] && [ "$(python3 "$BIN/_ctx_links.py" get "$N" dir)" = "$W/notes" ] \
    && ! grep -qE 'checkout|worktree|branch' <<<"$out" && [ "$(data_status)" = " M workspaces/notes/c/TODO.md" ]; then
   ok "topic archive moves only directory and preserves link and sibling dirty files"; else bad "--topic archive rc=$rc $out [$(data_status)]"; fi
 
@@ -123,8 +123,8 @@ if [ $rc -ne 0 ] && grep -qF -- '--topic t1' <<<"$out" && [ -d "$W/dev-proj/t1" 
   ok "passing topic by positional name inside enabled dir hints --topic"; else bad "positional topic rc=$rc $out"; fi
 out=$(ar - "$P" --topic t1 --abandoned); rc=$?
 if [ $rc -eq 0 ] && [ -d "$W/dev-proj/_archive/t1" ] && [ -d "$P/.git" ] && has_branch keep-me && has_branch wt-x \
-   && [ -f "$S/wt/wt-x/.git" ] && [ "$(readlink "$S/wt/wt-x/.agent-context")" = "$W/dev-proj/wt-x" ] \
-   && [ "$(readlink "$P/.agent-context")" = "$W/dev-proj" ] && [ -z "$(git -C "$P" status --porcelain)" ]; then
+   && [ -f "$S/wt/wt-x/.git" ] && [ "$(python3 "$BIN/_ctx_links.py" get "$S/wt/wt-x" worktree)" = "$W/dev-proj/wt-x" ] \
+   && [ "$(python3 "$BIN/_ctx_links.py" get "$P" dir)" = "$W/dev-proj" ] && [ -z "$(git -C "$P" status --porcelain)" ]; then
   ok "git checkout dir-mode topic archive leaves repo, branches, and worktrees untouched"; else bad "git dir topic rc=$rc $out"; fi
 out=$(ar - "$S/wt/wt-x" --topic t2 --abandoned); rc=$?
 if [ $rc -ne 0 ] && grep -q 'worktrees do not use topics' <<<"$out" && [ -d "$W/dev-proj/t2" ]; then
@@ -134,7 +134,7 @@ if [ $rc -ne 0 ] && grep -q 'worktrees do not use topics' <<<"$out" && [ -d "$W/
 out=$(ar sid-m "$N" --topic main --abandoned); rc=$?
 s=$(cd "$N" && ANTIGRAVITY_CONVERSATION_ID=sid-m "$BIN/ctx-start" --session sid-m 2>/dev/null)
 if [ $rc -eq 0 ] && [ "$(head -1 <<<"$s")" = "ctx-start: choose a topic (notes, no topics exist)" ] \
-   && [ "$(readlink "$N/.agent-context")" = "$W/notes" ]; then
+   && [ "$(python3 "$BIN/_ctx_links.py" get "$N" dir)" = "$W/notes" ]; then
   ok "archiving last topic keeps link and ctx-start reports no topics"; else bad "last topic rc=$rc $out $s"; fi
 
 echo "pass=$pass fail=$fail"

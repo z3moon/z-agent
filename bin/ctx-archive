@@ -38,7 +38,7 @@ done
 # Inside an enabled dir-mode directory with no name given, target this session's topic.
 DIR_ROOT="$(ctx_dir_root 2>/dev/null)" || DIR_ROOT=""
 if [ -n "$TOPIC" ] || { [ -z "$WS$BRANCH_DIR" ] && ! ctx_is_linked_worktree && [ -n "$DIR_ROOT" ] \
-    && { [ -L "$DIR_ROOT/.agent-context" ] || [ -e "$DIR_ROOT/.agent-context" ]; }; }; then
+    && ctx_link_has "$DIR_ROOT" dir; }; then
   [ -z "$WS$BRANCH_DIR" ] || die "--topic cannot be combined with -w or a context name."
   [ -n "$NEW_STATUS" ] || die "--merged or --abandoned is required."
   ctx_resolve_ctx "$TOPIC"
@@ -79,8 +79,8 @@ fi
 
 BRANCH="$(ctx_fm_get "$SRC/HANDOFF.md" branch)"
 
-# Locate the checkout by matching .agent-context symlinks rather than basename alone
-# so an unlinked worktree or a -2 context sharing the same basename is never detached.
+# Locate the checkout by matching local worktree bindings rather than basename alone
+# so an unbound worktree or a -2 context sharing the same basename is never detached.
 WT=""
 OTHER=""
 REPO=""
@@ -94,7 +94,8 @@ if [ -n "$REPO" ] && [ -d "$REPO" ]; then
   GONE=""
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    if [ -L "$p/.agent-context" ] && [ "$(cd "$p/.agent-context" 2>/dev/null && pwd -P)" = "$SRC_REAL" ]; then
+    bt="$(ctx_link_get "$p" worktree)"
+    if [ -n "$bt" ] && [ "$(cd "$bt" 2>/dev/null && pwd -P)" = "$SRC_REAL" ]; then
       WT="${WT:+$WT$NL}$p"
     elif [ "$(basename "$p")" = "$BRANCH_DIR" ]; then
       if [ -d "$p" ]; then OTHER="${OTHER:+$OTHER$NL}$p"; else GONE="$p"; fi
@@ -103,7 +104,7 @@ if [ -n "$REPO" ] && [ -d "$REPO" ]; then
   WT="${WT:-$GONE}"
 fi
 case "$WT" in
-  *$'\n'*) die "multiple worktrees are linked to this context. Confirm with the user which one to detach.
+  *$'\n'*) die "multiple worktrees are bound to this context. Confirm with the user which one to detach.
 $WT" ;;
 esac
 
@@ -184,6 +185,10 @@ if [ -z "$IS_TOPIC$KEEP_WORKTREE" ] && [ -n "$WT" ] && [ -d "$WT" ] && [ -e "$WT
   fi
 fi
 
+if [ -n "$WT" ]; then
+  python3 "$CTX_BIN/_ctx_links.py" check || exit 1
+fi
+
 # Changes start here, after every check. Until the commit lands, the EXIT trap undoes those already made.
 PENDING="" REF_SET="" EDITED="" LINK_TARGET="" MOVED=""
 undo() {
@@ -191,13 +196,13 @@ undo() {
   local ok=1
   [ -z "$MOVED" ] || mv "$DST" "$SRC" || ok=""
   [ -z "$EDITED" ] || cp "$TMP/orig" "$SRC/HANDOFF.md" || ok=""
-  [ -z "$LINK_TARGET" ] || ln -s "$LINK_TARGET" "$WT/.agent-context" || ok=""
+  [ -z "$LINK_TARGET" ] || python3 "$CTX_BIN/_ctx_links.py" set "$WT" worktree "$WS" "$LINK_TARGET" || ok=""
   [ -z "$REF_SET" ] || ctx_git_repo "$REPO" update-ref -d "$BACKUP" "$TIP" || ok=""
   if [ -n "$ok" ]; then
     printf 'ctx-archive: archive failed, so every change was undone: %s\n' "$SRC" >&2
   else
-    printf 'ctx-archive: archive failed and could not be fully undone. Move %s back to %s and relink %s if missing.\n' \
-      "$DST" "$SRC" "$WT/.agent-context" >&2
+    printf 'ctx-archive: archive failed and could not be fully undone. Move %s back to %s.\n' \
+      "$DST" "$SRC" >&2
   fi
 }
 trap 'rc=$?; set +e; [ -z "$PENDING" ] || undo; rm -rf "$TMP"; exit $rc' EXIT
@@ -214,11 +219,13 @@ EDITED=1
 ctx_fm_set "$SRC/HANDOFF.md" status "$NEW_STATUS"
 ctx_fm_set "$SRC/HANDOFF.md" updated "$(date +%F)"
 
-if [ -n "$WT" ] && [ -L "$WT/.agent-context" ] \
-    && [ "$(cd "$WT/.agent-context" 2>/dev/null && pwd -P)" = "$(cd "$SRC" && pwd -P)" ]; then
-  LINK_TARGET="$(readlink "$WT/.agent-context")"
-  rm -f "$WT/.agent-context"
-  printf 'ctx-archive: removed link %s\n' "$WT/.agent-context"
+if [ -n "$WT" ]; then
+  WT_BINDING="$(ctx_link_get "$WT" worktree)"
+  if [ -n "$WT_BINDING" ] && [ "$(cd "$WT_BINDING" 2>/dev/null && pwd -P)" = "$(cd "$SRC" && pwd -P)" ]; then
+    python3 "$CTX_BIN/_ctx_links.py" remove "$WT" worktree >/dev/null
+    LINK_TARGET="$WT_BINDING"
+    printf 'ctx-archive: removed binding %s\n' "$WT"
+  fi
 fi
 
 mkdir -p "$CTX_WS_ROOT/$WS/_archive"

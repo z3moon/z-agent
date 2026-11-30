@@ -209,7 +209,8 @@ printf 'note\n' >> "$D/HANDOFF.md"
 echo keep > "$D/workfiles/keep.txt"; echo obj > "$D/workfiles/tmp.o"
 out2=$(cd "$W" && HOME=$H "$X/ctx-save" "first save" 2>&1); rc2=$?
 files=$(git -C "$S/data" show --name-only --format= HEAD)
-if [ $rc -eq 0 ] && [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ "$(cd "$W/.agent-context" && pwd -P)" = "$D" ] \
+if [ $rc -eq 0 ] && [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ "$(HOME=$H python3 "$X/_ctx_links.py" get "$W" worktree)" = "$D" ] \
+   && [ ! -e "$W/.agent-context" ] && [ ! -L "$W/.agent-context" ] \
    && [ "$(git -C "$S/data" log -1 --format=%s)" = "proj/feat: first save" ] \
    && grep -qx 'workspaces/proj/feat/HANDOFF.md' <<<"$files" \
    && grep -qx 'workspaces/proj/feat/workfiles/keep.txt' <<<"$files" \
@@ -368,7 +369,7 @@ lib_resolve() {
 mkdir -p "$S/decoy"
 ln -sfn "$S/decoy" "$W/.agent-context"
 out=$(cd "$W" && HOME=$H lib_resolve "$X/_ctx-lib.sh" "" 2>"$S/err"); rc=$?
-ln -sfn "$D" "$W/.agent-context"
+rm -f "$W/.agent-context"
 if [ $rc -eq 0 ] && [ "$out" = "$D"$'\n'"$S/data" ] && [ ! -s "$S/err" ]; then
   ok "ctx_resolve_ctx contract sets CTX_DIR and CTX_DATA with empty stdout in worktree"
 else

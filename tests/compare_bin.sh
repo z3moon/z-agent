@@ -84,7 +84,7 @@ run_side() {
     printf '(not present in this revision)\n' >"$(printf '%s/out/%02d-%s' "$R" "$n" str-status)"
   fi
   step 0 session      "$A" "$B/ctx-session" s-2
-  echo note >> "$A/.agent-context/HANDOFF.md"
+  echo note >> "$Z_AGENT_CONTEXT/workspaces/repo/wt-a/HANDOFF.md"
   step 0 save         "$A" "$B/ctx-save" "cmp save"
   step 0 save-lesson  "$A" "$B/ctx-save" --lesson L1-t.md "add L1"
   step 0 promote      "$A" "$B/ctx-promote"
@@ -98,7 +98,11 @@ run_side() {
   step 0 start-main   "$P" "$B/ctx-start" --session s-1
   step 0 impact       "$HOME" "$B/ctx-impact"
   step 0 archive      "$HOME" "$B/ctx-archive" -w repo wt-b --abandoned
-  step 0 link         "$HOME" readlink "$A/.agent-context"
+  if [ -f "$B/_ctx_links.py" ]; then
+    step 0 link         "$HOME" python3 "$B/_ctx_links.py" get "$A" worktree
+  else
+    step 0 link         "$HOME" readlink "$A/.agent-context"
+  fi
   step 0 data-log     "$HOME" git -C "$Z_AGENT_CONTEXT" log --format='%h %s'
   step 0 data-tree    "$HOME" git -C "$Z_AGENT_CONTEXT" ls-tree -r HEAD
   step 0 data-status  "$HOME" git -C "$Z_AGENT_CONTEXT" status --porcelain

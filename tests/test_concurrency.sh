@@ -70,7 +70,7 @@ race_new_ws() {
     [ "$(cat "$S/rc.$tag$i")" = 0 ] || errs="$errs rc$i: $(cat "$S/out.$tag$i")"
     [ "$(fm "$h" branch_dir)" = "b$i" ] && [ "$(fm "$h" branch)" = "b$i" ] \
       && grep -qxF "  - $HOST: ~/wt-$tag/b$i" "$h" || errs="$errs handoff$i($(fm "$h" branch))"
-    [ "$(readlink "$HOME/wt-$tag/b$i/.agent-context")" = "$W/$tag/b$i" ] || errs="$errs link$i"
+    [ "$(python3 "$BIN/_ctx_links.py" get "$HOME/wt-$tag/b$i" worktree)" = "$W/$tag/b$i" ] || errs="$errs link$i"
     [ -n "$(git -C "$Z_AGENT_CONTEXT" ls-files -- "workspaces/$tag/b$i/HANDOFF.md")" ] || errs="$errs commit$i"
   done
   [ ! -e "$W/$tag-2" ] || errs="$errs split-workspace"
@@ -93,7 +93,7 @@ start same2 "$HOME/wt-fan/same"
 wait
 unset CTX_INIT_BARRIER
 if [ "$(rcs same1 same2)" = 00 ] && [ "$(arrived same)" = 2 ] && [ "$(fm "$W/fan/same/HANDOFF.md" branch)" = same ] \
-   && [ "$(readlink "$HOME/wt-fan/same/.agent-context")" = "$W/fan/same" ] && [ -z "$(junk "$W/fan/same")" ] \
+   && [ "$(python3 "$BIN/_ctx_links.py" get "$HOME/wt-fan/same" worktree)" = "$W/fan/same" ] && [ -z "$(junk "$W/fan/same")" ] \
    && [ -z "$(data_status)" ] && [ -z "$(leftovers)" ]; then
   ok "two starts in one checkout share one context"
 else
@@ -110,7 +110,7 @@ wait
 unset CTX_INIT_BARRIER
 case "$(rcs dupx dupy)" in 01) win=x lose=y ;; 10) win=y lose=x ;; *) win="" lose=x ;; esac
 if [ -n "$win" ] && [ "$(arrived dup)" = 2 ] && grep -q 'created by another session' "$S/out.dup$lose" \
-   && [ "$(fm "$W/fan/dup/HANDOFF.md" branch)" = "dup$win" ] && [ ! -L "$HOME/$lose/dup/.agent-context" ] \
+   && [ "$(fm "$W/fan/dup/HANDOFF.md" branch)" = "dup$win" ] && [ -z "$(python3 "$BIN/_ctx_links.py" get "$HOME/$lose/dup" worktree)" ] \
    && [ -z "$(junk "$W/fan/dup")" ] && [ -z "$(data_status)" ] && [ -z "$(leftovers)" ]; then
   ok "same-name checkouts racing leave one context and a rerun prompt"
 else
@@ -130,12 +130,12 @@ unset CTX_INIT_BARRIER
 case "$(rcs ab1 ab2)" in 01) lose=2 lp="~/a/b" wp="~/a-b" ;; 10) lose=1 lp="~/a-b" wp="~/a/b" ;; *) lose="" ;; esac
 nolink="" rerun=""
 if [ -n "$lose" ]; then
-  [ -L "$HOME/wt-ab/w$lose/.agent-context" ] || nolink=1
+  [ -n "$(python3 "$BIN/_ctx_links.py" get "$HOME/wt-ab/w$lose" worktree)" ] || nolink=1
   rerun=$(cd "$HOME/wt-ab/w$lose" && "$BIN/ctx-init" 2>&1)
 fi
 if [ -n "$lose" ] && [ -n "$nolink" ] && [ "$(arrived ab)" = 2 ] && grep -q 'created for another path' "$S/out.ab$lose" \
    && ws_json_is "$W/a-b/workspace.json" "$wp" main && ws_json_is "$W/a-b-2/workspace.json" "$lp" main \
-   && [ "$(readlink "$HOME/wt-ab/w$lose/.agent-context")" = "$W/a-b-2/w$lose" ] \
+   && [ "$(python3 "$BIN/_ctx_links.py" get "$HOME/wt-ab/w$lose" worktree)" = "$W/a-b-2/w$lose" ] \
    && [ -z "$(junk "$W/a-b")" ] && [ -z "$(junk "$W/a-b-2")" ] \
    && [ -z "$(data_status)" ] && [ -z "$(leftovers)" ]; then
   ok "a workspace name taken by another repo mid-race stops the loser, and its rerun uses a-b-2"
@@ -156,12 +156,12 @@ held=$(leftovers)
 wait
 clean_after_term=""
 if [ -n "$pid" ] && [ -n "$held" ] && [ "$(cat "$S/rc.term")" != 0 ] && [ -z "$(leftovers)" ] \
-   && [ ! -e "$W/term" ] && [ ! -L "$HOME/wt-term/t/.agent-context" ] && [ -z "$(data_status)" ]; then
+   && [ ! -e "$W/term" ] && [ -z "$(python3 "$BIN/_ctx_links.py" get "$HOME/wt-term/t" worktree)" ] && [ -z "$(data_status)" ]; then
   clean_after_term=1
 fi
 (cd "$HOME/wt-term/t" && "$BIN/ctx-init") >"$S/out.term2" 2>&1; rt=$?
 if [ -n "$clean_after_term" ] && [ $rt -eq 0 ] && [ "$(fm "$W/term/t/HANDOFF.md" branch)" = t ] \
-   && [ "$(readlink "$HOME/wt-term/t/.agent-context")" = "$W/term/t" ] \
+   && [ "$(python3 "$BIN/_ctx_links.py" get "$HOME/wt-term/t" worktree)" = "$W/term/t" ] \
    && [ -z "$(junk "$W/term")" ] && [ -z "$(data_status)" ] && [ -z "$(leftovers)" ]; then
   ok "SIGTERM before the move removes the temp dir, releases the lock, and writes nothing"
 else
@@ -181,7 +181,7 @@ if [ "$(rcs t1 t2a t2b)" = 000 ] && [ "$(arrived notes)" = 3 ] && grep -q '(new 
    && [ "$(grep -c '(new topic)' <<<"$T2OUT")" = 1 ] && [ "$(grep -c '(joined existing topic)' <<<"$T2OUT")" = 1 ] \
    && [ "$(fm "$W/notes/t1/HANDOFF.md" topic)" = t1 ] && [ "$(fm "$W/notes/t2/HANDOFF.md" topic)" = t2 ] \
    && ! grep -q '^branch' "$W/notes/t1/HANDOFF.md" "$W/notes/t2/HANDOFF.md" \
-   && [ "$(readlink "$HOME/notes/.agent-context")" = "$W/notes" ] && [ ! -e "$W/notes-2" ] \
+   && [ "$(python3 "$BIN/_ctx_links.py" get "$HOME/notes" dir)" = "$W/notes" ] && [ ! -e "$W/notes-2" ] \
    && [ -z "$(junk "$W/notes")" ] && [ -z "$(data_status)" ] && [ -z "$(leftovers)" ]; then
   ok "concurrent dir-mode topics on a new workspace create or join cleanly"
 else

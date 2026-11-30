@@ -20,7 +20,7 @@ When unsure, ask. Asking costs far less than publishing the wrong thing.
 
 ## Actions Not Requiring Approval
 
-Local commits, rebases, and amends; local branch operations; builds and tests; read-only queries (reading issues, PRs, or search results); updating `.agent-context/` and running `ctx-save`.
+Local commits, rebases, and amends; local branch operations; builds and tests; read-only queries (reading issues, PRs, or search results); updating context files and running `ctx-save`.
 
 ## How to Request Approval
 

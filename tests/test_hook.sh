@@ -285,11 +285,11 @@ size=$(wc -c <"$LOG" | tr -d ' ')
 if [ $((n1 - n0)) -eq 1 ] && [ "$size" -le 32768 ] && lastlog | grep -q ' claude skip '; then
   ok "log writes one line per run and trims past 32KiB (${size} bytes)"; else bad "log $((n1 - n0)) lines ${size} bytes"; fi
 
-mv "$HOME/.local/state/z-agent" "$S/logdir"; printf 'x\n' > "$HOME/.local/state/z-agent"
+mv "$LOG" "$S/log.orig"; mkdir -p "$LOG"
 hk claude "$(std sid-c "$WT")"
 if [ $rc -eq 0 ] && marked "$out" && grep -qx 'ctx-session: sid-c already present' <<<"$out"; then
   ok "unwritable log does not affect hook output"; else bad "log failure rc=$rc $out"; fi
-rm -f "$HOME/.local/state/z-agent"; mv "$S/logdir" "$HOME/.local/state/z-agent"
+rmdir "$LOG"; mv "$S/log.orig" "$LOG"
 
 # First starts killed as the hook timeout kills them, by a signal to the ctx-start process group.
 # A stand-in ln on PATH and a pre-commit hook send it once each, when their trigger file exists.
@@ -305,20 +305,21 @@ if [ -f "$S/kill.commit" ]; then
 fi
 exec "\$(dirname "\$0")/pre-commit.real" "\$@"
 EOF
-REAL_LN=$(command -v ln)
+REAL_PY=$(python3 -c 'import sys; print(sys.executable)')
 mkdir -p "$S/shim"
-cat >"$S/shim/ln" <<EOF
+cat >"$S/shim/python3" <<EOF
 #!/bin/sh
-case "\$*" in *"/.agent-context")
+case "\$*" in *"/_ctx_links.py set "*)
   if [ -f "$S/kill.ln" ]; then
     read -r sig when <"$S/kill.ln"; rm -f "$S/kill.ln"
-    [ "\$when" = before ] || "$REAL_LN" "\$@"
+    [ "\$when" = before ] || "$REAL_PY" "\$@"
     kill -"\$sig" 0
   fi ;;
 esac
-exec "$REAL_LN" "\$@"
+exec "$REAL_PY" "\$@"
 EOF
-chmod +x "$CK/.githooks/pre-commit" "$S/shim/ln"
+chmod +x "$CK/.githooks/pre-commit" "$S/shim/python3"
+bnd() { python3 "$C/bin/_ctx_links.py" get "$1" worktree; }
 # kill_start <worktree> <sid> <signal> <before|after|commit>
 kill_start() {
   if [ "$4" = commit ]; then echo "$3" >"$S/kill.commit"; else echo "$3 $4" >"$S/kill.ln"; fi
@@ -332,7 +333,7 @@ resumed() {
   local d=$S/data/workspaces/$2/$3 o r st
   o=$(cd "$1" && "$C/bin/ctx-start" --session "$4" 2>&1); r=$?
   [ $r -eq 0 ] && [ "$(sed -n 1p <<<"$o")" = "ctx-start: $2/$3" ] || echo "rc=$r first=[$(sed -n 1p <<<"$o")]"
-  [ "$(readlink "$1/.agent-context")" = "$d" ] || echo "link=[$(readlink "$1/.agent-context")]"
+  [ "$(bnd "$1")" = "$d" ] || echo "binding=[$(bnd "$1")]"
   grep -qx "  - $4" "$d/HANDOFF.md" 2>/dev/null || echo "session-not-added"
   [ -z "$(grep -rlF '{{' "$S/data/workspaces/$2")" ] || echo "placeholders: $(grep -rlF '{{' "$S/data/workspaces/$2")"
   st=$(git -C "$S/data" status --porcelain -- "$5" | grep -vxF " M workspaces/$2/$3/HANDOFF.md")
@@ -342,14 +343,14 @@ resumed() {
 }
 leftover_dirs() { find "$S/data/.git" -maxdepth 1 -name 'ctx-init.*' -type d; }
 
-# SIGTERM after the context moved in but before the link. The rerun must not offer the same-name choices.
+# SIGTERM after the context moved in but before the binding. The rerun must not offer the same-name choices.
 git -C "$HOME/repo" worktree add -q -b k-term "$HOME/k-term" main
 pre=$(kill_start "$HOME/k-term" sid-kt TERM before)
 lastlog | grep -q ' antigravity fail rc=-15 ' && [ -f "$S/data/workspaces/repo/k-term/HANDOFF.md" ] \
-  && [ ! -L "$HOME/k-term/.agent-context" ] || pre="$pre state: $(lastlog)"
+  && [ -z "$(bnd "$HOME/k-term")" ] || pre="$pre state: $(lastlog)"
 errs=$(resumed "$HOME/k-term" repo k-term sid-kt workspaces/repo/k-term)
 if [ -z "$pre$errs" ]; then
-  ok "SIGTERM between moving the context in and linking it is finished by the next ctx-start"
+  ok "SIGTERM between moving the context in and binding it is finished by the next ctx-start"
 else bad "kill before link: $pre $errs"; fi
 
 # The same with SIGKILL, which also skips ctx-init's cleanup trap. A later first start removes the
@@ -367,25 +368,25 @@ git -C "$HOME/repo" worktree add -q -b k-next "$HOME/k-next" main
 [ "$(leftover_dirs)" = "$S/data/.git/ctx-init.recent" ] || errs="$errs temp-dirs=[$(leftover_dirs)]"
 rmdir "$S/data/.git/ctx-init.recent"
 if [ -z "$pre$errs" ]; then
-  ok "SIGKILL before the link is finished by the next ctx-start, and its hour-old temp dir is removed later"
+  ok "SIGKILL before the binding is finished by the next ctx-start, and its hour-old temp dir is removed later"
 else bad "sigkill before link: $pre $errs"; fi
 
-# SIGTERM right after the link in a new repository, before info/exclude, hook wiring, and the commit.
+# SIGTERM right after the binding in a new repository, before hook wiring and the commit.
 git init -q -b main "$HOME/k-new" && git -C "$HOME/k-new" commit -q --allow-empty -m init
 git -C "$HOME/k-new" worktree add -q -b w "$HOME/wt-k/w"
 pre=$(kill_start "$HOME/wt-k/w" sid-ka TERM after)
-lastlog | grep -q ' antigravity fail rc=-15 ' && [ -L "$HOME/wt-k/w/.agent-context" ] \
+lastlog | grep -q ' antigravity fail rc=-15 ' && [ -n "$(bnd "$HOME/wt-k/w")" ] \
   && [ -n "$(git -C "$S/data" status --porcelain -- workspaces/k-new)" ] || pre="$pre state: $(lastlog)"
 errs=$(resumed "$HOME/wt-k/w" k-new w sid-ka workspaces/k-new)
 if [ -z "$pre$errs" ]; then
-  ok "SIGTERM after the link of a new workspace is finished by the next ctx-start (excludes, commit)"
+  ok "SIGTERM after the binding of a new workspace is finished by the next ctx-start (commit)"
 else bad "kill after link: $pre $errs"; fi
 
 # SIGTERM inside the bootstrap commit of a new workspace, after git add. Files are left staged.
 git init -q -b main "$HOME/k-com" && git -C "$HOME/k-com" commit -q --allow-empty -m init
 git -C "$HOME/k-com" worktree add -q -b c "$HOME/wt-kc/c"
 pre=$(kill_start "$HOME/wt-kc/c" sid-kc TERM commit)
-lastlog | grep -q ' antigravity fail rc=-15 ' && [ -L "$HOME/wt-kc/c/.agent-context" ] \
+lastlog | grep -q ' antigravity fail rc=-15 ' && [ -n "$(bnd "$HOME/wt-kc/c")" ] \
   && git -C "$S/data" status --porcelain -- workspaces/k-com | grep -q '^A' || pre="$pre state: $(lastlog)"
 errs=$(resumed "$HOME/wt-kc/c" k-com c sid-kc workspaces/k-com)
 if [ -z "$pre$errs" ]; then
@@ -396,7 +397,7 @@ else bad "kill in commit: $pre $errs"; fi
 git init -q -b main "$HOME/k-com9" && git -C "$HOME/k-com9" commit -q --allow-empty -m init
 git -C "$HOME/k-com9" worktree add -q -b c9 "$HOME/wt-kc9/c9"
 pre=$(kill_start "$HOME/wt-kc9/c9" sid-kc9 KILL commit)
-lastlog | grep -q ' antigravity fail rc=-9 ' && [ -L "$HOME/wt-kc9/c9/.agent-context" ] \
+lastlog | grep -q ' antigravity fail rc=-9 ' && [ -n "$(bnd "$HOME/wt-kc9/c9")" ] \
   && [ -f "$S/data/.git/index.lock" ] || pre="$pre state: $(lastlog) lock=$([ -f "$S/data/.git/index.lock" ] && echo yes || echo no)"
 errs=$(resumed "$HOME/wt-kc9/c9" k-com9 c9 sid-kc9 workspaces/k-com9)
 left_locks=$(find "$S/data/.git" -maxdepth 1 -name '*.lock' ! -name 'ctx*.lock')
@@ -406,13 +407,13 @@ if [ -z "$pre$errs" ]; then
   ok "SIGKILL in the bootstrap commit clears stale index.lock and finishes on the next ctx-start"
 else bad "sigkill in commit: $pre $errs"; fi
 
-# SIGTERM before the link of a new workspace. The rerun finishes from the marker and commits the
+# SIGTERM before the binding of a new workspace. The rerun finishes from the marker and commits the
 # workspace files, skipping an ignored one that git add would refuse.
 git init -q -b main "$HOME/k-nb" && git -C "$HOME/k-nb" commit -q --allow-empty -m init
 git -C "$HOME/k-nb" worktree add -q -b b "$HOME/wt-kb/b"
 pre=$(kill_start "$HOME/wt-kb/b" sid-kb TERM before)
 lastlog | grep -q ' antigravity fail rc=-15 ' && [ -f "$S/data/workspaces/k-nb/b/HANDOFF.md" ] \
-  && [ ! -L "$HOME/wt-kb/b/.agent-context" ] || pre="$pre state: $(lastlog)"
+  && [ -z "$(bnd "$HOME/wt-kb/b")" ] || pre="$pre state: $(lastlog)"
 echo '*~' >> "$S/data/.git/info/exclude" && echo bak > "$S/data/workspaces/k-nb/AGENTS.md~"
 errs=$(resumed "$HOME/wt-kb/b" k-nb b sid-kb workspaces/k-nb)
 if [ -z "$pre$errs" ]; then
@@ -465,7 +466,7 @@ if [ $rc -eq 0 ] && [ "$out" = "$OFF" ] && [ "$direct" = "$OFF" ] && [ "$(wc -l 
 hkt claude "$(std sid-t2 "$WT")"
 if [ $rc -eq 0 ] && [ "$(sed -n 1p <<<"$out")" = "[z-agent turn] End every reply, even a trivial one, with this exact last line: z-agent: on repo/wt-a" ] \
    && [ "$(sed -n 2p <<<"$out")" = "Unless the reply is trivial, check it against these." ] \
-   && grep -q '^- TODO: no open items in \.agent-context/TODO\.md\. Write the task there before the first file edit' <<<"$out" \
+   && grep -qF -- "- TODO: no open items in $TODO. Write the task there before the first file edit" <<<"$out" \
    && ! grep -q 'Goal:' <<<"$out"; then
   ok "turn hook shows an empty TODO and no goal line without strategy"; else bad "turn todo-only rc=$rc [$out] $(cat "$S/hook.err")"; fi
 
@@ -481,7 +482,7 @@ hkt codex "$(std sid-t3 "$WT")"
 if [ $rc -eq 0 ] && grep -q '^- Goal: metrics G1\. Stay within the focus below' <<<"$out" \
    && grep -qx '  1\. G1 first goal' <<<"$out" && grep -qx '  - G3 third' <<<"$out" \
    && ! grep -q 'G4\|detail' <<<"$out" \
-   && grep -qx -- '- TODO: 2 open in .agent-context/TODO.md, next "T1 first task". Add new work there before its first file edit.' <<<"$out" \
+   && grep -qxF -- "- TODO: 2 open in $TODO, next \"T1 first task\". Add new work there before its first file edit." <<<"$out" \
    && [ "$(nbytes "$out")" -le 1000 ]; then
   ok "turn hook shows goal, three focus lines, and the next open TODO ($(nbytes "$out") bytes)"; else bad "turn full rc=$rc [$out]"; fi
 

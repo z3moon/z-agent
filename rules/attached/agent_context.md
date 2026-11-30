@@ -29,7 +29,7 @@ Dir mode applies to directories outside a linked worktree where the user enabled
   When the user asks to disable agent-context in this directory, use the `/z-ctx-off` skill.
 - Once bound, `ctx-start` prints `Topic for this session: <topic>`. Pass `--topic <topic>` to every subsequent `ctx-*` command.
 - A session that proceeded without a topic stays unattached. Later `ctx-start` runs print `ctx-start: skip`, and `ctx-*` commands that need a topic stop. If the user later asks to attach, run `ctx-start --session <conversation ID> --topic <topic>`.
-- Read `.agent-context/` in this protocol as `.agent-context/<topic>/`. Edit context files only under that directory.
+- Edit context files only under the context directory printed by `ctx-start` (the path containing `HANDOFF.md`).
 - If you forget the active topic, run `ctx-status` without `--topic`. It prints the topic bound to the session ID (or the sole topic) and its path. If a `ctx-*` command stops because it cannot determine the topic, ask the user instead of guessing.
 - If `ctx-save` reports unsaved changes in another topic, follow its message; ignore files this session did not edit.
 
@@ -37,14 +37,14 @@ Dir mode applies to directories outside a linked worktree where the user enabled
 
 - Keep `HANDOFF.md` up to date continuously. Update it **during the session, not at the end**:
   (1) whenever you reach a verified conclusion, (2) right before a long build or test run, and (3) whenever a design decision changes.
-- Keep narrative out of `HANDOFF.md`. Put narrative, rationale, and failure logs in `.agent-context/history/` and link to them from `HANDOFF.md`. Use one history file per day (`YYYY-MM-DD-<slug>.md`) and append on the same day.
+- Keep narrative out of `HANDOFF.md`. Put narrative, rationale, and failure logs in `history/` under the active context directory and link to them from `HANDOFF.md`. Use one history file per day (`YYYY-MM-DD-<slug>.md`) and append on the same day.
 - Before writing to `history/`, read the history section of `~/.config/z-agent/.code/AGENTS.md`
   (H1 summary, `## ✓ Decision: D<n> <title>` / `## ✗ Dead End:` markers, verbatim quotes of user instructions).
 - Before the first file edit of any new work, add it to `TODO.md` (one line is enough for a small fix) and work from that list. Mark items `[x]` with the commit hash when done, and add follow-ups as you find them.
 - Keep `TODO.md` as a list only. Each item exists in one file at a time.
 - When a `[z-agent turn]` reminder includes a goal or TODO state, check non-trivial replies against them before answering.
 - The workspace backlog is one file per item in the workspace `_backlog/`. When starting an item, move it into this context with `~/.config/z-agent/.code/bin/ctx-backlog take B<n>`.
-- Put working files worth keeping (repro/benchmark/verification scripts, data backing conclusions, reverted patches, reports, drafts) in `.agent-context/workfiles/` and link them from `history/` or `HANDOFF.md`. Everything in `workfiles/` is committed; keep throwaway scratch in `/tmp`, and exclude compiled outputs, one-command reproducible output, plain repo copies, and files over 5MB.
+- Put working files worth keeping (repro/benchmark/verification scripts, data backing conclusions, reverted patches, reports, drafts) in `workfiles/` under the active context directory and link them from `history/` or `HANDOFF.md`. Everything in `workfiles/` is committed; keep throwaway scratch in `/tmp`, and exclude compiled outputs, one-command reproducible output, plain repo copies, and files over 5MB.
 - If a `## ✗ Dead End:` also occurred on another branch or reflects a recurring environment/tool fact, propose promoting it to a workspace lesson (`_lessons/`). Follow the lessons section of `~/.config/z-agent/.code/AGENTS.md`, and do not write a lesson without user approval.
 - Save context changes only with `~/.config/z-agent/.code/bin/ctx-save`. Never assemble raw git commands for the context repo.
 - Full rules live in `~/.config/z-agent/.code/AGENTS.md`. Read it when needed.

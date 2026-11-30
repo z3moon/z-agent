@@ -54,15 +54,16 @@ MODE=""
 if ctx_is_linked_worktree; then
   [ -z "$TOPIC" ] || die "worktrees do not use topics (--topic $TOPIC): $PWD"
   [ "$NO_TOPIC" -eq 0 ] || die "worktrees do not use topics (--no-topic): $PWD"
-  WLINK="$(ctx_worktree_root)/.agent-context"
+  WROOT="$(ctx_worktree_root)"
+  WLINK_TARGET="$(ctx_link_get "$WROOT" worktree)"
   INIT=""
   RESOLVED=""
   INIT_EXISTING="$EXISTING"
-  if [ ! -e "$WLINK" ]; then
+  if [ -z "$WLINK_TARGET" ] || [ ! -d "$WLINK_TARGET" ]; then
     # Ask the user on a same-name worktree context (B5) or an archived context of this checkout.
     # Let ctx-init fail on topic or non-context collisions, or finish this checkout's interrupted bootstrap.
     KIND="" ARCH=""
-    if [ -z "$EXISTING" ] && [ ! -L "$WLINK" ]; then
+    if [ -z "$EXISTING" ] && [ -z "$WLINK_TARGET" ]; then
       KIND="$( (ctx_resolve && ctx_same_name "$CTX_DIR" "$CTX_WORKTREE") 2>/dev/null)"
       [ -n "$KIND" ] || ARCH="$( (ctx_resolve && ctx_archived "$CTX_WS_DIR" "$CTX_BRANCH_DIR" "$CTX_WORKTREE") 2>/dev/null)"
     fi
@@ -77,7 +78,7 @@ if ctx_is_linked_worktree; then
     ctx_resolve
     RESOLVED=1
     if [ -f "$(ctx_pending_path "$CTX_WS" "$CTX_BRANCH_DIR")" ] \
-        && [ "$(cd "$WLINK" 2>/dev/null && pwd -P)" = "$(cd "$CTX_DIR" 2>/dev/null && pwd -P)" ]; then
+        && [ "$(cd "$WLINK_TARGET" 2>/dev/null && pwd -P)" = "$(cd "$CTX_DIR" 2>/dev/null && pwd -P)" ]; then
       # The first start was killed before its bootstrap commit, for example by the hook timeout.
       INIT=1
       INIT_EXISTING=""
@@ -88,13 +89,14 @@ if ctx_is_linked_worktree; then
     exit 1
   fi
   [ -n "$RESOLVED" ] && [ -z "$INIT" ] || ctx_resolve
+  [ -z "$INIT" ] || WLINK_TARGET="$(ctx_link_get "$CTX_WORKTREE" worktree)"
   if [ "$MODE" = existing ]; then
     H="$CTX_DIR/HANDOFF.md"
     SAME="$(printf '%s\t' "$CTX_DIR" "$(ctx_fm_get "$H" branch)" "$(ctx_fm_get "$H" status)" "$(ctx_fm_get "$H" updated)" \
       "$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD 2>/dev/null)" "$CTX_WORKTREE" \
       "$(ctx_free_name "$CTX_WS_DIR" "$(basename "$CTX_WORKTREE")")" "$CTX_WS" "$CTX_BRANCH_DIR")"
-    # No context link exists yet, so pass the workspace dir for lesson checks.
-    SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WS_DIR" CTX_DIR="$CTX_WS_DIR"
+    # No context binding exists yet, so pass the workspace dir for lesson checks.
+    SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="" CTX_DIR="$CTX_WS_DIR"
   elif [ "$MODE" = archived ]; then
     # First line is the checkout, then one line per matching archive.
     SAME="$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD 2>/dev/null)"$'\t'"$CTX_WORKTREE"
@@ -102,9 +104,9 @@ if ctx_is_linked_worktree; then
       SAME="$SAME"$'\n'"$(printf '%s\t' "$d" "$(ctx_fm_get "$d/HANDOFF.md" branch)" "$(ctx_fm_get "$d/HANDOFF.md" status)" \
         "$(ctx_fm_get "$d/HANDOFF.md" updated)")"
     done <<<"$ARCH"
-    SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WS_DIR" CTX_DIR="$CTX_WS_DIR"
+    SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="" CTX_DIR="$CTX_WS_DIR"
   else
-    MODE=worktree SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$CTX_WORKTREE/.agent-context"
+    MODE=worktree SID="$SESSION" NAME="$CTX_WS/$CTX_BRANCH_DIR" LINK="$WLINK_TARGET"
   fi
 elif [ -n "$CTX_GIT_DUBIOUS" ]; then
   printf 'ctx-start: warning (git refused repository due to dubious ownership, not attached)\n'
@@ -114,7 +116,7 @@ elif [ -n "$CTX_GIT_DUBIOUS" ]; then
 else
   # Skip directories without dir mode enabled (including bare repos and inside .git).
   ROOT="$(ctx_dir_root 2>/dev/null)" || ROOT=""
-  if [ -z "$ROOT" ] || { [ ! -L "$ROOT/.agent-context" ] && [ ! -e "$ROOT/.agent-context" ]; }; then
+  if [ -z "$ROOT" ] || ! ctx_link_has "$ROOT" dir; then
     if [ -n "$ROOT" ] && ctx_has_ancestor_link "$ROOT" && ctx_ancestors warn "$ROOT" "$PWD"; then
       exit 0
     fi
@@ -150,7 +152,7 @@ else
   esac
   if [ -z "$TARGET" ]; then
     TABLE="$(ctx_topic table "$CTX_WS_DIR" "$SID")" || exit 1
-    MODE=choose NAME="$CTX_WS" LINK="$CTX_ROOT/.agent-context" CTX_DIR="$CTX_WS_DIR"
+    MODE=choose NAME="$CTX_WS" LINK="" CTX_DIR="$CTX_WS_DIR"
   else
     if [ -n "$ENV_SID" ] && [ "$ENV_SID" != "$SID" ]; then
       # Subsequent ctx-* calls check ENV_SID, so verify upfront that ENV_SID will not conflict after binding.
@@ -161,7 +163,7 @@ else
       # Scope status to the old topic so dirty files in sibling topics do not trigger a save.
       DIRTY="$(git -C "$CTX_DATA" --no-optional-locks status --porcelain -uall -- "workspaces/$CTX_WS/$REBIND_FROM" 2>/dev/null || true)"
       REBIND_INFO="$(printf '%s\t%s' "$REBIND_FROM" "$CTX_WS")"
-      MODE=rebind NAME="$CTX_WS" LINK="$CTX_ROOT/.agent-context" CTX_DIR="$CTX_WS_DIR"
+      MODE=rebind NAME="$CTX_WS" LINK="" CTX_DIR="$CTX_WS_DIR"
     else
       if [ -f "$(ctx_pending_path "$CTX_WS" "$TARGET")" ]; then
         if ! INIT_OUT="$(CTX_NO_STANDALONE_WARN=1 "$CTX_BIN/ctx-init" --on --topic "$TARGET" 2>&1)"; then
@@ -170,7 +172,7 @@ else
         fi
       fi
       for f in "$NT" "$NT_ENV"; do [ -z "$f" ] || rm -f "$f"; done
-      MODE=dir NAME="$CTX_WS/$TARGET" LINK="$CTX_ROOT/.agent-context/$TARGET" CTX_DIR="$CTX_WS_DIR/$TARGET"
+      MODE=dir NAME="$CTX_WS/$TARGET" LINK="" CTX_DIR="$CTX_WS_DIR/$TARGET"
     fi
   fi
 fi
@@ -178,11 +180,19 @@ fi
 STANDALONE_REMOTE="$(ctx_standalone_remote || true)"
 
 exec python3 - "$CTX_BIN" "$SID" "$BUDGET_BYTES" "$BUDGET_LINES" "$NAME" "$LINK" "$CTX_DIR" "$CTX_STRATEGY" \
-    "$INIT_OUT" "$MODE" "$TARGET" "$TABLE" "$SAME" "$REBIND_INFO" "$DIRTY" "$STANDALONE_REMOTE" <<'PY'
+    "$INIT_OUT" "$MODE" "$TARGET" "$TABLE" "$SAME" "$REBIND_INFO" "$DIRTY" "$STANDALONE_REMOTE" \
+    "${CTX_WORKTREE-}" "${CTX_WS-}" <<'PY'
 import hashlib, os, re, subprocess, sys, tempfile, time
 (bin_dir, sid, budget_b, budget_l, name, link, ctx_dir, strategy, init, mode,
- topic, table, same, rebind_info, dirty, standalone_remote) = sys.argv[1:17]
+ topic, table, same, rebind_info, dirty, standalone_remote, worktree, ws_name) = sys.argv[1:19]
 budget_b, budget_l = int(budget_b), int(budget_l)
+if mode == "worktree" and worktree and link:
+    sys.path.insert(0, bin_dir)
+    import _ctx_links  # noqa: E402
+    try:
+        _ctx_links.rekey_moved(worktree, ws_name, ctx_dir)
+    except (OSError, RuntimeError, ValueError):
+        pass
 
 
 def run(script, *args, env=None):
@@ -251,14 +261,11 @@ finally:
         except OSError:
             pass
 
-# Prefer the symlink path so tools that restrict reads outside the workspace can open files cleanly.
-# Fall back to the resolved path when the symlink points somewhere else.
-base, warn = link, ""
+# Always display the resolved context directory directly. Warn if a worktree binding points elsewhere.
+base, warn = ctx_dir, ""
 code_dir = os.path.dirname(bin_dir)
-if os.path.realpath(link) != os.path.realpath(ctx_dir):
-    base = ctx_dir
-    target = os.readlink(link) if os.path.islink(link) else "a non-symlink directory"
-    warn = "⚠ %s points to %s. Paths below use the resolved context. Notify the user.\n" % (link, target)
+if link and os.path.realpath(link) != os.path.realpath(ctx_dir):
+    warn = "⚠ local binding points to %s instead of %s. Paths below use the resolved context. Notify the user.\n" % (link, ctx_dir)
 if standalone_remote:
     warn += ("⚠ Context is stored in the code repo (%s), which has git remote %s. "
              "Private context commits could be pushed there. Separate it with: %s/ctx-setup --context <path>\n"
@@ -318,7 +325,7 @@ elif mode == "existing":
             % (name, "same branch" if ebranch == cbranch else "different branch")]
     head.append("Existing context: %s (branch %s, status %s, updated %s)\n"
                 % (edir, ebranch or "?", estatus or "?", eupdated or "?"))
-    head.append("Current worktree: %s (branch %s). No link exists, so nothing was written.\n" % (wt, cbranch or "?"))
+    head.append("Current worktree: %s (branch %s). No binding exists, so nothing was written.\n" % (wt, cbranch or "?"))
     head.append("Next: ask the user to choose one of the three options below and run its command.\n")
     choices = {
         "continue": "Continue here: %s --existing continue" % start,
@@ -339,7 +346,7 @@ elif mode == "archived":
         adir, abranch, astatus, aupdated = (r + [""] * 4)[:4]
         head.append("Archived context: %s (branch %s, status %s, updated %s)\n"
                     % (adir, abranch or "?", astatus or "?", aupdated or "?"))
-    head.append("Current worktree: %s (branch %s). No link exists, so nothing was written.\n" % (wt, cbranch or "?"))
+    head.append("Current worktree: %s (branch %s). No binding exists, so nothing was written.\n" % (wt, cbranch or "?"))
     head.append("Next: ask the user whether to start a fresh context here (Yes / No).\n")
     head.append("  Yes: run %s --existing fresh\n" % start)
     head.append("  No : run nothing. The archived context stays in _archive/ with its history.\n")

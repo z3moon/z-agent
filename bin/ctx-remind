@@ -13,16 +13,17 @@ RES="$( (
   ctx_resolve_ctx >/dev/null 2>&1 || exit
   on=""
   if [ "$CTX_MODE" = worktree ]; then
-    [ -e "$CTX_WORKTREE/.agent-context" ] && on=1
+    wt_target="$(ctx_link_get "$CTX_WORKTREE" worktree)"
+    [ -n "$wt_target" ] && [ -d "$wt_target" ] && on=1
   else
     [ "$(ctx_topic pick "$CTX_WS_DIR" "" "$(ctx_session_id)")" = "$CTX_TOPIC" ] && on=1
   fi
-  printf '%s\n.agent-context/%sTODO.md\n%s\n%s' "$CTX_DIR" "${CTX_TOPIC:+$CTX_TOPIC/}" "$on" "$CTX_WS_DIR"
+  printf '%s\n%s\n%s' "$CTX_DIR" "$on" "$CTX_WS_DIR"
 ) 2>/dev/null || true)"
 
 if [ -z "$RES" ] && [ -n "$CTX_DATA" ]; then
   WS_FALLBACK="$( (ctx_resolve_ws "" >/dev/null 2>&1 && printf '%s' "$CTX_WS_DIR") 2>/dev/null || true)"
-  [ -z "$WS_FALLBACK" ] || RES=$'\n\n\n'"$WS_FALLBACK"
+  [ -z "$WS_FALLBACK" ] || RES=$'\n\n'"$WS_FALLBACK"
 fi
 
 exec python3 - "$CTX_BIN" "$RES" "$CTX_STRATEGY" <<'PY'
@@ -31,7 +32,7 @@ import re
 import sys
 
 bin_dir, res, strategy_dir = sys.argv[1:4]
-ctx_dir, todo_label, attached, ws_dir = (res.split("\n", 3) + ["", "", "", ""])[:4]
+ctx_dir, attached, ws_dir = (res.split("\n", 2) + ["", "", ""])[:3]
 sys.path.insert(0, bin_dir)
 import _ctx_lang  # noqa: E402
 import _ctx_strategy  # noqa: E402
@@ -89,6 +90,7 @@ if has_str:
         out.append("- Goal: stay within %s." % where)
     out += ["  " + clip(l) for l in focus]
 if has_ctx:
+    todo_label = short(os.path.join(ctx_dir, "TODO.md"))
     opened, _ = _ctx_todo.scan(os.path.join(ctx_dir, "TODO.md"))
     if opened:
         # Drop the trailing link so only the task text remains.

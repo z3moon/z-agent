@@ -662,9 +662,24 @@ ctx_match_handoff() {
   return 0
 }
 
+# Local out-of-tree binding registry for worktree and dir-mode contexts (never committed).
+ctx_links_file() {
+  printf '%s/.local/state/z-agent/links.json\n' "$HOME"
+}
+
+ctx_link_get() {
+  [ -f "$(ctx_links_file)" ] || return 0
+  python3 "$CTX_BIN/_ctx_links.py" get "$@" 2>/dev/null || true
+}
+
+ctx_link_has() {
+  [ -f "$(ctx_links_file)" ] || return 1
+  python3 "$CTX_BIN/_ctx_links.py" has "$@" 2>/dev/null
+}
+
 # Populate CTX_WS, CTX_BRANCH_DIR, CTX_WS_DIR, CTX_DIR, CTX_WORKTREE, and CTX_MAIN_REPO for a linked worktree.
 ctx_resolve() {
-  local out gitdir rest common base link t n parent pws wsr d dn pf
+  local out gitdir rest common base t n parent pws wsr d dn pf need_link="" lf lf_body=""
   local has_kept="" host="" real="" cur="" best="" best_score=0 best_num=0 score num
   out="$(git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel 2>/dev/null)" \
     || die "not a linked worktree: $PWD
@@ -684,10 +699,28 @@ ctx_resolve() {
   base="$(basename "$CTX_WORKTREE")"
   CTX_BRANCH_DIR="$base"
   CTX_WS_DIR="$CTX_WS_ROOT/$CTX_WS"
-  link="$CTX_WORKTREE/.agent-context"
-  if [ -L "$link" ]; then
-    t="$(readlink "$link")"
-    case "$t" in /*) ;; *) t="$CTX_WORKTREE/$t" ;; esac
+  # Skip Python lookup on the common path when no kept <base>-N context or pending bootstrap exists.
+  ctx_is_ascii_id "$base" || need_link=1
+  if [ -z "$need_link" ] && [ -d "$CTX_WS_DIR" ]; then
+    for d in "$CTX_WS_DIR/$base"-*; do
+      [ -f "$d/HANDOFF.md" ] && { need_link=1; break; }
+    done
+  fi
+  if [ -z "$need_link" ] && [ -d "$CTX_DATA/.git/ctx-pending/$CTX_WS" ]; then
+    for pf in "$CTX_DATA/.git/ctx-pending/$CTX_WS/$base" "$CTX_DATA/.git/ctx-pending/$CTX_WS/$base"-*; do
+      [ -f "$pf" ] && { need_link=1; break; }
+    done
+  fi
+  if [ -z "$need_link" ]; then
+    lf="$(ctx_links_file)"
+    if [ -f "$lf" ] && [ -r "$lf" ]; then
+      lf_body="$(<"$lf")"
+      case "$lf_body" in *"/$base-"*) need_link=1 ;; esac
+    fi
+  fi
+  if [ -n "$need_link" ]; then
+  t="$(ctx_link_get "$CTX_WORKTREE" worktree)"
+  if [ -n "$t" ]; then
     t="${t%/}"
     n="${t##*/}"
     if ctx_is_kept_name "$n" "$base"; then
@@ -697,10 +730,10 @@ ctx_resolve() {
       if [ -d "$parent" ]; then
         if [ -n "$wsr" ] && [ "$(cd "$parent" 2>/dev/null && pwd -P)" = "$wsr" ]; then
           CTX_BRANCH_DIR="$n"
-        elif [ ! -e "$link" ]; then
-          die "broken link $link points to $(readlink "$link") ($n), which does not match workspace $CTX_WS.
+        elif [ ! -d "$t" ]; then
+          die "broken binding for $CTX_WORKTREE points to $t ($n), which does not match workspace $CTX_WS.
   Leaving it untouched instead of redirecting to $base.
-  Remove $link and run ctx-start again if you want to reattach."
+  Run ctx-init --prune and ctx-start again if you want to reattach."
         fi
       else
         # Old parent disappeared (for example after moving the data repo), so match by workspace name.
@@ -708,13 +741,13 @@ ctx_resolve() {
         if [ "$pws" = "$CTX_WS" ]; then
           CTX_BRANCH_DIR="$n"
         else
-          die "broken link $link points to $(readlink "$link") ($n), which does not match workspace $CTX_WS.
+          die "broken binding for $CTX_WORKTREE points to $t ($n), which does not match workspace $CTX_WS.
   Leaving it untouched instead of redirecting to $base.
-  Remove $link and run ctx-start again if you want to reattach."
+  Run ctx-init --prune and ctx-start again if you want to reattach."
         fi
       fi
     fi
-  elif [ ! -e "$link" ] && [ -d "$CTX_WS_DIR" ]; then
+  elif [ -d "$CTX_WS_DIR" ]; then
     # Resume this checkout's unfinished bootstrap before scoring kept HANDOFFs.
     for d in "$CTX_WS_DIR/$base" "$CTX_WS_DIR/$base"-*; do
       [ -f "$d/HANDOFF.md" ] || continue
@@ -733,7 +766,7 @@ ctx_resolve() {
     if [ -n "$best" ]; then
       CTX_BRANCH_DIR="$best"
     else
-      # Without a symlink, look up kept <name>-N contexts from HANDOFF so git clean -fdx does not hide them.
+      # Without a local binding, look up kept <name>-N contexts from HANDOFF.
       for d in "$CTX_WS_DIR/$base"-*; do
         [ -f "$d/HANDOFF.md" ] || continue
         if ctx_is_kept_name "${d##*/}" "$base"; then
@@ -767,6 +800,7 @@ ctx_resolve() {
         [ -z "$best" ] || CTX_BRANCH_DIR="$best"
       fi
     fi
+  fi
   fi
   CTX_DIR="$CTX_WS_DIR/$CTX_BRANCH_DIR"
 }
@@ -819,39 +853,31 @@ ctx_archived() {
   return 0
 }
 
-# Target directory for .agent-context in dir mode (repo root for git, current directory otherwise).
+# Target directory for dir mode (repo root for git, current directory otherwise).
 ctx_dir_root() {
   git rev-parse --show-toplevel 2>/dev/null && return 0
   ! git rev-parse --path-format=absolute --git-dir >/dev/null 2>&1 || die "git directory without a working tree (bare repo or inside .git): $PWD"
   pwd -P
 }
 
-# Fast check for any symlinked .agent-context directory above $1 so plain skips avoid Python startup.
+# Fast check for any active local binding above $1 so plain skips avoid Python startup when links.json is absent.
 ctx_has_ancestor_link() {
-  local p
-  p="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
-  while [ -n "$p" ] && [ "$p" != "/" ]; do
-    p="${p%/*}"
-    [ -n "$p" ] || p="/"
-    if [ -L "$p/.agent-context" ] && [ -d "$p/.agent-context" ]; then
-      return 0
-    fi
-    [ "$p" != "/" ] || break
-  done
-  return 1
+  [ -f "$(ctx_links_file)" ] && python3 "$CTX_BIN/_ctx_links.py" has-ancestor "$1" 2>/dev/null
 }
 
-# Walk ancestors above $2 for active .agent-context links (mode "warn" for ctx-start, "on" for ctx-init --on).
+# Walk ancestors above $2 for active local bindings (mode "warn" for ctx-start, "on" for ctx-init --on).
 ctx_ancestors() {
   python3 - "$CTX_BIN" "$CTX_WS_ROOT" "$@" <<'PY'
-import os, sys
+import os, sys, unicodedata
 
 bin_dir, ws_root, mode, start_dir, cur_dir = sys.argv[1:6]
 sys.path.insert(0, bin_dir)
+import _ctx_links  # noqa: E402
 import _ctx_strategy  # noqa: E402
 ws_root_real = os.path.realpath(ws_root)
 home = os.path.realpath(os.path.expanduser("~"))
 cur_real = os.path.realpath(cur_dir)
+links = _ctx_links.load_links_quiet()
 
 
 def short(p):
@@ -897,13 +923,13 @@ while True:
     if parent == p:
         break
     p = parent
-    link = os.path.join(p, ".agent-context")
-    if not (os.path.islink(link) and os.path.isdir(link)):
+    entry = links.get(unicodedata.normalize("NFC", p))
+    if not entry or not os.path.isdir(entry["target"]):
         continue
-    target = os.path.realpath(link)
-    if os.path.isfile(os.path.join(target, "HANDOFF.md")):
+    target = os.path.realpath(entry["target"])
+    if entry["mode"] == "worktree" and os.path.isfile(os.path.join(target, "HANDOFF.md")):
         kind = "worktree"
-    elif os.path.isfile(os.path.join(target, "workspace.json")) or os.path.dirname(target) == ws_root_real:
+    elif entry["mode"] == "dir" and (os.path.isfile(os.path.join(target, "workspace.json")) or os.path.dirname(target) == ws_root_real):
         kind = "dir mode"
     else:
         continue
@@ -1121,20 +1147,21 @@ sys.exit("ctx: cannot determine topic (%s, %d topics). Pass --topic or ask the u
 PY
 }
 
-# Resolve an enabled dir-mode directory only when .agent-context points to its own workspace.
+# Resolve an enabled dir-mode directory only when its local binding points to its own workspace.
 ctx_resolve_dir_on() {
-  local root
+  local root target="${1-}"
   [ -z "${CTX_GIT_DUBIOUS-}" ] || die "git refused repository due to dubious ownership: $PWD
 $CTX_GIT_DUBIOUS"
   root="$(ctx_dir_root)" || exit 1
-  [ -L "$root/.agent-context" ] || [ -e "$root/.agent-context" ] || die "not a linked worktree: $PWD
+  [ -n "$target" ] || target="$(ctx_link_get "$root" dir)"
+  [ -n "$target" ] || die "not a linked worktree: $PWD
   agent-context is only used in git worktrees and user-enabled directories."
   ctx_resolve_dir
-  # Stop on mismatched symlinks because we cannot tell what context the session has been reading.
-  [ -L "$CTX_ROOT/.agent-context" ] && [ -d "$CTX_WS_DIR" ] \
-    && [ "$(cd "$CTX_ROOT/.agent-context" 2>/dev/null && pwd -P)" = "$(cd "$CTX_WS_DIR" && pwd -P)" ] \
-    || die "$CTX_ROOT/.agent-context does not point to this directory's workspace.
-  link $(readlink "$CTX_ROOT/.agent-context" || echo '(not a symlink)'), workspace $CTX_WS_DIR. Notify the user."
+  # Stop on mismatched bindings so context never redirects silently.
+  [ -d "$CTX_WS_DIR" ] && [ -d "$target" ] \
+    && [ "$(cd "$target" 2>/dev/null && pwd -P)" = "$(cd "$CTX_WS_DIR" && pwd -P)" ] \
+    || die "$CTX_ROOT dir-mode binding does not point to this directory's workspace.
+  binding $target, workspace $CTX_WS_DIR. Notify the user."
   CTX_CHECKOUT=""
   [ -z "$CTX_GIT" ] || CTX_CHECKOUT="$CTX_ROOT"
 }
@@ -1163,7 +1190,7 @@ ctx_resolve_ctx() {
 
 # Resolve workspace for linked worktrees, dir mode, or git checkouts with an existing workspace.
 ctx_resolve_ws() {
-  local root
+  local root target
   if [ -n "${1-}" ] || ctx_is_linked_worktree; then
     ctx_resolve_ctx "${1-}"
     return 0
@@ -1171,8 +1198,9 @@ ctx_resolve_ws() {
   [ -z "${CTX_GIT_DUBIOUS-}" ] || die "git refused repository due to dubious ownership: $PWD
 $CTX_GIT_DUBIOUS"
   root="$(ctx_dir_root)" || exit 1
-  if [ -L "$root/.agent-context" ] || [ -e "$root/.agent-context" ]; then
-    ctx_resolve_dir_on
+  target="$(ctx_link_get "$root" dir)"
+  if [ -n "$target" ]; then
+    ctx_resolve_dir_on "$target"
     CTX_MODE=dir CTX_TOPIC=""
     return 0
   fi

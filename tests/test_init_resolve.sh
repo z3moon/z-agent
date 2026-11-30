@@ -37,8 +37,9 @@ for wt in "$S/wt/wt-a" "$S/repo/.claude/worktrees/wt-b" "$S/codex/worktrees/1234
   name=$(basename "$wt")
   git -C "$S/repo" worktree add -q -b "$name" "$wt" main
   out=$(cd "$wt" && "$BIN/ctx-init" 2>&1); rc=$?
-  if [ $rc -eq 0 ] && [ -f "$wt/.agent-context/HANDOFF.md" ] \
-     && [ "$(cd "$wt/.agent-context" && pwd -P)" = "$Z_AGENT_CONTEXT/workspaces/repo/$name" ]; then
+  if [ $rc -eq 0 ] && [ -f "$Z_AGENT_CONTEXT/workspaces/repo/$name/HANDOFF.md" ] \
+     && [ "$(python3 "$BIN/_ctx_links.py" get "$wt" worktree)" = "$Z_AGENT_CONTEXT/workspaces/repo/$name" ] \
+     && [ ! -e "$wt/.agent-context" ] && [ ! -L "$wt/.agent-context" ]; then
     ok "ctx-init $wt"; else bad "ctx-init $wt rc=$rc $out"; fi
 done
 
@@ -72,10 +73,10 @@ out=$(cd "$S/wt/wt-a" && Z_AGENT_STRATEGY=$S/strategy "$BIN/ctx-status" 2>&1); r
 if [ $rc -eq 0 ] && grep -q 'KR1 test' <<<"$out" && grep -q 'metrics is empty' <<<"$out"; then
   ok "ctx-status reads strategy layer and flags empty metrics"; else bad "with strategy rc=$rc $out"; fi
 
-printf '\n## ★ Impact: x\n\n- KR: hygiene\n- Change: Measured — done\n- Evidence: PR #1\n' >> "$S/repo/.claude/worktrees/wt-b/.agent-context/history/2026-01-01-x.md"
+printf '\n## ★ Impact: x\n\n- KR: hygiene\n- Change: Measured — done\n- Evidence: PR #1\n' >> "$Z_AGENT_CONTEXT/workspaces/repo/wt-b/history/2026-01-01-x.md"
 out=$(cd /tmp && "$BIN/ctx-archive" -w repo wt-b --merged 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ -d "$Z_AGENT_CONTEXT/workspaces/repo/_archive/wt-b" ] \
-   && [ ! -e "$S/repo/.claude/worktrees/wt-b/.git" ] && [ ! -L "$S/repo/.claude/worktrees/wt-b/.agent-context" ]; then
+   && [ ! -e "$S/repo/.claude/worktrees/wt-b/.git" ] && [ -z "$(python3 "$BIN/_ctx_links.py" get "$S/repo/.claude/worktrees/wt-b" worktree)" ]; then
   ok "ctx-archive detaches nested worktree"; else bad "ctx-archive rc=$rc $out"; fi
 
 # Unrecognized main branch stops and asks for --main-branch.
@@ -83,10 +84,11 @@ git init -q -b trunk "$S/other" && git -C "$S/other" commit -q --allow-empty -m 
 git -C "$S/other" worktree add -q -b feat "$S/elsewhere/feat" trunk
 out=$(cd "$S/elsewhere/feat" && "$BIN/ctx-init" 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -q -- '--main-branch' <<<"$out" \
-   && [ ! -e "$Z_AGENT_CONTEXT/workspaces/other" ] && [ ! -e "$S/elsewhere/feat/.agent-context" ]; then
+   && [ ! -e "$Z_AGENT_CONTEXT/workspaces/other" ] && [ -z "$(python3 "$BIN/_ctx_links.py" get "$S/elsewhere/feat" worktree)" ]; then
   ok "prompts for --main-branch when undetectable"; else bad "main branch prompt rc=$rc $out"; fi
 out=$(cd "$S/elsewhere/feat" && "$BIN/ctx-init" --main-branch trunk 2>&1); rc=$?
-if [ $rc -eq 0 ] && [ -f "$S/elsewhere/feat/.agent-context/HANDOFF.md" ] \
+if [ $rc -eq 0 ] && [ -f "$Z_AGENT_CONTEXT/workspaces/other/feat/HANDOFF.md" ] \
+   && [ "$(python3 "$BIN/_ctx_links.py" get "$S/elsewhere/feat" worktree)" = "$Z_AGENT_CONTEXT/workspaces/other/feat" ] \
    && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != {"path": "~/other", "main_branch": "trunk"})' \
         "$Z_AGENT_CONTEXT/workspaces/other/workspace.json" \
    && [ -z "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/other)" ]; then
@@ -101,7 +103,7 @@ if [ $rc -eq 0 ] && grep -qF '"main_branch": "trunk"' "$Z_AGENT_CONTEXT/workspac
 git clone -q --bare "$S/repo" "$S/bare.git"
 git --git-dir="$S/bare.git" worktree add -q -b bare-wt "$S/bare-wts/bare-wt" main
 out=$(cd "$S/bare-wts/bare-wt" && "$BIN/ctx-init" 2>&1); rc=$?
-if [ $rc -eq 0 ] && [ "$(readlink "$S/bare-wts/bare-wt/.agent-context")" = "$Z_AGENT_CONTEXT/workspaces/bare.git/bare-wt" ]; then
+if [ $rc -eq 0 ] && [ "$(python3 "$BIN/_ctx_links.py" get "$S/bare-wts/bare-wt" worktree)" = "$Z_AGENT_CONTEXT/workspaces/bare.git/bare-wt" ]; then
   ok "bare repo worktree"; else bad "bare repo worktree rc=$rc $out"; fi
 
 git -C "$S/repo" worktree add -q -b noid "$S/wt/noid" main
@@ -146,7 +148,7 @@ mkdir -p "$S/h" "$S/hx" "$S/hreal"
 ln -s "$S/hreal" "$S/hlink"
 git -C "$S/repo" worktree add -q -b wt-pfx "$S/hx/wt-pfx" main
 out=$(cd "$S/hx/wt-pfx" && HOME="$S/h" "$BIN/ctx-init" 2>&1); rc=$?
-wt_line=$(grep -E '^[[:space:]]*- ' "$S/hx/wt-pfx/.agent-context/HANDOFF.md" | head -1)
+wt_line=$(grep -E '^[[:space:]]*- ' "$(HOME="$S/h" python3 "$BIN/_ctx_links.py" get "$S/hx/wt-pfx" worktree)/HANDOFF.md" | head -1)
 if [ $rc -eq 0 ] && grep -qF ": $S/hx/wt-pfx" <<<"$wt_line" && ! grep -qF '~x/' <<<"$wt_line"; then
   ok "{{WORKTREE}} does not corrupt sibling path sharing HOME prefix"
 else
@@ -154,7 +156,7 @@ else
 fi
 git -C "$S/repo" worktree add -q -b wt-sym "$S/hreal/wt-sym" main
 out=$(cd "$S/hreal/wt-sym" && HOME="$S/hlink" "$BIN/ctx-init" 2>&1); rc=$?
-wt_line=$(grep -E '^[[:space:]]*- ' "$S/hreal/wt-sym/.agent-context/HANDOFF.md" | head -1)
+wt_line=$(grep -E '^[[:space:]]*- ' "$(HOME="$S/hlink" python3 "$BIN/_ctx_links.py" get "$S/hreal/wt-sym" worktree)/HANDOFF.md" | head -1)
 if [ $rc -eq 0 ] && grep -qF ": ~/wt-sym" <<<"$wt_line"; then
   ok "{{WORKTREE}} resolves symlinked HOME to ~/"
 else

@@ -28,7 +28,7 @@ git init -q -b main "$S/repo" && git -C "$S/repo" commit -q --allow-empty -m ini
 WT="$S/wt/wt-en"
 git -C "$S/repo" worktree add -q -b wt-en "$WT" main
 (cd "$WT" && "$BIN/ctx-init" >/dev/null 2>&1)
-WS="$Z_AGENT_CONTEXT/workspaces/$(cd "$WT" && basename "$(dirname "$(readlink "$WT/.agent-context")")")"
+WS="$Z_AGENT_CONTEXT/workspaces/$(basename "$(dirname "$(python3 "$BIN/_ctx_links.py" get "$WT" worktree)")")"
 C="$WS/wt-en"
 H="$C/HANDOFF.md"
 

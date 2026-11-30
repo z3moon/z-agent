@@ -145,7 +145,7 @@ else bad "no-topic env rc=$rcs/$rc1 [$s] [$o1] [$(ls "$NT")]"; fi
 
 st sid-a "$N" --session sid-a --topic main
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: notes/main" ] && grep -qx 'ctx-session: sid-a added (topic main)' <<<"$out" \
-   && [ "$(ids "$HM")" = "sid-a" ] && grep -qF "1. $N/.agent-context/main/HANDOFF.md (" <<<"$out" \
+   && [ "$(ids "$HM")" = "sid-a" ] && grep -qF "1. $W/notes/main/HANDOFF.md (" <<<"$out" \
    && grep -qF "$Z_AGENT_STRATEGY/STRATEGY.md" <<<"$out" && [ "$(topic_of "$out")" = main ] \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && grep -qF -- 'Pass --topic main to ctx-*' <<<"$out" \
    && grep -qxF 'Status line: z-agent: on notes/main (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
@@ -422,7 +422,7 @@ P=$HOME/dev/proj
 git init -q -b main "$P" && mkdir -p "$P/src" && git -C "$P" commit -q --allow-empty -m init
 on "$P/src"
 st sid-p "$P/src" --session sid-p --topic main
-if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dev-proj/main" ] && grep -qF "1. $P/.agent-context/main/HANDOFF.md (" <<<"$out" \
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dev-proj/main" ] && grep -qF "1. $W/dev-proj/main/HANDOFF.md (" <<<"$out" \
    && [ "$(ids "$W/dev-proj/main/HANDOFF.md")" = "sid-p" ]; then
   ok "git subdir binds to repo root topic"; else bad "git dir rc=$rc $out $err"; fi
 git -C "$P" worktree add -q -b wt-x "$S/wt/wt-x" main
@@ -526,51 +526,52 @@ cat >"$DMK/code/.githooks/pre-commit" <<EOF
 if [ -f "$DMK/kill.commit" ]; then rm -f "$DMK/kill.commit"; kill -TERM 0; fi
 exec "\$(dirname "\$0")/pre-commit.real" "\$@"
 EOF
-REAL_LN=$(command -v ln)
-cat >"$DMK/shim/ln" <<EOF
+REAL_PY=$(python3 -c 'import sys; print(sys.executable)')
+cat >"$DMK/shim/python3" <<EOF
 #!/bin/sh
-case "\$*" in *"/.agent-context")
+case "\$*" in *"/_ctx_links.py set "*)
   if [ -f "$DMK/kill.ln" ]; then
     read -r sig when <"$DMK/kill.ln"; rm -f "$DMK/kill.ln"
-    [ "\$when" = before ] || "$REAL_LN" "\$@"
+    [ "\$when" = before ] || "$REAL_PY" "\$@"
     kill -"\$sig" 0
   fi ;;
 esac
-exec "$REAL_LN" "\$@"
+exec "$REAL_PY" "\$@"
 EOF
-chmod +x "$DMK/code/.githooks/pre-commit" "$DMK/shim/ln"
+chmod +x "$DMK/code/.githooks/pre-commit" "$DMK/shim/python3"
+dmk_bnd() { python3 "$DMK/code/bin/_ctx_links.py" get "$1" dir; }
 kill_on() {
   local dir=$1 when=$2
   shift 2
   if [ "$when" = commit ]; then : >"$DMK/kill.commit"; else printf 'TERM %s\n' "$when" >"$DMK/kill.ln"; fi
   (cd "$dir" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY PATH="$DMK/shim:$PATH" \
-    python3 -c 'import subprocess, sys; p = subprocess.Popen(sys.argv[1:], start_new_session=True); sys.exit(p.wait())' \
+    "$REAL_PY" -c 'import subprocess, sys; p = subprocess.Popen(sys.argv[1:], start_new_session=True); sys.exit(p.wait())' \
     "$DMK/code/bin/ctx-init" --on "$@" >/dev/null 2>&1)
   krc=$?
 }
 dm_clean() { git -C "$DMK/data" status --porcelain -- "$1"; }
 
-# Killed between mv and ln, then finished by rerunning ctx-init --on
+# Killed between mv and binding, then finished by rerunning ctx-init --on
 DK1=$HOME/dk-mv
 git init -q -b main "$DK1" && git -C "$DK1" commit -q --allow-empty -m init
 kill_on "$DK1" before
 pre_ok=0
-[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ ! -L "$DK1/.agent-context" ] && [ -d "$DMK/data/workspaces/dk-mv/main" ] && pre_ok=1
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ -z "$(dmk_bnd "$DK1")" ] && [ -d "$DMK/data/workspaces/dk-mv/main" ] && pre_ok=1
 out=$(cd "$DK1" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-init" --on 2>&1); rc=$?
-if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(readlink "$DK1/.agent-context")" = "$DMK/data/workspaces/dk-mv" ] \
+if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(dmk_bnd "$DK1")" = "$DMK/data/workspaces/dk-mv" ] \
    && [ -z "$(dm_clean workspaces/dk-mv)" ] && [ -z "$(git -C "$DK1" status --porcelain)" ] \
    && [ ! -e "$DMK/data/.git/ctx-pending/dk-mv/main" ] \
    && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-mv/workspace.json \
    && git -C "$DMK/data" cat-file -e HEAD:workspaces/dk-mv/main/HANDOFF.md; then
-  ok "dir-mode ctx-init --on killed between mv and ln is finished by rerun"
+  ok "dir-mode ctx-init --on killed between mv and binding is finished by rerun"
 else bad "dk1 pre=$pre_ok krc=$krc rc=$rc out=[$out] st=[$(dm_clean workspaces/dk-mv)] git=[$(git -C "$DK1" status --porcelain)]"; fi
 
-# Killed after ln before info/exclude and commit, then finished by ctx-start
+# Killed after binding before commit, then finished by ctx-start
 DK2=$HOME/dk-ln
 git init -q -b main "$DK2" && git -C "$DK2" commit -q --allow-empty -m init
 kill_on "$DK2" after
 pre_ok=0
-[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ -L "$DK2/.agent-context" ] && [ -n "$(dm_clean workspaces/dk-ln)" ] && pre_ok=1
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ -n "$(dmk_bnd "$DK2")" ] && [ -n "$(dm_clean workspaces/dk-ln)" ] && pre_ok=1
 out=$(cd "$DK2" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-start" --session s-dk2 --topic main 2>&1); rc=$?
 st2=$(dm_clean workspaces/dk-ln | grep -vxF " M workspaces/dk-ln/main/HANDOFF.md" || true)
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-ln/main" ] \
@@ -625,14 +626,14 @@ if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: dk-ad
   ok "dir-mode second topic killed after git add finishes via ctx-start --topic without sweeping AGENTS.md edit"
 else bad "dk5 pre=$pre_ok krc=$krc rc=$rc st=[$st5] ag=[$st_ag] out=[$(head -5 <<<"$out")]"; fi
 
-# Nested ctx-init --on --nested killed between mv and ln resumes on rerun
+# Nested ctx-init --on --nested killed between mv and binding resumes on rerun
 mkdir -p "$DK3/child"
 kill_on "$DK3/child" before --nested
 pre_ok=0
-[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ ! -L "$DK3/child/.agent-context" ] && [ -d "$DMK/data/workspaces/dk-add1-child/main" ] && pre_ok=1
+[ $krc -ne 0 ] && [ ! -e "$DMK/kill.ln" ] && [ -z "$(dmk_bnd "$DK3/child")" ] && [ -d "$DMK/data/workspaces/dk-add1-child/main" ] && pre_ok=1
 out=$(cd "$DK3/child" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY "$DMK/code/bin/ctx-init" --on 2>&1); rc=$?
 if [ $pre_ok -eq 1 ] && [ $rc -eq 0 ] && ! grep -q 'confirm nested workspace' <<<"$out" \
-   && [ "$(readlink "$DK3/child/.agent-context")" = "$DMK/data/workspaces/dk-add1-child" ] \
+   && [ "$(dmk_bnd "$DK3/child")" = "$DMK/data/workspaces/dk-add1-child" ] \
    && [ -z "$(dm_clean workspaces/dk-add1-child)" ] \
    && [ ! -e "$DMK/data/.git/ctx-pending/dk-add1-child/main" ]; then
   ok "nested dir-mode ctx-init --on killed before ln resumes without re-prompting"

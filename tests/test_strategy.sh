@@ -319,7 +319,8 @@ git init -q -b main "$S/repo" && git -C "$S/repo" commit -q --allow-empty -m ini
 WT=$S/wt/wt-s
 git -C "$S/repo" worktree add -q -b wt-s "$WT" main
 (cd "$WT" && Z_AGENT_CONTEXT=$CTX2 Z_AGENT_STRATEGY=$S/no-strat "$BIN/ctx-init" >/dev/null 2>&1)
-python3 - "$WT/.agent-context/HANDOFF.md" <<'PY'
+WT_H="$(python3 "$BIN/_ctx_links.py" get "$WT" worktree)/HANDOFF.md"
+python3 - "$WT_H" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
@@ -479,7 +480,7 @@ fi
 
 # 20. ctx-status recognizes G/O/KPI/KR IDs, flags only unknown IDs, and exempts hygiene
 set_metrics() {
-  python3 - "$WT/.agent-context/HANDOFF.md" "$1" <<'PY'
+  python3 - "$WT_H" "$1" <<'PY'
 import re, sys
 p, val = sys.argv[1:3]
 s = open(p).read()

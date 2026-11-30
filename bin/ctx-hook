@@ -15,8 +15,9 @@ Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hoo
                   or Antigravity subagents (parentConversationId set), which the rule also keeps
                   from running ctx-start. Always exits 0.
   Pre-check       Injects ctx-start: skip without spawning ctx-start when no ancestor has
-                  .agent-context or .git, unless git env overrides (GIT_DIR, etc.) are set. Main
-                  checkouts still spawn ctx-start, since only it can report dubious ownership.
+                  .git or a local binding in ~/.local/state/z-agent/links.json, unless git env
+                  overrides (GIT_DIR, etc.) are set. Main checkouts still spawn ctx-start, since
+                  only it can report dubious ownership.
   Log             Appends one line per run to ~/.local/state/z-agent/hook.log and trims to 16KiB
                   once past 32KiB.
   turn            Injects ctx-remind output instead (Antigravity PreInvocation, Claude and Codex
@@ -38,9 +39,11 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _ctx_lang  # noqa: E402
+import _ctx_links  # noqa: E402
 
 # Tool -> (stdin session ID key, shell session ID env var)
 TOOLS = {
@@ -95,17 +98,24 @@ def location(tool, data):
 
 
 def surely_skip(d):
-    """Return True when no ancestor of directory d holds .agent-context or .git, so nothing can resolve."""
-    # A false positive would hide a context, so any .git or override env counts as maybe.
+    """Return True when no ancestor of directory d holds .git or a local context binding."""
+    # A false positive would hide a context, so any .git, binding, or override env counts as maybe.
     if any(os.environ.get(k) for k in GIT_ENV):
         return False
+    bindings = _ctx_links.load_keys_quiet()
     p = os.path.realpath(d)
+    p_nfc = unicodedata.normalize("NFC", p) if bindings else ""
     while True:
-        if os.path.lexists(os.path.join(p, ".agent-context")) or os.path.lexists(os.path.join(p, ".git")):
+        if os.path.lexists(os.path.join(p, ".git")):
             return False
-        if p == os.path.dirname(p):
+        if bindings and p_nfc in bindings:
+            return False
+        parent = os.path.dirname(p)
+        if parent == p:
             return True
-        p = os.path.dirname(p)
+        p = parent
+        if bindings:
+            p_nfc = os.path.dirname(p_nfc)
 
 
 def stop(p):
@@ -238,7 +248,7 @@ def decide(tool, f, turn):
     if surely_skip(d):
         # Same skip line ctx-start prints here, so the rule treats both paths alike.
         return ("%s SessionStart hook checked ctx-start for this session (--session %s) without running it. "
-                "No git repository or .agent-context exists here or above. Do not run ctx-start.\n"
+                "No git repository or context binding exists here or above. Do not run ctx-start.\n"
                 "ctx-start: skip (not a linked worktree) %s\n" % (MARK, sid, d)), "skip"
     return run_start(d, sid, env_name)
 

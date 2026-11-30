@@ -56,6 +56,7 @@ tests/compare_bin.sh <baseline-rev>
 | `test_dir_start.sh` | Dir-mode `ctx-start` and `ctx-session` (topic picker, auto-binding, `--rebind`, `--no-topic`, budget) |
 | `test_dir_resolve.sh` | Dir-mode `--topic` and session-ID resolution across `ctx-status`, `ctx-save`, `ctx-workspace`, `ctx-lessons`, and `ctx-promote` |
 | `test_dir_archive.sh` | Archiving dir-mode topics (directory move only, `-2` collisions, session binding checks) |
+| `test_links.sh` | Unified symlink-free bindings (`links.json`, read-only directories, `--prune`, `ctx-setup --migrate-links`, malformed registry safety) |
 
 ### Decisions, Backlog, Lessons, and Strategy
 

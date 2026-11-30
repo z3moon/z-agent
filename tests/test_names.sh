@@ -50,7 +50,9 @@ git -C "$HOME/dev-my/project" worktree add -q -b b2 "$S/wt/b2" main
 for w in a b b2; do
   (cd "$S/wt/$w" && "$BIN/ctx-init" >"$S/init.out" 2>&1) || bad "ctx-init $w $(cat "$S/init.out")"
 done
-la=$(readlink "$S/wt/a/.agent-context"); lb=$(readlink "$S/wt/b/.agent-context"); lb2=$(readlink "$S/wt/b2/.agent-context")
+la=$(python3 "$BIN/_ctx_links.py" get "$S/wt/a" worktree)
+lb=$(python3 "$BIN/_ctx_links.py" get "$S/wt/b" worktree)
+lb2=$(python3 "$BIN/_ctx_links.py" get "$S/wt/b2" worktree)
 if [ "$la" = "$W/dev-my-project/a" ] && [ "$lb" = "$W/dev-my-project-2/b" ] && [ "$lb2" = "$W/dev-my-project-2/b2" ] \
    && grep -qF '"path": "~/dev/my-project"' "$W/dev-my-project/workspace.json" \
    && grep -qF '"path": "~/dev-my/project"' "$W/dev-my-project-2/workspace.json"; then
@@ -73,9 +75,9 @@ printf '# d\n\n## ★ Impact: moved-impact\n\n- KR: hygiene\n' > "$W/dev-moved/m
 printf '# d\n' > "$W/dev-moved/_archive/old/history/2026-01-01-x.md"
 ln -s dev-moved "$W/moved"
 git -C "$Z_AGENT_CONTEXT" add -A && git -C "$Z_AGENT_CONTEXT" commit -q -m migrated
-ln -s "$W/moved/m" "$S/wt/m/.agent-context"
+python3 "$BIN/_ctx_links.py" set "$S/wt/m" worktree moved "$W/moved/m"
 
-echo note >> "$S/wt/m/.agent-context/HANDOFF.md"
+echo note >> "$W/moved/m/HANDOFF.md"
 out=$(cd "$S/wt/m" && "$BIN/ctx-save" "via symlink" 2>&1); rc=$?
 files=$(git -C "$Z_AGENT_CONTEXT" show --name-only --format= HEAD)
 if [ $rc -eq 0 ] && [ "$(last_msg)" = "dev-moved/m: via symlink" ] \
@@ -102,7 +104,7 @@ if grep -qxF 'OK   workspace dev-moved -> ~/dev/moved' <<<"$out" \
 
 out=$(cd /tmp && "$BIN/ctx-archive" -w moved m --abandoned 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ "$(last_msg)" = "dev-moved/m: archive (abandoned)" ] && [ -d "$W/dev-moved/_archive/m" ] \
-   && [ ! -e "$S/wt/m/.git" ] && [ ! -L "$S/wt/m/.agent-context" ] && [ -z "$(data_status)" ]; then
+   && [ ! -e "$S/wt/m/.git" ] && [ -z "$(python3 "$BIN/_ctx_links.py" get "$S/wt/m" worktree)" ] && [ -z "$(data_status)" ]; then
   ok "ctx-archive -w resolves symlinked workspace name and detaches worktree"
 else bad "ctx-archive symlink rc=$rc msg=$(last_msg) dirty=[$(data_status)] $out"; fi
 

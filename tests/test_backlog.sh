@@ -303,7 +303,7 @@ if [ $rc -eq 0 ] && grep -qx 'Workspace backlog   : 0 open, 0 hold' <<<"$out" \
 
 # ctx-start lists this context's item files right after HANDOFF.
 out=$(cd "$WT2" && "$BIN/ctx-start" --session s-b 2>/dev/null); rc=$?
-L=$WT2/.agent-context
+L=$R2/wt-b
 reads=$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')
 want=$(printf '1. %s/HANDOFF.md (%s\n2. %s/B2-urgent.md (backlog item taken by this context)\n3. %s/B3-held.md (backlog item taken by this context)\n4. %s/B7-wip.md (backlog item taken by this context)\n5. %s/B10-tenth.md (backlog item taken by this context)\n6. %s (agent-context protocol, applies for the rest of the session; skip if already read in this session)' \
   "$L" "$(wc -l <"$R2/wt-b/HANDOFF.md" | tr -d ' ') lines). Read this first" "$L" "$L" "$L" "$L" "$PROTO")
@@ -312,7 +312,7 @@ if [ $rc -eq 0 ] && [ "$reads" = "$want" ] && [ "$nb" = "$(printf '%s\n' "$out" 
   ok "ctx-start lists item files after HANDOFF and the protocol last within the output budget"; else bad "start rc=$rc reads=[$reads] want=[$want]"; fi
 
 out=$(cd "$N" && "$BIN/ctx-start" --session s-n --topic main 2>/dev/null); rc=$?
-if [ $rc -eq 0 ] && grep -qxF "2. $N/.agent-context/main/B1-note.md (backlog item taken by this context)" <<<"$out"; then
+if [ $rc -eq 0 ] && grep -qxF "2. $Z_AGENT_CONTEXT/workspaces/notes/main/B1-note.md (backlog item taken by this context)" <<<"$out"; then
   ok "ctx-start lists topic item files in dir mode"; else bad "dir start rc=$rc $out"; fi
 out=$(cd "$WT" && "$BIN/ctx-start" --session s-a 2>/dev/null); rc=$?
 if [ $rc -eq 0 ] && ! grep -q 'backlog item' <<<"$out"; then
@@ -458,14 +458,14 @@ if [ $rc_nows -ne 0 ] && grep -q 'no workspace found for repository' <<<"$out_no
   ok "git repo without workspace.json fails without creating a workspace"; else bad "no-ws rc=$rc_nows $out_nows"; fi
 
 mkdir -p "$S/wrong-target"
-ln -s "$S/wrong-target" "$M2/.agent-context"
+python3 "$BIN/_ctx_links.py" set "$M2" dir repo2 "$S/wrong-target"
 out_badlink=$(cd "$M2" && "$BIN/ctx-backlog" 2>&1); rc_badlink=$?
-ln -sfn "$S/no-such-target" "$M2/.agent-context"
+python3 "$BIN/_ctx_links.py" set "$M2" dir repo2 "$S/no-such-target"
 out_dangle=$(cd "$M2" && "$BIN/ctx-backlog" 2>&1); rc_dangle=$?
-rm -f "$M2/.agent-context"
+python3 "$BIN/_ctx_links.py" remove "$M2" dir >/dev/null
 if [ $rc_badlink -ne 0 ] && grep -q 'does not point to this directory' <<<"$out_badlink" \
    && [ $rc_dangle -ne 0 ] && grep -q 'does not point to this directory' <<<"$out_dangle"; then
-  ok "mismatched or dangling .agent-context on main checkout is not bypassed"; else bad "badlink rc=$rc_badlink/$rc_dangle $out_badlink | $out_dangle"; fi
+  ok "mismatched or dangling binding on main checkout is not bypassed"; else bad "badlink rc=$rc_badlink/$rc_dangle $out_badlink | $out_dangle"; fi
 
 BARE="$HOME/bare-repo.git"
 git init -q --bare "$BARE"

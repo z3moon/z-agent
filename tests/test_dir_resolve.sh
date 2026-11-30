@@ -46,7 +46,7 @@ N=$HOME/notes
 mkdir -p "$N"
 on "$N"
 out=$(r "$N" ctx-status); rc=$?
-if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = main ] && grep -qxF "context   : $N/.agent-context/main" <<<"$out" \
+if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = main ] && grep -qxF "context   : $W/notes/main" <<<"$out" \
    && ! grep -q '^branch' <<<"$out" && grep -q '^--- Recent history ---$' <<<"$out"; then
   ok "single topic resolves without session ID"; else bad "single topic rc=$rc $out"; fi
 if grep -qxF '[-] changed files >= 10 : -   (skipped in dir mode)' <<<"$out" \
@@ -68,7 +68,7 @@ if [ $rc -ne 0 ] && grep -q 'cannot determine topic' <<<"$out" && grep -q 'b, ma
    && ! grep -q '^--- promotion triggers' <<<"$out"; then
   ok "two topics without session ID or --topic stops and lists topics"; else bad "two topics rc=$rc $out"; fi
 out=$(ag sid-b "$N" ctx-status); rc=$?
-if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = b ] && grep -qxF "context   : $N/.agent-context/b" <<<"$out"; then
+if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = b ] && grep -qxF "context   : $W/notes/b" <<<"$out"; then
   ok "resolves topic by Antigravity session ID"; else bad "Antigravity ID rc=$rc $out"; fi
 out=$(cx sid-a "$N" ctx-status); rc=$?
 if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = main ]; then
@@ -137,10 +137,10 @@ mkdir -p "$N/sub"
 out=$(ag sid-a "$N/sub" ctx-status); rc=$?
 if [ $rc -ne 0 ] && grep -q 'not a linked worktree' <<<"$out"; then
   ok "non-git subdirectory is not enabled"; else bad "subdir rc=$rc $out"; fi
-mkdir -p "$HOME/d2" "$S/elsewhere"; ln -s "$S/elsewhere" "$HOME/d2/.agent-context"
+mkdir -p "$HOME/d2" "$S/elsewhere"; python3 "$BIN/_ctx_links.py" set "$HOME/d2" dir d2 "$S/elsewhere"
 out=$(r "$HOME/d2" ctx-status); rc=$?
 if [ $rc -ne 0 ] && grep -q 'does not point to this directory' <<<"$out" && [ -z "$(ls -A "$S/elsewhere")" ]; then
-  ok "stops when .agent-context points elsewhere"; else bad "other link rc=$rc $out"; fi
+  ok "stops when local binding points elsewhere"; else bad "other link rc=$rc $out"; fi
 (cd "$N" && "$BIN/ctx-init" --off >/dev/null 2>&1)
 out=$(ag sid-a "$N" ctx-status); rc=$?
 if [ $rc -ne 0 ] && grep -q 'not a linked worktree' <<<"$out"; then
@@ -230,7 +230,7 @@ out=$(r "$P/src" ctx-lessons); rc=$?
 if [ $rc -eq 0 ] && grep -q '^### G1 g-has · applies$' <<<"$out" && grep -q '^- G2 g-gone (false' <<<"$out"; then
   ok "git dir evaluates tree conditions against HEAD"; else bad "git dir lessons rc=$rc $out"; fi
 out=$(r "$P/src" ctx-status); rc=$?
-if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = main ] && grep -qxF "context   : $P/.agent-context/main" <<<"$out" \
+if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = main ] && grep -qxF "context   : $W/dev-proj/main" <<<"$out" \
    && grep -qxF '[-] changed files >= 10 : -   (skipped in dir mode)' <<<"$out" \
    && grep -A1 -x -- '--- Cleanup candidates (fully merged into main) ---' <<<"$out" | grep -qx '  (skipped in dir mode)' \
    && grep -A1 '^--- Expired lesson candidates' <<<"$out" | grep -q 'G2 g-gone'; then

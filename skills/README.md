@@ -9,7 +9,7 @@ Invoke skills with `/z-*` in Antigravity and Claude Code, or `$z-*` in Codex.
 | Skill | Invocation policy | Purpose |
 |---|---|---|
 | `z-ctx-on` | User-invoked only | Enable dir mode outside a git linked worktree, create or join a topic (default `main`), and bind the current session |
-| `z-ctx-off` | User or natural language | Disable dir mode in the current directory by removing only `.agent-context` while keeping topics and history intact |
+| `z-ctx-off` | User or natural language | Disable dir mode in the current directory by removing only its local binding while keeping topics and history intact |
 | `z-ctx-archive` | User or natural language (confirmation-gated) | Run safety checks, archive the active worktree context or topic into `_archive/`, and detach linked worktrees |
 
 ## Strategy Skills
