@@ -16,7 +16,7 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 
 | Script | Role |
 |---|---|
-| `ctx-hook` | Entry point wired into `SessionStart` and per-turn hook events (`ctx-hook <tool> [turn]`); fast-skips inactive dirs (inlining global reply language in plain non-git dirs) and logs to `~/.local/state/z-agent/hook.log` |
+| `ctx-hook` | Entry point wired into `SessionStart` and per-turn hook events (`ctx-hook <tool> [turn]`); injects the `ctx-start: skip` line for inactive dirs (writing it without spawning `ctx-start`, and inlining global reply language for turns, in plain non-git dirs) and logs to `~/.local/state/z-agent/hook.log` |
 | `ctx-remind` | Print the per-turn reminder (`z-agent: on/off` footer, branch metrics, strategy focus, next open TODO item, and effective reply/context language) |
 | `ctx-start` | Single-command session startup: runs `ctx-init` if needed, `ctx-session`, `ctx-workspace`, and `ctx-status` within a 9,000-byte / 240-line budget (spilling overflow to `~/.local/state/z-agent/spill/`) |
 | `ctx-init` | Bootstrap workspace and context directories under `.git/ctx-init.lock`, create `.agent-context`, and manage dir mode (`--on [--topic] [--nested]`, `--off`) and collision flags (`--existing`, `--main-branch`) |

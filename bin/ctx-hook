@@ -5,16 +5,18 @@ Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hoo
 
   When injecting  Prepends the MARK line so rules skip re-running ctx-start.
                   Antigravity receives {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]};
-                  Claude and Codex receive plain text. Also injects ctx-start: warning when a
-                  skipped directory sits under an enabled ancestor context or git rejects the
-                  repository for dubious ownership (logged as warn). Clears other tools'
-                  inherited session ID env vars before calling ctx-start.
+                  Claude and Codex receive plain text. Injects ctx-start: skip (logged as skip) so
+                  the rule does not run ctx-start again, and ctx-start: warning when a skipped
+                  directory sits under an enabled ancestor context or git rejects the repository
+                  for dubious ownership (logged as warn). Clears other tools' inherited session ID
+                  env vars before calling ctx-start.
   When skipping   Claude and Codex emit nothing and Antigravity emits {}, letting rules run ctx-start.
-                  Applies on ctx-start skip/failure/timeout, invalid stdin, missing path/session ID,
+                  Applies on ctx-start failure/timeout, invalid stdin, missing path/session ID,
                   or Antigravity subagents (parentConversationId set), which the rule also keeps
                   from running ctx-start. Always exits 0.
-  Pre-check       Skips without spawning ctx-start when no ancestor has .agent-context or a
-                  non-directory .git (file or symlink), unless git env overrides (GIT_DIR, etc.) are set.
+  Pre-check       Injects ctx-start: skip without spawning ctx-start when no ancestor has
+                  .agent-context or .git, unless git env overrides (GIT_DIR, etc.) are set. Main
+                  checkouts still spawn ctx-start, since only it can report dubious ownership.
   Log             Appends one line per run to ~/.local/state/z-agent/hook.log and trims to 16KiB
                   once past 32KiB.
   turn            Injects ctx-remind output instead (Antigravity PreInvocation, Claude and Codex
@@ -92,17 +94,14 @@ def location(tool, data):
     return d
 
 
-def surely_skip(d, any_git=False):
-    """Return True when directory d cannot resolve a context (or any git workspace when any_git is True)."""
-    # False negatives are safe because the session rule still runs ctx-start.
+def surely_skip(d):
+    """Return True when no ancestor of directory d holds .agent-context or .git, so nothing can resolve."""
+    # A false positive would hide a context, so any .git or override env counts as maybe.
     if any(os.environ.get(k) for k in GIT_ENV):
         return False
     p = os.path.realpath(d)
     while True:
-        g = os.path.join(p, ".git")
-        if os.path.lexists(os.path.join(p, ".agent-context")) or (
-            os.path.lexists(g) and (any_git or os.path.islink(g) or not os.path.isdir(g))
-        ):
+        if os.path.lexists(os.path.join(p, ".agent-context")) or os.path.lexists(os.path.join(p, ".git")):
             return False
         if p == os.path.dirname(p):
             return True
@@ -151,9 +150,8 @@ def run_start(d, sid, env_name):
     out, err = spawn([START, "--session", sid], d, sid, env_name)
     if not out.strip():
         raise Skip("fail rc=0")
-    if out.startswith("ctx-start: skip"):
-        raise Skip("skip")
-    action = "warn" if out.startswith("ctx-start: warning") else "start"
+    action = ("skip" if out.startswith("ctx-start: skip")
+              else "warn" if out.startswith("ctx-start: warning") else "start")
     head = ("%s SessionStart hook already ran ctx-start for this session (--session %s). "
             "Output follows. Do not run ctx-start again.\n" % (MARK, sid))
     return head + out.rstrip("\n") + "\n" + (err.rstrip("\n") + "\n" if err.strip() else ""), action
@@ -233,12 +231,15 @@ def decide(tool, f, turn):
         if tool == "antigravity" and not new_turn(sid, data):
             raise Skip("same")
         # Plain non-git directories cannot resolve a workspace, so handle global reply language inline.
-        if surely_skip(d, any_git=True) and not os.path.isfile(STRATEGY):
+        if surely_skip(d) and not os.path.isfile(STRATEGY):
             lang_line = _ctx_lang.turn_line(_ctx_lang.resolve(None), include_context=False)
             return (OFF + "\n" + lang_line + "\n" if lang_line else OFF + "\n"), "turn"
         return run_remind(d, sid, env_name)
     if surely_skip(d):
-        raise Skip("skip")
+        # Same skip line ctx-start prints here, so the rule treats both paths alike.
+        return ("%s SessionStart hook checked ctx-start for this session (--session %s) without running it. "
+                "No git repository or .agent-context exists here or above. Do not run ctx-start.\n"
+                "ctx-start: skip (not a linked worktree) %s\n" % (MARK, sid, d)), "skip"
     return run_start(d, sid, env_name)
 
 

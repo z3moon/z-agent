@@ -51,15 +51,16 @@ lastlog() { tail -n 1 "$LOG" 2>/dev/null; }
 nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
 
 # Skipped directories
+skipped() { marked "$1" && grep -q "^ctx-start: skip (not a linked worktree) $2\$" <<<"$1"; }
 good=1
 for d in "$HOME/repo" "$S/plain"; do
   for t in claude codex; do
-    hk $t "$(std sid-n "$d")"; [ $rc -eq 0 ] && [ -z "$out" ] || good=0
+    hk $t "$(std sid-n "$d")"; [ $rc -eq 0 ] && skipped "$out" "$d" || good=0
   done
-  hk antigravity "$(agy sid-n "$d")"; [ $rc -eq 0 ] && [ "$out" = "{}" ] || good=0
+  hk antigravity "$(agy sid-n "$d")"; [ $rc -eq 0 ] && skipped "$(amsg "$out")" "$d" || good=0
 done
 if [ $good -eq 1 ] && grep -q ' antigravity skip ' "$LOG" && grep -q ' codex skip ' "$LOG"; then
-  ok "non-context directories inject nothing (Antigravity emits {})"; else bad "skip [$out] $(cat "$S/hook.err" "$LOG")"; fi
+  ok "non-context directories inject the ctx-start skip line"; else bad "skip [$out] $(cat "$S/hook.err" "$LOG")"; fi
 
 # Worktree injection
 hk claude "$(std sid-c "$WT")"
@@ -98,8 +99,9 @@ if [ $rc -eq 0 ] && marked "$out" && grep -qF -- '--session sid-q --no-topic' <<
 
 (cd "$N1" && "$C/bin/ctx-start" --session sid-q --no-topic >/dev/null 2>&1)
 hk codex "$(std sid-q "$N1")"
-if [ $rc -eq 0 ] && [ -z "$out" ] && lastlog | grep -q ' codex skip parent=- sid=sid-q '; then
-  ok "session that chose no topic gets nothing injected on the next start"; else bad "no-topic hook rc=$rc $out $(lastlog)"; fi
+if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: skip (no topic for this session)' <<<"$out" \
+   && lastlog | grep -q ' codex skip parent=- sid=sid-q '; then
+  ok "session that chose no topic gets the skip line on the next start"; else bad "no-topic hook rc=$rc $out $(lastlog)"; fi
 
 out=$(std sid-e "$N1" | ANTIGRAVITY_CONVERSATION_ID=other "$C/bin/ctx-hook" codex 2>/dev/null); rc=$?
 out_cl=$(std sid-e2 "$N1" | ANTIGRAVITY_CONVERSATION_ID=other CODEX_THREAD_ID=other2 "$C/bin/ctx-hook" claude 2>/dev/null); rc_cl=$?
@@ -184,7 +186,7 @@ run run $G/sub
 run run $N1
 run run $N1/sub
 skip skip $S/plain
-skip skip $HOME/repo
+run skip $HOME/repo
 EOF
 rm -f "$S/called"
 std sid-p "$S/plain" | GIT_DIR="$HOME/repo/.git/worktrees/wt-a" "$C3/bin/ctx-hook" claude >/dev/null 2>&1
@@ -212,6 +214,13 @@ if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: warning (.*dubious own
   ok "hook injects dubious-ownership warning and logs warn"
 else
   bad "hook dubious rc=$rc out=[$out] $(lastlog)"
+fi
+out=$(std sid-dub2 "$HOME/repo" | GIT_TEST_ASSUME_DIFFERENT_OWNER=1 "$C/bin/ctx-hook" claude 2>/dev/null); rc=$?
+if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: warning (.*dubious ownership' <<<"$out" \
+   && lastlog | grep -q ' claude warn '; then
+  ok "main checkout with dubious ownership gets the warning, not a skip"
+else
+  bad "hook dubious main checkout rc=$rc out=[$out] $(lastlog)"
 fi
 
 # Ancestor warning injection (D41) is the one exception to silent skips
