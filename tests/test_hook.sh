@@ -223,7 +223,7 @@ else
   bad "hook dubious main checkout rc=$rc out=[$out] $(lastlog)"
 fi
 
-# Ancestor warning injection (D41) is the one exception to silent skips
+# Ancestor warning injection (D41)
 AOSP=$HOME/aosp
 mkdir -p "$AOSP/.repo/projects/pkgs" "$AOSP/pkgs/core"
 (cd "$AOSP" && "$C/bin/ctx-init" --on --topic wsi >/dev/null 2>&1)
