@@ -541,11 +541,11 @@ out=$(printf '%s' "$(std sid-t9 "$WT")" | CTX_HOOK_LIMIT=0.5 "$CS/bin/ctx-hook" 
 if [ $rc -eq 0 ] && [ -z "$out" ] && lastlog | grep -q ' claude turn-timeout parent=- sid=sid-t9 '; then
   ok "turn hook failures are logged with a turn- prefix"; else bad "turn timeout rc=$rc [$out] $(lastlog)"; fi
 
-if grep -qF '`[z-agent turn]`' "$SRC/rules/attached/agent_context.md" && grep -qF '`[z-agent turn]`' "$SRC/rules/agent_strategy.md" \
+if grep -qF '`[z-agent turn]`' "$SRC/rules/agent_context.md" && grep -qF '`[z-agent turn]`' "$SRC/rules/agent_strategy.md" \
    && grep -qF '[z-agent turn]' "$SRC/bin/ctx-remind"; then
   ok "rules document the exact turn reminder marker"; else bad "turn marker missing from rules or ctx-remind"; fi
 
-if grep -qF '`Status line:`' "$SRC/rules/attached/agent_context.md" && grep -qF '`Status line:`' "$SRC/rules/agent_strategy.md" \
+if grep -qF '`Status line:`' "$SRC/rules/agent_context.md" && grep -qF '`Status line:`' "$SRC/rules/agent_strategy.md" \
    && grep -qF 'Status line: z-agent: on ' "$SRC/bin/ctx-start" && grep -qF 'Status line: z-agent: off ' "$SRC/bin/ctx-start" \
    && grep -qF 'Status line: z-agent: off ' "$SRC/bin/ctx-init"; then
   ok "rules document the exact mid-turn Status line marker"; else bad "Status line marker missing from rules or scripts"; fi

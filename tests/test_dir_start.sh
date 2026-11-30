@@ -232,6 +232,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: confirm switching topic (n
    && grep -qF "$SAVE --topic b \"<summary>\"" <<<"$out" \
    && grep -qF "$START --session sid-n --topic main --rebind" <<<"$out" \
    && grep -qF 'No : keep topic b' <<<"$out" \
+   && [ "$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')" = "1. $PROTO (agent-context protocol, follow its Choice Prompts section)" ] \
    && ! grep -q '^Status line: ' <<<"$out" \
    && [ -n "$n" ] && [ "$n" = "$real" ] \
    && cmp -s "$HM" "$S/hm.before" && cmp -s "$HB" "$S/hb.before" \
@@ -250,6 +251,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: confirm switching topic (n
    && grep -qxF 'Uncommitted changes in b: none.' <<<"$out" \
    && ! grep -qF 'ctx-save' <<<"$out" \
    && grep -qxF "  Yes: run $START --session sid-n --topic main --rebind" <<<"$out" \
+   && [ "$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')" = "1. $PROTO (agent-context protocol, follow its Choice Prompts section)" ] \
    && cmp -s "$HM" "$S/hm.before" && cmp -s "$HB" "$S/hb.before"; then
   ok "switching from clean topic ignores dirty sibling topic and omits save step"; else bad "rebind clean rc=$rc $out $err"; fi
 

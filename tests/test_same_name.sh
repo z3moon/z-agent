@@ -201,6 +201,7 @@ if [ $rca -eq 0 ] && [ $rc -eq 0 ] \
    && grep -qxF "Current worktree: $K (branch kw). No link exists, so nothing was written." <<<"$out" \
    && grep -qxF "  Yes: run $B/ctx-start --session s-k2 --existing fresh" <<<"$out" \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && ! grep -q '^--- promotion triggers' <<<"$out" \
+   && [ "$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')" = "1. $PROTO (agent-context protocol, follow its Choice Prompts section)" ] \
    && [ ! -L "$K/.agent-context" ] && [ ! -e "$W/kw" ] && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ] \
    && ! grep -q '^Status line: ' <<<"$out" \
    && [ -z "$err" ]; then
