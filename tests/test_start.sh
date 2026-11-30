@@ -99,8 +99,10 @@ if [ $rc_core -eq 0 ] && grep -qF "2. $Z_AGENT_STRATEGY/STRATEGY.md, $CODE_DIR/_
    && [ $rc_loc -eq 0 ] && grep -qF "2. $Z_AGENT_STRATEGY/STRATEGY.md, $CODE_DIR/_template_strategy/principles.md, $Z_AGENT_STRATEGY/principles.local.md (" <<<"$out_loc" \
    && [ $rc_cust -eq 0 ] && grep -qF "2. $Z_AGENT_STRATEGY/STRATEGY.md, $Z_AGENT_STRATEGY/principles.md, $Z_AGENT_STRATEGY/principles.local.md (" <<<"$out_cust" \
    && ! grep -qF '_template_strategy/principles.md' <<<"$out_cust" \
-   && [ $rc_nostr -eq 0 ] && ! grep -qF '2. ' <<<"$out_nostr" && ! grep -qF '_template_strategy/principles.md' <<<"$out_nostr" \
-   && [ $rc_empstr -eq 0 ] && ! grep -qF '2. ' <<<"$out_empstr"; then
+   && grep -qF "3. $CODE_DIR/rules/attached/agent_context.md (agent-context protocol, applies for the rest of the session)" <<<"$out_core" \
+   && [ $rc_nostr -eq 0 ] && grep -qxF "2. $CODE_DIR/rules/attached/agent_context.md (agent-context protocol, applies for the rest of the session)" <<<"$out_nostr" \
+   && ! grep -qF '3. ' <<<"$out_nostr" && ! grep -qF '_template_strategy/principles.md' <<<"$out_nostr" \
+   && [ $rc_empstr -eq 0 ] && ! grep -qF '3. ' <<<"$out_empstr"; then
   ok "files to read falls back to core principles, appends principles.local.md, and skips uninitialized strategy"
 else
   bad "strategy files to read rc=$rc_core/$rc_loc/$rc_cust/$rc_nostr/$rc_empstr core=[$out_core] loc=[$out_loc] cust=[$out_cust]"

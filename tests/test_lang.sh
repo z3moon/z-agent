@@ -315,8 +315,8 @@ fi
 good=1
 grep -qF -- '--reply-lang' "$REPO/SETUP.md" || good=0
 grep -qF -- '--context-lang' "$REPO/SETUP.md" || good=0
-grep -qF 'ctx-config --workspace' "$SRC/rules/agent_context.md" || good=0
-grep -qF -- '- Language:' "$SRC/rules/agent_context.md" || good=0
+grep -qF 'ctx-config --workspace' "$SRC/rules/attached/agent_context.md" || good=0
+grep -qF -- '- Language:' "$SRC/rules/attached/agent_context.md" || good=0
 grep -qF -- '- Language:' "$SRC/rules/agent_strategy.md" || good=0
 if [ $good -eq 1 ]; then
   ok "SETUP.md and rules document language flags, inheritance policy, and turn marker"

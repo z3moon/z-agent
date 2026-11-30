@@ -4,6 +4,7 @@
 # Usage  tests/test_same_name.sh
 set -u
 BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
+PROTO="$(cd "$BIN/.." && pwd -P)/rules/attached/agent_context.md"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
@@ -58,7 +59,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose how to handle exist
    && grep -qxF "  2. Archive the existing context and start fresh: follow the archive flow with $B/ctx-archive -w repo fix --merged|--abandoned, then run $B/ctx-start --session s-new --existing fresh" <<<"$out" \
    && grep -qxF "  3. Keep the existing context and start fresh (fix-2): $B/ctx-start --session s-new --existing keep" <<<"$out" \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && ! grep -q '^--- promotion triggers' <<<"$out" \
-   && ! grep -q '^--- Files to read' <<<"$out" && ! grep -q '^Status line: ' <<<"$out" && [ -z "$err" ]; then
+   && [ "$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')" = "1. $PROTO (agent-context protocol, follow its Choice Prompts section)" ] && ! grep -q '^Status line: ' <<<"$out" && [ -z "$err" ]; then
   ok "same branch lists Continue first"; else bad "same branch rc=$rc $out $err"; fi
 if [ ! -e "$F/.agent-context" ] && [ ! -L "$F/.agent-context" ] && cmp -s "$HF" "$S/hf.before" \
    && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ] && [ ! -e "$W/fix-2" ]; then

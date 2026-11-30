@@ -6,11 +6,13 @@ Markdown rule files loaded into AI coding sessions by [`bin/ctx-install`](../bin
 
 | File | Module name | Default | Purpose |
 |---|---|---|---|
-| `agent_context.md` | Core (always enabled) | Always on | SessionStart startup flow (`ctx-start`, reading `HANDOFF.md`), dir-mode topic prompts, continuous `HANDOFF.md` / `TODO.md` / `history/` upkeep, and archiving rules |
+| `agent_context.md` | Core (always enabled) | Always on | SessionStart startup flow (`ctx-start`, reading the files it lists) and the two rules every session needs (dir mode is user-enabled, archiving goes through `/z-ctx-archive`) |
 | `publishing_approval.md` | `publishing_approval` | On at first install | Require explicit user approval before any externally visible action (GitHub PRs/pushes/comments, issue trackers, code review tools, emails, chat) |
 | `agent_strategy.md` | `strategy` | Opt-in (`--with strategy`) | Standalone strategy guidance loaded in any session when `.strategy/STRATEGY.md` exists, even outside context-enabled directories |
 
 No separate state file tracks enabled modules; the symlinks installed per tool are the source of truth.
+
+[`attached/agent_context.md`](attached/agent_context.md) holds the rest of the agent-context protocol: choice prompts, dir mode, upkeep of `HANDOFF.md` / `TODO.md` / `history/`, and its prohibitions. `ctx-install` never links it. `ctx-start` lists it under `Files to read` when it attaches a context or prints a choice prompt, so sessions where agent-context is off load only the short core rule.
 
 ## Managing Modules
 

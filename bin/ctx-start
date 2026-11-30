@@ -397,6 +397,12 @@ def nbytes(s):
     return len(s.encode())
 
 
+# The always-loaded rule covers only session start, so attached sessions and choice prompts read the rest here.
+protocol = os.path.join(code_dir, "rules", "attached", "agent_context.md")
+if not os.path.isfile(protocol):
+    protocol = None
+
+
 def render(moved):
     out = list(head)
     read = ["1. %s (%s). Read this first\n" % (handoff, handoff_size)] if handoff else []
@@ -407,6 +413,9 @@ def render(moved):
             read.append("%d. %s (%s output %d bytes, moved over budget)\n" % (len(read) + 1, path, label, nbytes(text)))
     if strategy_files:
         read.append("%d. %s (skip if already read via global instructions)\n" % (len(read) + 1, ", ".join(strategy_files)))
+    if protocol:
+        read.append("%d. %s (agent-context protocol, %s)\n" % (
+            len(read) + 1, protocol, "applies for the rest of the session" if handoff else "follow its Choice Prompts section"))
     if read:
         out.append("\n--- Files to read (read in order to the end) ---\n")
         out += read

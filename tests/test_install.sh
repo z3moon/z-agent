@@ -809,5 +809,18 @@ out3=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc3=$?
 if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 0 ] && [ $good -eq 1 ]; then
   ok "ignores README.md under rules/ and skills/ and preserves user README.md files"; else bad "readme skip rc=$rc1/$rc2/$rc3 $out $out2 $out3"; fi
 
+# The attached protocol under rules/attached/ is read through ctx-start, so it is never linked into tools.
+H=$S/attached; tools3 "$H"
+out=$(HOME=$H "$BIN/ctx-install" 2>&1); rc1=$?
+good=1
+[ -f "$RULES/attached/agent_context.md" ] || good=0
+for d in .gemini/config/rules .claude/rules .codex/rules; do
+  [ ! -e "$H/$d/attached" ] && [ ! -L "$H/$d/attached" ] && [ -L "$H/$d/agent_context.md" ] || good=0
+done
+! grep -q 'attached' "$H/.codex/AGENTS.md" || good=0
+grep -qF '`~/.config/z-agent/.code/rules/attached/agent_context.md`' "$RULES/agent_context.md" || good=0
+if [ $rc1 -eq 0 ] && [ $good -eq 1 ]; then
+  ok "rules/attached/ is never linked and the core rule names its path"; else bad "attached rc=$rc1 $out"; fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

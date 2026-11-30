@@ -4,6 +4,7 @@
 # Usage  tests/test_dir_start.sh
 set -u
 BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
+PROTO="$(cd "$BIN/.." && pwd -P)/rules/attached/agent_context.md"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
@@ -187,7 +188,7 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: choose a topic (notes, thi
    && [ -n "$lb" ] && [ -n "$lm" ] && [ "$lb" -lt "$lm" ] && ! grep -q 'Second sentence' <<<"$out" \
    && grep -qxF "Next: ask the user to pick a topic from the list below and run $START --session sid-n --topic <topic>." <<<"$out" \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && ! grep -q '^--- promotion triggers' <<<"$out" \
-   && ! grep -q '^--- Files to read' <<<"$out" && ! grep -qF "$Z_AGENT_STRATEGY/STRATEGY.md" <<<"$out"; then
+   && [ "$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')" = "1. $PROTO (agent-context protocol, follow its Choice Prompts section)" ] && ! grep -qF "$Z_AGENT_STRATEGY/STRATEGY.md" <<<"$out"; then
   ok "unbound session lists topics by recency plus workspace only"; else bad "picker rc=$rc $out $err"; fi
 if cmp -s "$HM" "$S/hm.before" && cmp -s "$HB" "$S/hb.before" && [ -z "$(data_status)" ]; then
   ok "topic picker writes nothing"; else bad "dirty after picker [$(data_status)]"; fi
@@ -399,7 +400,7 @@ cp "$S/ag.orig" "$AG"
 st sid-q "$N" --session sid-q
 if [ $rc -eq 0 ] && [ ! -e "$PGW" ] && [ -f "$PGW2" ] && [ ! -e "$SPILL/ctx-start-workspace-old.txt" ] \
    && [ -f "$SPILL/user-note.txt" ] \
-   && grep -qx '# notes' <<<"$out" && ! grep -q '^--- Files to read' <<<"$out"; then
+   && grep -qx '# notes' <<<"$out" && [ "$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')" = "1. $PROTO (agent-context protocol, follow its Choice Prompts section)" ]; then
   ok "cleans up own and stale spill files while preserving other live session spills and user files"
 else bad "restore inline rc=$rc ls=[$(ls "$SPILL")] $(cat "$S/out")"; fi
 rm -f "$PGW2" "$PGT" "$SPILL/user-note.txt"

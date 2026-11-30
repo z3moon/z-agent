@@ -4,6 +4,7 @@
 # Usage  tests/test_backlog.sh
 set -u
 BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
+PROTO="$(cd "$BIN/.." && pwd -P)/rules/attached/agent_context.md"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
@@ -303,11 +304,11 @@ if [ $rc -eq 0 ] && grep -qx 'Workspace backlog   : 0 open, 0 hold' <<<"$out" \
 out=$(cd "$WT2" && "$BIN/ctx-start" --session s-b 2>/dev/null); rc=$?
 L=$WT2/.agent-context
 reads=$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')
-want=$(printf '1. %s/HANDOFF.md (%s\n2. %s/B2-urgent.md (backlog item taken by this context)\n3. %s/B3-held.md (backlog item taken by this context)\n4. %s/B7-wip.md (backlog item taken by this context)\n5. %s/B10-tenth.md (backlog item taken by this context)' \
-  "$L" "$(wc -l <"$R2/wt-b/HANDOFF.md" | tr -d ' ') lines). Read this first" "$L" "$L" "$L" "$L")
+want=$(printf '1. %s/HANDOFF.md (%s\n2. %s/B2-urgent.md (backlog item taken by this context)\n3. %s/B3-held.md (backlog item taken by this context)\n4. %s/B7-wip.md (backlog item taken by this context)\n5. %s/B10-tenth.md (backlog item taken by this context)\n6. %s (agent-context protocol, applies for the rest of the session)' \
+  "$L" "$(wc -l <"$R2/wt-b/HANDOFF.md" | tr -d ' ') lines). Read this first" "$L" "$L" "$L" "$L" "$PROTO")
 nb=$(sed -n 's/^--- ctx-start output \([0-9]*\) bytes.*/\1/p' <<<"$out")
 if [ $rc -eq 0 ] && [ "$reads" = "$want" ] && [ "$nb" = "$(printf '%s\n' "$out" | wc -c | tr -d ' ')" ]; then
-  ok "ctx-start lists item files after HANDOFF within the output budget"; else bad "start rc=$rc reads=[$reads] want=[$want]"; fi
+  ok "ctx-start lists item files after HANDOFF and the protocol last within the output budget"; else bad "start rc=$rc reads=[$reads] want=[$want]"; fi
 
 out=$(cd "$N" && "$BIN/ctx-start" --session s-n --topic main 2>/dev/null); rc=$?
 if [ $rc -eq 0 ] && grep -qxF "2. $N/.agent-context/main/B1-note.md (backlog item taken by this context)" <<<"$out"; then
