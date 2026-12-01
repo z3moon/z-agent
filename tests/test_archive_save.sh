@@ -8,6 +8,8 @@ S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
 DATA=$S/ctx
+export HOME=$S/home GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$HOME"
 export Z_AGENT_CONTEXT=$DATA
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 pass=0; fail=0
