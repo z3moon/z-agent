@@ -102,14 +102,16 @@ def surely_skip(d):
     # A false positive would hide a context, so any .git, binding, or override env counts as maybe.
     if any(os.environ.get(k) for k in GIT_ENV):
         return False
-    bindings = _ctx_links.load_keys_quiet()
+    bindings = _ctx_links.load_links_quiet()
     p = os.path.realpath(d)
     p_nfc = unicodedata.normalize("NFC", p) if bindings else ""
     while True:
         if os.path.lexists(os.path.join(p, ".git")):
             return False
-        if bindings and p_nfc in bindings:
-            return False
+        if bindings:
+            entry = bindings.get(p_nfc)
+            if entry and _ctx_links.is_live(p_nfc, entry):
+                return False
         parent = os.path.dirname(p)
         if parent == p:
             return True

@@ -12,13 +12,13 @@ RES="$( (
   [ -n "$CTX_DATA" ] || exit 1
   ctx_resolve_ctx >/dev/null 2>&1 || exit
   on=""
+  wt_root=""
   if [ "$CTX_MODE" = worktree ]; then
-    wt_target="$(ctx_link_get "$CTX_WORKTREE" worktree)"
-    [ -n "$wt_target" ] && [ -d "$wt_target" ] && on=1
+    wt_root="$CTX_WORKTREE"
   else
     [ "$(ctx_topic pick "$CTX_WS_DIR" "" "$(ctx_session_id)")" = "$CTX_TOPIC" ] && on=1
   fi
-  printf '%s\n%s\n%s' "$CTX_DIR" "$on" "$CTX_WS_DIR"
+  printf '%s\n%s\n%s\n%s' "$CTX_DIR" "$on" "$CTX_WS_DIR" "$wt_root"
 ) 2>/dev/null || true)"
 
 if [ -z "$RES" ] && [ -n "$CTX_DATA" ]; then
@@ -32,11 +32,17 @@ import re
 import sys
 
 bin_dir, res, strategy_dir = sys.argv[1:4]
-ctx_dir, attached, ws_dir = (res.split("\n", 2) + ["", "", ""])[:3]
+ctx_dir, attached, ws_dir, wt_root = (res.split("\n", 3) + ["", "", "", ""])[:4]
 sys.path.insert(0, bin_dir)
 import _ctx_lang  # noqa: E402
+import _ctx_links  # noqa: E402
 import _ctx_strategy  # noqa: E402
 import _ctx_todo  # noqa: E402
+
+if wt_root:
+    entry = _ctx_links.get_binding(wt_root, mode="worktree")
+    if entry and os.path.isdir(entry["target"]):
+        attached = "1"
 
 home = os.path.expanduser("~")
 

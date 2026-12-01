@@ -1,6 +1,6 @@
 """Local out-of-tree binding registry for worktree and dir-mode contexts.
 
-Shared by _ctx-lib.sh, ctx-init, ctx-hook, ctx-start, ctx-status, ctx-archive, and ctx-setup.
+Shared by _ctx-lib.sh, ctx-init, ctx-hook, ctx-remind, ctx-start, ctx-status, ctx-archive, and ctx-setup.
 Bindings live in ~/.local/state/z-agent/links.json (machine-local state, never committed) so
 z-agent never creates .agent-context symlinks or modifies .git/info/exclude inside working trees.
 """
@@ -91,7 +91,8 @@ def _worktree_git_id(root):
     return [st.st_dev, st.st_ino, st.st_mtime_ns]
 
 
-def _entry_matches_live(root_c, entry):
+def is_live(root_c, entry):
+    """Return False when root_c exists on disk but no longer matches a worktree entry's git_id."""
     if entry.get("mode") != "worktree":
         return True
     saved = entry.get("git_id")
@@ -126,37 +127,26 @@ def _extract_links(data, mode=None):
         gid = val.get("git_id")
         if m == "worktree" and isinstance(gid, list) and len(gid) == 3:
             item["git_id"] = gid
-        if not _entry_matches_live(k_nfc, item):
-            continue
         out[k_nfc] = item
     return out
 
 
 def load_links_quiet(mode=None, path=None):
-    """Read bindings without failing on missing or corrupt files."""
+    """Read raw bindings without failing on missing or corrupt files; validate hits via lookup_binding or is_live."""
     p = path or registry_path()
     if not os.path.isfile(p):
         return {}
     return _extract_links(_ctx_lang.read_json_quiet(p), mode=mode)
 
 
-def load_keys_quiet(mode=None, path=None):
-    """Return frozenset of canonical bound root paths, or empty frozenset if absent."""
-    p = path or registry_path()
-    if not os.path.isfile(p):
-        return frozenset()
-    return frozenset(load_links_quiet(mode=mode, path=p).keys())
-
-
 def lookup_binding(links, root, mode=None):
-    """Look up a binding in a loaded links dict, following git worktree moves via git_id."""
+    """Look up a live binding in a loaded links dict, following git worktree moves via git_id."""
     if not links:
         return None
     root_c = canon(root)
     entry = links.get(root_c)
-    if entry is not None:
-        if mode is None or entry.get("mode") == mode:
-            return entry
+    if entry is not None and (mode is None or entry.get("mode") == mode) and is_live(root_c, entry):
+        return entry
     if mode in (None, "worktree"):
         cur_gid = _worktree_git_id(root_c)
         if cur_gid is not None:
@@ -184,7 +174,7 @@ def has_ancestor_binding(start_dir, mode=None, path=None):
             return False
         p = parent
         entry = links.get(p)
-        if entry and os.path.isdir(entry["target"]):
+        if entry and is_live(p, entry) and os.path.isdir(entry["target"]):
             return True
 
 
@@ -244,7 +234,7 @@ def rekey_moved(root, workspace, target, path=None):
     if not links:
         return False
     root_c = canon(root)
-    if root_c in links:
+    if root_c in links and is_live(root_c, links[root_c]):
         return False
     entry = lookup_binding(links, root_c, mode="worktree")
     if not entry or canon(entry["target"]) != canon(target):

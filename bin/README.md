@@ -51,7 +51,7 @@ Helper modules prefixed with `_` are sourced or invoked by the CLI scripts above
 | `_ctx_jsonspan.py` | `ctx-install` | Byte-preserving JSON member add, replace, and remove for tool hook configs |
 | `_ctx_lang.py` | `ctx-config`, `ctx-setup`, `ctx-remind`, `ctx-hook`, `ctx-status` | Global and workspace `reply_language` / `context_language` validation, merging, and `[z-agent turn]` formatting |
 | `_ctx_lessons.py` | `ctx-lessons`, `ctx-workspace`, `ctx-status` | Evaluate `applies_if` conditions with OID caching and time budgets |
-| `_ctx_links.py` | `_ctx-lib.sh`, `ctx-init`, `ctx-hook`, `ctx-start`, `ctx-status`, `ctx-archive`, `ctx-setup` | Locked local binding registry (`~/.local/state/z-agent/links.json`) for worktree and dir-mode contexts, pruning, and legacy `.agent-context` migration |
+| `_ctx_links.py` | `_ctx-lib.sh`, `ctx-init`, `ctx-hook`, `ctx-remind`, `ctx-start`, `ctx-status`, `ctx-archive`, `ctx-setup` | Locked local binding registry (`~/.local/state/z-agent/links.json`) for worktree and dir-mode contexts, pruning, and legacy `.agent-context` migration |
 | `_ctx_strategy.py` | `str-status`, `ctx-status`, `ctx-impact`, `ctx-remind`, `_ctx_backlog.py`, `_ctx-lib.sh` | Shared `STRATEGY.md` frontmatter and layer reader |
 | `_ctx_tiers.py` | `ctx-status`, `ctx-promote` | Full-tier directory guide text shared across scripts |
 | `_ctx_todo.py` | `ctx-remind`, `ctx-save` | Count open/done checklist items in `TODO.md` and warn when empty |

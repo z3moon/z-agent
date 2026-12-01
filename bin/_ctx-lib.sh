@@ -923,8 +923,9 @@ while True:
     if parent == p:
         break
     p = parent
-    entry = links.get(unicodedata.normalize("NFC", p))
-    if not entry or not os.path.isdir(entry["target"]):
+    p_nfc = unicodedata.normalize("NFC", p)
+    entry = links.get(p_nfc)
+    if not entry or not _ctx_links.is_live(p_nfc, entry) or not os.path.isdir(entry["target"]):
         continue
     target = os.path.realpath(entry["target"])
     if entry["mode"] == "worktree" and os.path.isfile(os.path.join(target, "HANDOFF.md")):
