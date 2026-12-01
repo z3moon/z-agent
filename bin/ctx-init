@@ -5,7 +5,7 @@
 #   ctx-init [--main-branch <branch>] [--existing continue|keep|fresh]
 #   ctx-init --on [--topic <topic>] [--main-branch <branch>] [--nested]
 #   ctx-init --off
-#   ctx-init --prune
+#   ctx-init --prune [--dry-run | <path> ...]
 #
 #   In a linked worktree, creates a context named after the worktree directory; outside one, skips.
 #   --existing  User choice when an unbound worktree meets a same-name context (continue or keep)
@@ -15,7 +15,8 @@
 #               "ctx-init: confirm nested workspace ..." and exits 0 without writing unless --nested is set.
 #   --nested    Confirm creating an independent dir-mode workspace under an enabled ancestor.
 #   --off       Remove the dir-mode local binding while keeping all topics intact.
-#   --prune     Remove stale entries from ~/.local/state/z-agent/links.json whose directory or target is missing.
+#   --prune     Remove stale entries from ~/.local/state/z-agent/links.json (or only the given paths).
+#               Pass --dry-run to inspect stale bindings and their active contexts or topics without writing.
 #   A new context keeps a marker under .git/ctx-pending/ until its bootstrap commit lands.
 #   A later run from that checkout or directory finishes the binding, hook wiring, and commit.
 #   CTX_INIT_BARRIER  Test hook that holds concurrent runs before mv so tests can force a race.
@@ -27,6 +28,8 @@ MODE=""
 TOPIC=""
 EXISTING=""
 NESTED=0
+DRY_RUN=0
+PRUNE_PATHS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --main-branch) [ $# -ge 2 ] || die "--main-branch requires a branch name."; MAIN="$2"; shift 2 ;;
@@ -34,18 +37,32 @@ while [ $# -gt 0 ]; do
     --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
     --existing) [ $# -ge 2 ] || die "--existing requires continue, keep, or fresh."; EXISTING="$2"; shift 2 ;;
     --nested) NESTED=1; shift ;;
-    *) die "unknown argument: $1 (see usage in $0 header)" ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -*) die "unknown argument: $1 (see usage in $0 header)" ;;
+    *) PRUNE_PATHS+=("$1"); shift ;;
   esac
 done
 [ -z "$TOPIC" ] || [ "$MODE" = on ] || die "--topic requires --on."
 [ "$NESTED" -eq 0 ] || [ "$MODE" = on ] || die "--nested requires --on."
+[ "$DRY_RUN" -eq 0 ] || [ "$MODE" = prune ] || die "--dry-run requires --prune."
+[ -z "${PRUNE_PATHS[0]+x}" ] || [ "$MODE" = prune ] || die "unknown argument: ${PRUNE_PATHS[0]} (see usage in $0 header)"
+[ "$DRY_RUN" -eq 0 ] || [ -z "${PRUNE_PATHS[0]+x}" ] || die "--dry-run cannot be combined with explicit paths."
 [ -z "$MAIN" ] || [ "$MODE" != off ] || die "--off does not accept other arguments."
 [ -z "$MAIN" ] || [ "$MODE" != prune ] || die "--prune does not accept other arguments."
 case "$EXISTING" in ""|continue|keep|fresh) ;; *) die "--existing must be continue, keep, or fresh: $EXISTING" ;; esac
 [ -z "$EXISTING" ] || [ -z "$MODE" ] || die "--existing cannot be combined with --on, --off, or --prune."
 
 if [ "$MODE" = prune ]; then
-  PRUNED="$(python3 "$CTX_BIN/_ctx_links.py" prune)" || exit 1
+  if [ "$DRY_RUN" -eq 1 ]; then
+    REPORT="$(python3 "$CTX_BIN/_ctx_links.py" stale-report)" || exit 1
+    if [ -z "$REPORT" ]; then
+      printf 'ctx-init: no stale bindings\n'
+    else
+      printf '%s\n' "$REPORT"
+    fi
+    exit 0
+  fi
+  PRUNED="$(python3 "$CTX_BIN/_ctx_links.py" prune ${PRUNE_PATHS[@]+"${PRUNE_PATHS[@]}"})" || exit 1
   if [ -z "$PRUNED" ]; then
     printf 'ctx-init: no stale bindings\n'
   else

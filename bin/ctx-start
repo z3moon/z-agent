@@ -138,6 +138,27 @@ else
     for f in "$NT" "$NT_ENV"; do
       [ -z "$f" ] || { mkdir -p "${f%/*}" && : >"$f"; } || die "cannot record --no-topic in $f"
     done
+    # Sweep expired --no-topic markers when writing a new one, keeping the current session's markers.
+    python3 - "${NT:+${NT##*/}}" "${NT_ENV:+${NT_ENV##*/}}" <<'PY' 2>/dev/null || true
+import os, sys, time
+keep = set(a for a in sys.argv[1:] if a)
+d = os.path.expanduser("~/.local/state/z-agent/no-topic")
+if os.path.isdir(d):
+    try:
+        ttl = float(os.environ.get("CTX_NO_TOPIC_TTL", "2592000"))
+    except ValueError:
+        ttl = 2592000.0
+    cutoff = time.time() - ttl
+    for entry in os.listdir(d):
+        if entry in keep:
+            continue
+        full = os.path.join(d, entry)
+        try:
+            if not os.path.islink(full) and os.path.isfile(full) and os.path.getmtime(full) < cutoff:
+                os.remove(full)
+        except OSError:
+            pass
+PY
   fi
   if [ "$NO_TOPIC" -eq 1 ] || { [ -z "$TOPIC" ] && { { [ -n "$NT" ] && [ -e "$NT" ]; } || { [ -n "$NT_ENV" ] && [ -e "$NT_ENV" ]; }; }; }; then
     printf 'ctx-start: skip (no topic for this session) %s\n' "$PWD"
@@ -472,7 +493,7 @@ for label, text, path in blocks:
         except OSError:
             pass
 
-# Sweep abandoned session spill files older than the TTL.
+# Sweep abandoned session spill files and expired --no-topic markers older than their TTLs.
 if os.path.isdir(spill_dir):
     try:
         ttl = float(os.environ.get("CTX_SPILL_TTL", "86400"))
@@ -488,6 +509,23 @@ if os.path.isdir(spill_dir):
             full = os.path.join(spill_dir, entry)
             try:
                 if os.path.isfile(full) and os.path.getmtime(full) < cutoff:
+                    os.remove(full)
+            except OSError:
+                pass
+    except OSError:
+        pass
+no_topic_dir = os.path.expanduser("~/.local/state/z-agent/no-topic")
+if os.path.isdir(no_topic_dir):
+    try:
+        nt_ttl = float(os.environ.get("CTX_NO_TOPIC_TTL", "2592000"))
+    except ValueError:
+        nt_ttl = 2592000.0
+    nt_cutoff = time.time() - nt_ttl
+    try:
+        for entry in os.listdir(no_topic_dir):
+            full = os.path.join(no_topic_dir, entry)
+            try:
+                if not os.path.islink(full) and os.path.isfile(full) and os.path.getmtime(full) < nt_cutoff:
                     os.remove(full)
             except OSError:
                 pass

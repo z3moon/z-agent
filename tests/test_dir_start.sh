@@ -653,5 +653,33 @@ if [ $rc -eq 0 ] && grep -qx 'ctx-session: rb1 added (topic b), removed from top
   ok "moving a session ID commits both topic HANDOFFs together"
 else bad "rebind commit rc=$rc out=[$out] files=[$files] $(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/rb)"; fi
 
+# Expired --no-topic markers older than 30 days (CTX_NO_TOPIC_TTL) are swept automatically.
+NTDIR="$HOME/.local/state/z-agent/no-topic"
+mkdir -p "$NTDIR"
+: > "$NTDIR/old-nt-1"
+: > "$NTDIR/old-nt-2"
+: > "$NTDIR/fresh-nt"
+python3 - "$NTDIR/old-nt-1" "$NTDIR/old-nt-2" <<'PY'
+import os, sys, time
+old = time.time() - (31 * 86400)
+for p in sys.argv[1:]:
+    os.utime(p, (old, old))
+PY
+(cd "$N" && "$BIN/ctx-start" --session sid-nt-sweep --no-topic >/dev/null 2>&1)
+sweep1_ok=0
+[ ! -e "$NTDIR/old-nt-1" ] && [ ! -e "$NTDIR/old-nt-2" ] && [ -e "$NTDIR/fresh-nt" ] && [ -e "$NTDIR/sid-nt-sweep" ] && sweep1_ok=1
+: > "$NTDIR/old-nt-3"
+python3 - "$NTDIR/old-nt-3" <<'PY'
+import os, sys, time
+old = time.time() - (31 * 86400)
+os.utime(sys.argv[1], (old, old))
+PY
+(cd "$N" && "$BIN/ctx-start" --session sid-nt-normal --topic main >/dev/null 2>&1)
+if [ $sweep1_ok -eq 1 ] && [ ! -e "$NTDIR/old-nt-3" ] && [ -e "$NTDIR/fresh-nt" ]; then
+  ok "expired --no-topic markers older than 30 days are swept on --no-topic and normal ctx-start"
+else
+  bad "no-topic sweep s1=$sweep1_ok ls=[$(ls "$NTDIR" 2>/dev/null | tr '\n' ' ')]"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

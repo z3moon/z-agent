@@ -219,5 +219,57 @@ else
   bad "edge6 rc=$rc_dpr/$rc_cmig/$rc_sa conf=[$conf_cur] dsu=[$out_dsu] dpr=[$out_dpr] cmig=[$out_cmig] sa=[$out_sa]"
 fi
 
+# 7. ctx-init --prune --dry-run inspects stale worktrees and dir topics, and selective --prune removes only chosen paths
+DRY_D=$HOME/dry-notes
+mkdir -p "$DRY_D"
+(cd "$DRY_D" && "$BIN/ctx-init" --on --topic alpha >/dev/null 2>&1)
+(cd "$DRY_D" && "$BIN/ctx-init" --on --topic beta >/dev/null 2>&1)
+# Add a non-topic worktree context in the same workspace to ensure stale-report filters strictly by topic frontmatter
+mkdir -p "$W/dry-notes/wt-mixed"
+printf -- '---\nworkspace: dry-notes\nbranch_dir: wt-mixed\nbranch: feat/mixed\nstatus: active\nupdated: 2026-01-01\n---\n' > "$W/dry-notes/wt-mixed/HANDOFF.md"
+DRY_WT=$HOME/wt-dry
+git -C "$R" worktree add -q -b wt-dry "$DRY_WT" main
+(cd "$DRY_WT" && "$BIN/ctx-init" >/dev/null 2>&1)
+python3 - "$W/repo/wt-dry/HANDOFF.md" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read().replace("worktrees:\n", "worktrees:\n  - other-box.example: ~/wt/wt-dry\n", 1)
+open(p, "w").write(s)
+PY
+rm -rf "$DRY_D" "$DRY_WT"
+git -C "$R" worktree prune
+cp "$REG" "$S/reg.before-dry"
+out_dry=$("$BIN/ctx-init" --prune --dry-run 2>&1); rc_dry=$?
+dry_same=0; cmp -s "$REG" "$S/reg.before-dry" && dry_same=1
+# Flag guards for --dry-run and positional args outside --prune
+fg_ok=1
+"$BIN/ctx-init" --dry-run >/dev/null 2>&1 && fg_ok=0
+"$BIN/ctx-init" --prune --dry-run "$DRY_D" >/dev/null 2>&1 && fg_ok=0
+"$BIN/ctx-init" --on "$DRY_D" >/dev/null 2>&1 && fg_ok=0
+# Selective prune removes only DRY_D, leaving DRY_WT and live WT untouched
+out_sel1=$("$BIN/ctx-init" --prune "$DRY_D" "$WT" 2>&1); rc_sel1=$?
+out_dry2=$("$BIN/ctx-init" --prune --dry-run 2>&1); rc_dry2=$?
+out_sel2=$("$BIN/ctx-init" --prune "$DRY_WT" 2>&1); rc_sel2=$?
+out_dry3=$("$BIN/ctx-init" --prune --dry-run 2>&1); rc_dry3=$?
+if [ $rc_dry -eq 0 ] && [ $dry_same -eq 1 ] && [ $fg_ok -eq 1 ] \
+   && grep -qF '[dir] ~/dry-notes ->' <<<"$out_dry" \
+   && grep -q '  topic   : alpha (status active,' <<<"$out_dry" \
+   && grep -q '  topic   : beta (status active,' <<<"$out_dry" \
+   && ! grep -qF 'wt-mixed' <<<"$out_dry" \
+   && grep -qF '  archive : ctx-archive -w dry-notes <topic> --abandoned|--merged' <<<"$out_dry" \
+   && grep -qF '[worktree] ~/wt-dry ->' <<<"$out_dry" \
+   && grep -q '  context : repo/wt-dry (status active, branch wt-dry (exists),.*other hosts: other-box.example)' <<<"$out_dry" \
+   && grep -qF '  archive : ctx-archive -w repo wt-dry --abandoned|--merged' <<<"$out_dry" \
+   && [ $rc_sel1 -eq 0 ] && grep -q 'ctx-init: pruned .*dry-notes (dir)' <<<"$out_sel1" \
+   && ! grep -q 'wt-dry' <<<"$out_sel1" && ! grep -q 'wt-clean' <<<"$out_sel1" \
+   && [ $rc_dry2 -eq 0 ] && ! grep -q 'dry-notes' <<<"$out_dry2" && grep -q 'wt-dry' <<<"$out_dry2" \
+   && [ $rc_sel2 -eq 0 ] && grep -q 'ctx-init: pruned .*wt-dry (worktree)' <<<"$out_sel2" \
+   && [ $rc_dry3 -eq 0 ] && grep -qxF 'ctx-init: no stale bindings' <<<"$out_dry3" \
+   && (cd "$WT" && "$BIN/ctx-status" >/dev/null 2>&1); then
+  ok "ctx-init --prune --dry-run reports stale contexts and topics accurately and selective --prune removes only chosen stale paths"
+else
+  bad "dry/sel rcs=$rc_dry/$rc_sel1/$rc_dry2/$rc_sel2/$rc_dry3 fg=$fg_ok dry=[$out_dry] sel1=[$out_sel1] dry2=[$out_dry2] dry3=[$out_dry3]"
+fi
+
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

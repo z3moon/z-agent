@@ -8,6 +8,8 @@ import errno
 import fcntl
 import json
 import os
+import re
+import socket
 import subprocess
 import sys
 import time
@@ -15,6 +17,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _ctx_lang  # noqa: E402
+import _ctx_strategy  # noqa: E402
 
 SCHEMA_VERSION = 1
 MODES = ("dir", "worktree")
@@ -327,9 +330,22 @@ def inspect_registry(path=None):
     return links, stale, warns
 
 
-def prune_bindings(path=None):
-    """Remove bindings whose bound directory or target no longer exists."""
+def _match_targets(only):
+    wanted = set()
+    for p in only:
+        if not p:
+            continue
+        wanted.add(unicodedata.normalize("NFC", p))
+        exp = os.path.expanduser(p)
+        wanted.add(unicodedata.normalize("NFC", os.path.abspath(exp)))
+        wanted.add(canon(p))
+    return wanted
+
+
+def prune_bindings(path=None, only=None):
+    """Remove stale bindings (all, or restricted to paths in only)."""
     p = path or registry_path()
+    wanted = _match_targets(only) if only else None
     lk = _lock_file(path=p)
     try:
         if not os.path.lexists(p):
@@ -338,6 +354,8 @@ def prune_bindings(path=None):
         links = data["links"]
         pruned = []
         for key in sorted(list(links.keys())):
+            if wanted is not None and unicodedata.normalize("NFC", key) not in wanted:
+                continue
             val = links[key]
             raw_m = val.get("mode", "") if isinstance(val, dict) else ""
             raw_t = val.get("target", "") if isinstance(val, dict) else ""
@@ -370,6 +388,124 @@ def prune_bindings(path=None):
         return pruned
     finally:
         lk.close()
+
+
+def _read_handoff_meta(handoff_path, local_host):
+    meta = {"status": "", "branch": "", "topic": "", "updated": "", "other_hosts": [], "summary": ""}
+    try:
+        with open(handoff_path, encoding="utf-8-sig", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return meta
+    if not lines or lines[0].strip() != "---":
+        return meta
+    end = None
+    in_wt = False
+    for i, line in enumerate(lines[1:], start=1):
+        s = line.strip()
+        if s == "---":
+            end = i
+            break
+        if line.startswith(("status:", "branch:", "topic:", "updated:")):
+            k, v = line.split(":", 1)
+            meta[k] = _ctx_strategy._scalar(v)
+            in_wt = False
+        elif line.startswith("worktrees:"):
+            in_wt = True
+        elif in_wt and line[:1] in (" ", "\t"):
+            if s.startswith("- "):
+                item = _ctx_strategy._scalar(s[2:])
+                if ": " in item:
+                    host = item.split(": ", 1)[0].strip()
+                    if host and host != local_host and host not in meta["other_hosts"]:
+                        meta["other_hosts"].append(host)
+        elif s and not s.startswith("#"):
+            in_wt = False
+    if end is not None:
+        in_sec = False
+        for line in lines[end + 1:]:
+            s = line.strip()
+            if s.startswith("## "):
+                if in_sec:
+                    break
+                if s.lower() in ("## current status", "## 현재 상태"):
+                    in_sec = True
+                continue
+            if not in_sec or not s or s.startswith("<!--"):
+                continue
+            clean = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", s)
+            meta["summary"] = clean if len(clean) <= 100 else clean[:99] + "…"
+            break
+    return meta
+
+
+def _branch_state(ws_dir, branch):
+    if not branch:
+        return ""
+    wj = os.path.join(ws_dir, "workspace.json")
+    try:
+        with open(wj, encoding="utf-8-sig", errors="replace") as f:
+            repo = json.load(f).get("path", "")
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(repo, str) or not repo:
+        return ""
+    repo_exp = os.path.expanduser(repo)
+    if not os.path.isdir(repo_exp):
+        return ""
+    cmd = (["git", "-C", repo_exp] if os.path.exists(os.path.join(repo_exp, ".git"))
+           else ["git", "--git-dir=" + repo_exp])
+    p = subprocess.run(cmd + ["show-ref", "--verify", "--quiet", "refs/heads/" + branch],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return "exists" if p.returncode == 0 else "missing"
+
+
+def stale_report(path=None):
+    """Build a read-only report of stale bindings and their active contexts or topics."""
+    p = path or registry_path()
+    if os.path.lexists(p):
+        _load_strict_registry(p)
+    links, stale, warns = inspect_registry(path=p)
+    local_host = socket.gethostname()
+    out = ["WARN: %s" % w for w in warns]
+    for key, m, target, reason in stale:
+        ws = links.get(key, {}).get("workspace", "") or os.path.basename(
+            os.path.dirname(target) if m == "worktree" else target)
+        out.append("[%s] %s -> %s (%s)" % (m, _ctx_lang.short_path(key), _ctx_lang.short_path(target), reason))
+        if m == "worktree":
+            h = os.path.join(target, "HANDOFF.md")
+            if os.path.isfile(h):
+                meta = _read_handoff_meta(h, local_host)
+                ws_dir = os.path.dirname(target)
+                cname = os.path.basename(target)
+                bstate = _branch_state(ws_dir, meta["branch"])
+                bdesc = "%s (%s)" % (meta["branch"], bstate) if meta["branch"] and bstate else (meta["branch"] or "none")
+                hosts = "; other hosts: %s" % ", ".join(meta["other_hosts"]) if meta["other_hosts"] else ""
+                out.append("  context : %s/%s (status %s, branch %s, updated %s%s)"
+                           % (ws, cname, meta["status"] or "?", bdesc, meta["updated"] or "?", hosts))
+                if meta["status"] == "active":
+                    out.append("  archive : ctx-archive -w %s %s --abandoned|--merged" % (ws, cname))
+            else:
+                out.append("  context : (none)")
+        elif m == "dir":
+            topics = []
+            if os.path.isdir(target):
+                for name in sorted(os.listdir(target)):
+                    h = os.path.join(target, name, "HANDOFF.md")
+                    if not os.path.isfile(h):
+                        continue
+                    meta = _read_handoff_meta(h, local_host)
+                    if meta["topic"]:
+                        topics.append((name, meta))
+            if topics:
+                for tname, meta in topics:
+                    tail = " — " + meta["summary"] if meta["summary"] else ""
+                    out.append("  topic   : %s (status %s, updated %s)%s"
+                               % (tname, meta["status"] or "?", meta["updated"] or "?", tail))
+                out.append("  archive : ctx-archive -w %s <topic> --abandoned|--merged" % ws)
+            else:
+                out.append("  topics  : (none)")
+    return out
 
 
 def _list_repo_worktrees(repo_path):
@@ -487,9 +623,13 @@ def _cli(argv):
         if target:
             print(target)
         return 0
-    if cmd == "prune" and not args:
-        for root, mode, target, reason in prune_bindings():
+    if cmd == "prune":
+        for root, mode, target, reason in prune_bindings(only=args or None):
             print("%s\t%s\t%s\t%s" % (root, mode, target, reason))
+        return 0
+    if cmd == "stale-report" and not args:
+        for line in stale_report():
+            print(line)
         return 0
     if cmd == "migrate" and len(args) == 1:
         for status, root, mode, ws, target, cur in migrate_legacy(args[0]):
