@@ -765,7 +765,7 @@ for n in z-ctx-on z-str-init z-str-update; do
   fm "$n" | grep -qx 'disable-model-invocation: true' || good=0
   grep -A1 -x 'policy:' "$SKILLS/$n/agents/openai.yaml" 2>/dev/null | grep -qx '  allow_implicit_invocation: false' || good=0
 done
-for n in z-ctx-off z-ctx-archive z-ctx-prune z-str-next z-str-review z-str-check; do
+for n in z-ctx-off z-ctx-archive z-ctx-prune z-str-next z-str-review z-str-check z-fix-fanout z-task-relay; do
   [ -f "$SKILLS/$n/SKILL.md" ] && ! fm "$n" | grep -q 'disable-model-invocation' || good=0
   ! grep -q 'allow_implicit_invocation: false' "$SKILLS/$n/agents/openai.yaml" 2>/dev/null || good=0
 done
@@ -778,6 +778,11 @@ done | sort -u)
 good=1
 for r in $refs; do [ -f "$root/${r#*/.code/}" ] || good=0; done
 if [ -n "$refs" ] && [ $good -eq 1 ]; then ok "skill paths referenced in rules exist"; else bad "rule skill paths [$refs]"; fi
+
+srefs=$(grep -hoE '~/.config/z-agent/.code/(prompts|skills)/[^` ,)]+' "$SKILLS"/*/SKILL.md | sed 's/\.$//' | sort -u)
+good=1
+for r in $srefs; do [ -f "$root/${r#*/.code/}" ] || good=0; done
+if [ -n "$srefs" ] && [ $good -eq 1 ]; then ok "code paths referenced in skills exist"; else bad "skill code paths [$srefs]"; fi
 
 # Standalone strategy rule is always_on and does not depend on ctx-start: skip.
 if [ "$(head -1 "$RULES/agent_strategy.md" 2>/dev/null)" = "---" ] \

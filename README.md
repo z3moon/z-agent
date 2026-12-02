@@ -159,5 +159,5 @@ rm -rf ~/z-agent-data
 | [AGENTS.md](AGENTS.md) | Complete operating protocol, file formats, conditional lessons, tiers, and concurrency model |
 | [bin/README.md](bin/README.md) | All `ctx-*` and `str-status` CLI commands, internal helpers, and the `_ctx-lib.sh` extension contract |
 | [rules/README.md](rules/README.md) | Core and optional rule modules (`agent_context`, `agent_strategy`, `publishing_approval`) |
-| [skills/README.md](skills/README.md) | Context and strategy slash skills (`/z-ctx-*`, `/z-str-*`) and invocation policies |
+| [skills/README.md](skills/README.md) | Context, strategy, and task workflow slash skills (`/z-*`) and invocation policies |
 | [tests/README.md](tests/README.md) | Test runner, bash 3.2 compatibility matrix, and per-suite coverage |

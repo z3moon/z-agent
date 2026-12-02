@@ -200,7 +200,7 @@ actual_skills = {
 for name in sorted(actual_skills):
     if f"`{name}`" not in skills_doc:
         errors.append(f"skills/README.md missing `{name}`")
-for listed in sorted(set(re.findall(r"`(z-(?:ctx|str)-[a-z0-9-]+)`", skills_doc))):
+for listed in sorted(set(re.findall(r"^\|\s*`(z-[a-z0-9-]+)`\s*\|", skills_doc, re.M))):
     if listed not in actual_skills:
         errors.append(f"skills/README.md lists unknown skill `{listed}`")
 
@@ -229,7 +229,7 @@ else
   bad "subdirectory README drift:"$'\n'"$out"
 fi
 
-# 4. Public docs contain no Hangul characters.
+# 4. Public docs, prompts, and skills contain no Hangul characters.
 out=$(python3 - "$REPO" <<'PY'
 import os, re, sys
 
@@ -243,6 +243,16 @@ docs = [
     "skills/README.md",
     "tests/README.md",
 ]
+for top in ("prompts", "skills"):
+    base = os.path.join(repo, top)
+    if not os.path.isdir(base):
+        continue
+    for dirpath, _, filenames in os.walk(base):
+        for fn in sorted(filenames):
+            if fn.endswith((".md", ".sh")):
+                rel = os.path.relpath(os.path.join(dirpath, fn), repo)
+                if rel not in docs:
+                    docs.append(rel)
 rx = re.compile(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]")
 hits = []
 for rel in docs:
@@ -253,13 +263,13 @@ for rel in docs:
 if hits:
     print("\n".join(hits))
     sys.exit(1)
-print(f"checked {len(docs)} docs")
+print(f"checked {len(docs)} files")
 PY
 2>&1); rc=$?
 if [ $rc -eq 0 ]; then
-  ok "zero Hangul characters in public docs ($out)"
+  ok "zero Hangul characters in public docs, prompts, and skills ($out)"
 else
-  bad "Hangul found in public docs:"$'\n'"$out"
+  bad "Hangul found in public docs, prompts, or skills:"$'\n'"$out"
 fi
 
 # 5. Mermaid blocks in root README.md are closed, typed, and free of raw HTML tags.

@@ -27,7 +27,7 @@ tests/compare_bin.sh <baseline-rev>
 
 | Script / Env | Purpose |
 |---|---|
-| `run` | Snapshot `bin/`, `rules/`, `skills/`, `tests/`, `.githooks/`, and `_template_*`, run bash 3.2 syntax checks when `CTX_BASH32` is executable, and run `test_*.sh` in parallel |
+| `run` | Snapshot `bin/`, `prompts/`, `rules/`, `skills/`, `tests/`, `.githooks/`, and `_template_*`, run bash 3.2 syntax checks when `CTX_BASH32` is executable, and run `test_*.sh` in parallel |
 | `matrix.sh` | Invoke `tests/run --matrix` across system bash and bash 3.2 with session ID env vars set and unset |
 | `compare_bin.sh` | Diff worktree outputs between a baseline revision and the working tree (or a second revision) with fixed timestamps |
 | `CTX_BASH32` | Path to a bash 3.2 binary for syntax checks and matrix runs (default `/tmp/b32bin/bash`) |
@@ -73,6 +73,7 @@ tests/compare_bin.sh <baseline-rev>
 | Suite | Coverage |
 |---|---|
 | `test_install.sh` | `ctx-install` tool detection, optional modules, byte-exact hook JSON edits, uninstall safety, `README.md` exclusion, and skill frontmatter policies |
+| `test_fanout.sh` | `z-fix-fanout` (`fanout.sh`) issue/task parsing, branch validation, `fanout.d/*.sh` drop-in hooks, prompt rendering with `prompts/task-core.md`, and mock backend launch |
 | `test_hook.sh` | `ctx-hook` (`SessionStart` and `turn` modes), `ctx-remind`, timeout handling, subagent skip, and bounded logging |
 | `test_lang.sh` | Global and workspace `reply_language` / `context_language` (`_ctx_lang.py`, `ctx-config`, `ctx-setup`, `ctx-remind`, `ctx-hook`, `ctx-status`, and uninstall preservation) |
 | `test_precommit.sh` | `.githooks/pre-commit` 5MB commit guard on unusual filenames and `ctx-save` |

@@ -35,7 +35,7 @@ SNAP=$(mktemp -d /tmp/ctxrun.XXXX)
 SNAP=$(cd "$SNAP" && pwd -P)
 trap 'rm -rf "$SNAP"' EXIT
 # Copy only files read by tests (CTX_CODE and tests itself).
-PARTS="bin rules skills tests .githooks _template_*"
+PARTS="bin prompts rules skills tests .githooks _template_*"
 (cd "$SRC" && cp -R $PARTS "$SNAP/") || { echo "tests/run: failed to create snapshot ($SRC)" >&2; exit 2; }
 if rev=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null); then
   [ -z "$(cd "$SRC" && git status --porcelain -- $PARTS)" ] || rev="$rev+dirty"
@@ -46,7 +46,7 @@ echo "tests/run: running from $rev snapshot of $PARTS ($SNAP), $JOBS jobs"
 # Catch bash 3.2 syntax errors before running any tests.
 if [ -x "$B32" ]; then
   errs=""
-  for p in "$SNAP"/bin/* "$SNAP"/tests/*; do
+  for p in "$SNAP"/bin/* "$SNAP"/tests/* "$SNAP"/skills/*/scripts/*.sh "$SNAP"/skills/*/scripts/*/*.sh; do
     [ -f "$p" ] || continue
     f=${p#"$SNAP"/}
     case "$f" in

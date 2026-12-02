@@ -36,9 +36,10 @@ Prerequisites are summarized at the top of `SETUP.md`.
 ├── .context -> <context repo>     Gitignored. Default ~/z-agent-data/context (linked by ctx-setup --context)
 ├── .strategy -> <strategy repo>   Gitignored. Optional, default ~/z-agent-data/strategy (linked by ctx-setup --strategy)
 ├── bin/                           ctx-* and str-status scripts
+├── prompts/                       Shared prompt procedures referenced by skills (task-core.md)
 ├── rules/                         Global rule sources (symlinked by ctx-install; optional modules only when enabled)
 │   └── attached/                  Protocol read only after ctx-start attaches or prompts (never symlinked)
-├── skills/                        Skill sources: z-ctx-* and z-str-* (symlinked by ctx-install)
+├── skills/                        Skill sources: z-ctx-*, z-str-*, z-fix-fanout, z-task-relay (symlinked by ctx-install)
 ├── _template_workspace/           Workspace bootstrap template
 ├── _template_branch_lite/         Branch bootstrap template (default)
 ├── _template_branch_full/         Extra directories added on promotion
@@ -524,6 +525,7 @@ bash -c 'source "$1" && ctx_resolve_ctx "$2" && printf "%s\n%s\n" "$CTX_DIR" "$C
 - Strategy layer (`str-status`, `_ctx_strategy.py` with the `ctx-status` and `ctx-impact` strategy reads, `ctx-setup --strategy`, `active_layers`, `z-str-*` skills): `tests/test_strategy.sh`
 - `ctx-decide` / `_ctx_decisions.py` / `ctx-save` warnings / `ctx-promote`: `tests/test_decide.sh`
 - `ctx-install` / `_ctx_jsonspan.py` / `rules/` / `skills/`: `tests/test_install.sh`
+- `z-fix-fanout` (`fanout.sh`, `prompts/task-core.md`, `fanout.d/*.sh` drop-in hooks): `tests/test_fanout.sh`
 - `ctx-hook`, `ctx-remind`, and first starts killed at its timeout: `tests/test_hook.sh`
 - Global and workspace language config (`_ctx_lang.py`, `ctx-config`, `ctx-setup --reply-lang`/`--context-lang`, `ctx-remind`, `ctx-hook`, `ctx-status`): `tests/test_lang.sh`
 - `ctx-start` / `ctx-session`: `tests/test_start.sh`
