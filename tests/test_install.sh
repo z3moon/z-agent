@@ -5,11 +5,17 @@
 #
 # Usage  tests/test_install.sh
 set -u
-BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
-RULES="$(cd "$BIN/../rules" && pwd -P)"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
+if [ -z "${BIN:-}" ]; then
+  # Install from a copy so the clone's .strategy link cannot add warnings.
+  src="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)"
+  mkdir -p "$S/clone"
+  cp -R "$src/bin" "$src/rules" "$src/skills" "$src/prompts" "$S/clone/"
+  BIN=$S/clone/bin
+fi
+RULES="$(cd "$BIN/../rules" && pwd -P)"
 # Guard against any test call accidentally writing into the real HOME.
 export HOME=$S/nohome
 pass=0; fail=0
