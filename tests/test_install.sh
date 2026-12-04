@@ -765,7 +765,7 @@ for n in z-ctx-on z-str-init z-str-update; do
   fm "$n" | grep -qx 'disable-model-invocation: true' || good=0
   grep -A1 -x 'policy:' "$SKILLS/$n/agents/openai.yaml" 2>/dev/null | grep -qx '  allow_implicit_invocation: false' || good=0
 done
-for n in z-ctx-off z-ctx-archive z-ctx-prune z-str-next z-str-review z-str-check z-fix-fanout z-task-relay; do
+for n in z-ctx-off z-ctx-archive z-ctx-prune z-str-next z-str-review z-str-check z-fix z-fix-fanout z-task-relay; do
   [ -f "$SKILLS/$n/SKILL.md" ] && ! fm "$n" | grep -q 'disable-model-invocation' || good=0
   ! grep -q 'allow_implicit_invocation: false' "$SKILLS/$n/agents/openai.yaml" 2>/dev/null || good=0
 done

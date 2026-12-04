@@ -39,7 +39,7 @@ Prerequisites are summarized at the top of `SETUP.md`.
 ├── prompts/                       Shared prompt procedures referenced by skills (task-core.md)
 ├── rules/                         Global rule sources (symlinked by ctx-install; optional modules only when enabled)
 │   └── attached/                  Protocol read only after ctx-start attaches or prompts (never symlinked)
-├── skills/                        Skill sources: z-ctx-*, z-str-*, z-fix-fanout, z-task-relay (symlinked by ctx-install)
+├── skills/                        Skill sources: z-ctx-*, z-str-*, z-fix, z-fix-fanout, z-task-relay (symlinked by ctx-install)
 ├── _template_workspace/           Workspace bootstrap template
 ├── _template_branch_lite/         Branch bootstrap template (default)
 ├── _template_branch_full/         Extra directories added on promotion

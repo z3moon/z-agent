@@ -25,10 +25,11 @@ Invoke skills with `/z-*` in Antigravity and Claude Code, or `$z-*` in Codex.
 
 ## Task Workflow Skills
 
-Both workflow skills share the per-task procedure in [`prompts/task-core.md`](../prompts/task-core.md).
+All workflow skills share the per-task procedure in [`prompts/task-core.md`](../prompts/task-core.md).
 
 | Skill | Invocation policy | Purpose |
 |---|---|---|
+| `z-fix` | User or natural language | Fix one issue link or plain-text task end to end in the current session (analyze, brief, fix, verify, cold review, local commit, report) |
 | `z-fix-fanout` | User or natural language | Fan out GitHub issue URLs (or trackers added via `~/.config/z-agent/fanout.d/*.sh`) or plain-text tasks into child herdr/Orca worktrees and yolo-mode agent sessions |
 | `z-task-relay` | User or natural language | Run a repository's task list sequentially by handing one task at a time to a fresh subagent, verifying commits, and judging improvement proposals |
 
