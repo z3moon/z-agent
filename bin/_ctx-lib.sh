@@ -565,6 +565,35 @@ with open(root + "/.git/ctx.lock", "w") as lock:
 PY
 }
 
+# Stop before a move when uncommitted files under repo-relative path $1 exceed .githooks/pre-commit's
+# 5MB limit, whose rejection would otherwise come after the move. $2 names the commit in the message.
+ctx_check_big_files() {
+  local big
+  big="$(python3 - "$CTX_DATA" "$1" <<'PY'
+import os, subprocess, sys
+root, rel = sys.argv[1:3]
+p = subprocess.run(["git", "-C", root, "--no-optional-locks", "status", "--porcelain", "-z", "-uall", "--", ":(literal)" + rel],
+                   stdout=subprocess.PIPE)
+if p.returncode:
+    sys.exit(p.returncode)
+recs = p.stdout.split(b"\0")
+i = 0
+while i < len(recs):
+    rec, i = recs[i], i + 1
+    if len(rec) < 4:
+        continue
+    # A rename or copy record is followed by its source path.
+    if rec[:1] in (b"R", b"C") or rec[1:2] in (b"R", b"C"):
+        i += 1
+    path = os.path.join(root.encode(), rec[3:])
+    if os.path.isfile(path) and os.path.getsize(path) > 5 * 1024 * 1024:
+        print(rec[3:].decode("utf-8", "replace"))
+PY
+)" || exit 1
+  [ -z "$big" ] || die "files over the 5MB commit limit would go into the $2 commit. Move them out of the context (workfiles/ is committed too; keep only a summary or compressed copy), then retry.
+$(sed 's/^/  /' <<<"$big")"
+}
+
 # Set CTX_WS_FILES to workspace $1's top-level files that git tracks or would add (git add refuses an ignored path).
 ctx_ws_files() {
   local p
@@ -1049,7 +1078,7 @@ ctx_no_topic_file() {
 # Modes are list, find, pick, and table.
 ctx_topic() {
   python3 - "$CTX_BIN" "$@" <<'PY'
-import os, re, sys
+import os, sys
 bin_dir, mode, ws_dir = sys.argv[1:4]
 sys.path.insert(0, bin_dir)
 import _ctx_handoff  # noqa: E402
@@ -1078,26 +1107,7 @@ def front(path):
     return topic, sessions, updated, lines[body:]
 
 
-def first_sentence(body):
-    text, inside = [], False
-    for line in body:
-        if line.startswith("## "):
-            if inside:
-                break
-            heading = line[3:].strip()
-            inside = heading.lower() == "current status" or heading == "현재 상태"
-        elif inside:
-            text.append(line)
-    para = []
-    for line in re.sub(r"<!--.*?-->", "", "\n".join(text), flags=re.S).split("\n"):
-        if line.strip():
-            para.append(line.strip())
-        elif para:
-            break
-    s = re.sub(r"\s+", " ", " ".join(para))
-    m = re.match(r"(.+?[.!?])(?=\s|$)", s)
-    s = m.group(1) if m else s
-    return (s if len(s) <= 100 else s[:99] + "…") or "(no current status)"
+first_sentence = _ctx_handoff.first_sentence
 
 
 topics = []

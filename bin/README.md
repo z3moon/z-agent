@@ -24,6 +24,7 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 | `ctx-save` | Stage and commit only the active branch or topic scope under `.git/ctx.lock` and literal pathspecs; supports `--workspace`, `--lesson`, `--backlog`, and `--archived` |
 | `ctx-promote` | Promote a context from `lite` to `full` (`01_research/` through `05_decision/`) and print the directory guide |
 | `ctx-archive` | Mark a context `--merged` or `--abandoned`, move it to `_archive/`, validate `## ★ Impact:` (or `--no-impact`), and detach linked worktrees safely with backup refs |
+| `ctx-restore` | List archived contexts (`--list`) or move one back to its original name with `status: active` and a history entry, optionally attaching a worktree (`--worktree`): new from a leftover branch or local main, an existing linked worktree, or a detached leftover directory reattached in place. Deletes the backup ref when the checkout holds its commit, else moves it to `refs/z-agent/restored/` |
 
 ## Inspection, Decisions, Backlog, and Strategy
 
@@ -46,7 +47,7 @@ Helper modules prefixed with `_` are sourced or invoked by the CLI scripts above
 | `_ctx-lib.sh` | Shell `ctx-*` scripts and `str-status` | Shared repo/context/topic path resolution, scoped git commits with `flock`, and the external extension contract |
 | `_ctx_backlog.py` | `ctx-backlog`, `ctx-status`, `ctx-save`, `ctx-start` | Parse, sort, number, and lint `B<n>-<slug>.md` backlog item files |
 | `_ctx_decisions.py` | `ctx-decide`, `ctx-status`, `ctx-save` | Parse and validate `## ✓ Decision:` records and `HANDOFF.md` decision bullets |
-| `_ctx_handoff.py` | `ctx-session`, `ctx-status`, `_ctx-lib.sh` | Locked, atomic `HANDOFF.md` frontmatter edits and `sessions:` parsing |
+| `_ctx_handoff.py` | `ctx-session`, `ctx-status`, `ctx-restore`, `_ctx-lib.sh` | Locked, atomic `HANDOFF.md` frontmatter edits, `sessions:` parsing, and the Current Status first sentence for topic and archive lists |
 | `_ctx_impact.py` | `ctx-impact`, `ctx-status`, `ctx-archive`, `_ctx_decisions.py` | Shared parser and linter for `## ★ Impact:` entries |
 | `_ctx_jsonspan.py` | `ctx-install` | Byte-preserving JSON member add, replace, and remove for tool hook configs |
 | `_ctx_lang.py` | `ctx-config`, `ctx-setup`, `ctx-remind`, `ctx-hook`, `ctx-status` | Global and workspace `reply_language` / `context_language` validation, merging, and `[z-agent turn]` formatting |

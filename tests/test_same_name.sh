@@ -201,7 +201,8 @@ if [ $rca -eq 0 ] && [ $rc -eq 0 ] \
    && [ "$(first "$out")" = "ctx-start: confirm starting fresh (repo/kw, archived context matches this checkout)" ] \
    && grep -qxF "Archived context: $W/_archive/kw (branch kw, status abandoned, updated $(date +%F))" <<<"$out" \
    && grep -qxF "Current worktree: $K (branch kw). No binding exists, so nothing was written." <<<"$out" \
-   && grep -qxF "  Yes: run $B/ctx-start --session s-k2 --existing fresh" <<<"$out" \
+   && grep -qxF "  Restore kw here: run $B/ctx-restore -w repo kw --worktree $K --reason \"<why, in the user's words>\", then run $B/ctx-start --session s-k2" <<<"$out" \
+   && grep -qxF "  Start fresh: run $B/ctx-start --session s-k2 --existing fresh" <<<"$out" \
    && grep -q '^--- workspace AGENTS.md' <<<"$out" && ! grep -q '^--- promotion triggers' <<<"$out" \
    && [ "$(sed -n '/^--- Files to read/,/^$/p' <<<"$out" | grep '^[0-9]')" = "1. $PROTO (agent-context protocol, follow its Choice Prompts section)" ] \
    && [ -z "$(bnd "$K")" ] && [ ! -e "$W/kw" ] && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ] \
@@ -210,6 +211,7 @@ if [ $rca -eq 0 ] && [ $rc -eq 0 ] \
   ok "archived context of this checkout prompts instead of bootstrapping"; else bad "archived prompt rca=$rca rc=$rc $out $err"; fi
 out=$(cd "$K" && "$BIN/ctx-init" 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -qxF "  $W/_archive/kw" <<<"$out" && grep -qF -- "$B/ctx-init --existing fresh" <<<"$out" \
+   && grep -qF -- "Restore: $B/ctx-restore -w repo <archive-name> --worktree $K --reason" <<<"$out" \
    && [ -z "$(bnd "$K")" ] && [ ! -e "$W/kw" ] && [ -z "$(data_status)" ]; then
   ok "direct ctx-init also stops on an archived context"; else bad "archived ctx-init rc=$rc $out"; fi
 st "$K" --session s-k2 --existing fresh

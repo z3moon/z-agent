@@ -56,4 +56,5 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
   Reclaiming disk space is the user's decision outside the session; do not suggest it proactively.
 - If you later need to edit the archived context, commit it with `~/.config/z-agent/.code/bin/ctx-save --archived <workspace>/<name>`, where `<name>` is from `_archive/<name>` in `ctx-archive` output.
 - With `--keep-worktree`, the next session in that checkout asks before starting a fresh context (`ctx-start: confirm starting fresh`).
+- To continue the work later, restore the context with `/z-ctx-restore` rather than starting fresh.
 - Once this session's context is archived, the session has no active context (end the rest of this turn's replies with `z-agent: off` if a `[z-agent turn]` reminder is active). Only `ctx-save --archived` applies until, in dir mode, the user binds a new topic with `/z-ctx-on <topic>` (other `ctx-*` commands would auto-pick a sole remaining topic if one exists).

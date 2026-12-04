@@ -92,7 +92,7 @@ Deterministic scripts handle the repetitive parts so agents do not drift:
 
 - `ctx-save` commits only the active topic or worktree under `fcntl.flock` and literal git pathspecs, so parallel tabs or worktrees never corrupt the shared git index.
 - Workspace lessons in `_lessons/` carry declarative conditions (`tree_has`, `tree_grep`, `os`, `host_has`). `ctx-start` evaluates them against HEAD, injects full text for matching lessons, and flags lessons whose conditions no longer hold on the main branch.
-- Project-wide backlog items live in `_backlog/` (`ctx-backlog take` moves an item into a branch or topic), and `/z-ctx-archive` preserves history in `_archive/` while detaching linked worktrees safely.
+- Project-wide backlog items live in `_backlog/` (`ctx-backlog take` moves an item into a branch or topic), and `/z-ctx-archive` preserves history in `_archive/` while detaching linked worktrees safely. `/z-ctx-restore` brings an archived context back with a fresh or existing worktree.
 
 ## Install
 

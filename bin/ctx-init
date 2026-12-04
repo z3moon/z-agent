@@ -149,9 +149,10 @@ if [ -z "$MODE" ]; then
         if [ -n "$ARCH" ]; then
           [ "$EXISTING" = fresh ] || die "an archived context matches this worktree (same path or branch), so nothing was written.
 $(sed 's/^/  /' <<<"$ARCH")
-  Ask the user whether to start a fresh context here.
-    Yes: $CTX_BIN/ctx-init --existing fresh
-    No : run nothing. The archived context stays where it is."
+  Ask the user whether to start a fresh context here or restore an archived one.
+    Yes    : $CTX_BIN/ctx-init --existing fresh
+    Restore: $CTX_BIN/ctx-restore -w $CTX_WS <archive-name> --worktree $CTX_WORKTREE --reason \"<why>\" (only when the archive is on this branch and its branch_dir matches this directory name)
+    No     : run nothing. The archived context stays where it is."
           KEPT=""
           while IFS= read -r d; do KEPT="${KEPT:+$KEPT, }_archive/${d##*/}"; done <<<"$ARCH"
           STATE="new context, keeping $KEPT"

@@ -11,13 +11,13 @@ When the first line of the `ctx-start` output is a choice prompt, `ctx-start` ha
   Let the user know they can create a new topic with `/z-ctx-on <topic>` (the model cannot invoke that skill). If the list is empty, tell the user that and offer only proceeding without a topic.
 - `ctx-start: choose how to handle existing context` occurs when an unlinked worktree meets a context of the same name. Present the three options from the output in the same order; the first option is recommended.
 - `ctx-start: confirm switching topic` occurs when this session is already bound to another topic. Report the current topic, the requested topic, and any uncommitted changes listed, then ask Yes or No.
-- `ctx-start: confirm starting fresh` occurs when an unlinked worktree has no same-name context but an archived context matches its path or branch. Report the archived context, then ask Yes or No.
+- `ctx-start: confirm starting fresh` occurs when an unlinked worktree has no same-name context but an archived context matches its path or branch. Report the archived context, then ask Yes or No, or offer the listed options in order when the output lists Restore.
 
 Ask using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`), or a numbered list if none is available, and wait for the answer.
 Once the user answers, run the command from the `Next:` line (substituting the chosen `<topic>`) or the chosen option's command.
 For the option that archives the existing context, follow the `/z-ctx-archive` procedure, judging merged status against the existing context's branch rather than the current HEAD (ask the user if unsure).
 For `ctx-start: confirm switching topic`, if the user chooses Yes, commit uncommitted changes in the old topic first using the shown `ctx-save` command (when dirty) and then run the `--rebind` command; if No, keep the current topic and run nothing.
-For `ctx-start: confirm starting fresh`, if the user chooses Yes, run the `--existing fresh` command; if No, run nothing and work without a context this session.
+For `ctx-start: confirm starting fresh`, if the user chooses Yes or Start fresh, run the `--existing fresh` command; for Restore, follow the `/z-ctx-restore` procedure with the shown command; if No, run nothing and work without a context this session.
 For `ctx-start: choose a topic`, if the user proceeds without a topic, run the `--no-topic` command from the output. It prints `ctx-start: skip`, so ignore agent-context for the rest of the session.
 Use the resulting output to finish steps 2–3 of Session Start in `rules/agent_context.md`, then handle the held user request.
 

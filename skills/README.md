@@ -11,6 +11,7 @@ Invoke skills with `/z-*` in Antigravity and Claude Code, or `$z-*` in Codex.
 | `z-ctx-on` | User-invoked only | Enable dir mode outside a git linked worktree, create or join a topic (default `main`), and bind the current session |
 | `z-ctx-off` | User or natural language | Disable dir mode in the current directory by removing only its local binding while keeping topics and history intact |
 | `z-ctx-archive` | User or natural language (confirmation-gated) | Run safety checks, archive the active worktree context or topic into `_archive/`, and detach linked worktrees |
+| `z-ctx-restore` | User or natural language (confirmation-gated) | List archived contexts and restore one from `_archive/` with its history, attaching a new or existing worktree (`ctx-restore`) |
 | `z-ctx-prune` | User or natural language (confirmation-gated) | Inspect stale local bindings in `~/.local/state/z-agent/links.json`, offer to archive remaining active contexts or topics, and prune approved stale bindings |
 
 ## Strategy Skills

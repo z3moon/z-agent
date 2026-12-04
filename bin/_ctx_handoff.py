@@ -1,4 +1,4 @@
-"""Locked, atomic HANDOFF.md edits and shared frontmatter sessions parsing.
+"""Locked, atomic HANDOFF.md edits, shared frontmatter sessions parsing, and the Current Status summary.
 
 Writers hold <data>/.git/ctx-handoff.lock from the first read to the last replace, so parallel
 session starts and saves never drop each other's edits.
@@ -111,3 +111,26 @@ def write(path, text):
         except OSError:
             pass
         raise
+
+
+def first_sentence(body):
+    """Return the first sentence of the Current Status section from HANDOFF body lines, at most 100 chars."""
+    text, inside = [], False
+    for line in body:
+        if line.startswith("## "):
+            if inside:
+                break
+            heading = line[3:].strip()
+            inside = heading.lower() == "current status" or heading == "현재 상태"
+        elif inside:
+            text.append(line)
+    para = []
+    for line in re.sub(r"<!--.*?-->", "", "\n".join(text), flags=re.S).split("\n"):
+        if line.strip():
+            para.append(line.strip())
+        elif para:
+            break
+    s = re.sub(r"\s+", " ", " ".join(para))
+    m = re.match(r"(.+?[.!?])(?=\s|$)", s)
+    s = m.group(1) if m else s
+    return (s if len(s) <= 100 else s[:99] + "…") or "(no current status)"

@@ -118,30 +118,7 @@ cp "$SRC/HANDOFF.md" "$TMP/try"
 ctx_fm_set "$TMP/try" status "$NEW_STATUS" && ctx_fm_set "$TMP/try" updated "$(date +%F)" \
   || die "HANDOFF.md frontmatter needs status: and updated:. Add the missing key, then retry: $SRC/HANDOFF.md"
 
-# Same 5MB limit as .githooks/pre-commit, whose rejection would otherwise come after the move.
-BIG="$(python3 - "$CTX_DATA" "$SRC_REL" <<'PY'
-import os, subprocess, sys
-root, rel = sys.argv[1:3]
-p = subprocess.run(["git", "-C", root, "--no-optional-locks", "status", "--porcelain", "-z", "-uall", "--", ":(literal)" + rel],
-                   stdout=subprocess.PIPE)
-if p.returncode:
-    sys.exit(p.returncode)
-recs = p.stdout.split(b"\0")
-i = 0
-while i < len(recs):
-    rec, i = recs[i], i + 1
-    if len(rec) < 4:
-        continue
-    # A rename or copy record is followed by its source path.
-    if rec[:1] in (b"R", b"C") or rec[1:2] in (b"R", b"C"):
-        i += 1
-    path = os.path.join(root.encode(), rec[3:])
-    if os.path.isfile(path) and os.path.getsize(path) > 5 * 1024 * 1024:
-        print(rec[3:].decode("utf-8", "replace"))
-PY
-)"
-[ -z "$BIG" ] || die "files over the 5MB commit limit would go into the archive commit. Move them out of the context (workfiles/ is committed too; keep only a summary or compressed copy), then retry.
-$(sed 's/^/  /' <<<"$BIG")"
+ctx_check_big_files "$SRC_REL" archive
 
 # Plan the detach now so its checks come before any change.
 WT_BRANCH="" DEL="" TIP="" MAIN="" MAIN_TIP="" BACKUP=""

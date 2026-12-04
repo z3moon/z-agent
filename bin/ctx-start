@@ -368,8 +368,33 @@ elif mode == "archived":
         head.append("Archived context: %s (branch %s, status %s, updated %s)\n"
                     % (adir, abranch or "?", astatus or "?", aupdated or "?"))
     head.append("Current worktree: %s (branch %s). No binding exists, so nothing was written.\n" % (wt, cbranch or "?"))
-    head.append("Next: ask the user whether to start a fresh context here (Yes / No).\n")
-    head.append("  Yes: run %s --existing fresh\n" % start)
+    # ctx-restore attaches this checkout only on the archived branch and under a matching directory name.
+    base_name, restores = os.path.basename(wt), []
+    for r in rows[1:]:
+        adir, abranch = (r + [""] * 2)[:2]
+        if not cbranch or abranch != cbranch:
+            continue
+        bdir = ""
+        try:
+            with open(os.path.join(adir, "HANDOFF.md"), encoding="utf-8-sig", errors="replace") as f:
+                for line in f.read().splitlines()[1:]:
+                    if line.strip() == "---":
+                        break
+                    if line.startswith("branch_dir:"):
+                        bdir = line[len("branch_dir:"):].split("#", 1)[0].strip().strip("'\"")
+        except OSError:
+            continue
+        if bdir == base_name or re.fullmatch(re.escape(base_name) + r"-([2-9]|[1-9][0-9]+)", bdir):
+            restores.append(os.path.basename(adir))
+    if restores:
+        head.append("Next: ask the user to choose one of the options below and run its command.\n")
+        for a in restores:
+            head.append("  Restore %s here: run %s -w %s %s --worktree %s --reason \"<why, in the user's words>\", then run %s\n"
+                        % (a, os.path.join(bin_dir, "ctx-restore"), ws_name, a, wt, start))
+        head.append("  Start fresh: run %s --existing fresh\n" % start)
+    else:
+        head.append("Next: ask the user whether to start a fresh context here (Yes / No).\n")
+        head.append("  Yes: run %s --existing fresh\n" % start)
     head.append("  No : run nothing. The archived context stays in _archive/ with its history.\n")
     blocks = [("ctx-workspace", ws, spill_path("workspace"))]
     handoff, strategy_files, hint = None, [], "ctx-workspace"

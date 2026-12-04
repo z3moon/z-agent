@@ -43,6 +43,7 @@ tests/compare_bin.sh <baseline-rev>
 | `test_start.sh` | Worktree `ctx-start` and `ctx-session` (idempotent IDs, 9,000-byte / 240-line budget, spill files) |
 | `test_status.sh` | `ctx-status` promotion trigger counts and full-tier directory guide |
 | `test_archive_save.sh` | `ctx-archive` impact gate, branch protection, backup refs, failure rollback, and `ctx-save --archived` |
+| `test_restore.sh` | `ctx-restore` listing, data-only and topic restores, worktree attach (new, existing, leftover directory), branch choice, refusals, and rollback |
 | `test_same_name.sh` | Same-name worktree collisions (`--existing continue|keep`), recovery after link loss or data-repo move, and archived-context prompts |
 | `test_concurrency.sh` | Parallel bootstraps (`CTX_INIT_BARRIER`) and concurrent `HANDOFF.md` edits (`CTX_HANDOFF_BARRIER`) |
 | `test_names.sh` | Path-based workspace naming, collision suffixes, NFC normalization, and symlinked workspace safety |
