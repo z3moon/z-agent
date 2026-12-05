@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# View or update global and workspace reply_language / context_language settings.
+# View or update global and workspace reply_language / context_language settings and global publish_confirm.
 #
 # Usage
-#   ctx-config                                    Show effective language settings and sources
+#   ctx-config                                    Show effective settings and sources
 #   ctx-config --global [options]                 Show or update ~/.config/z-agent/config.json
 #   ctx-config --workspace [options]              Show or update workspaces/<ws>/workspace.json
 #
 # Options (require --global or --workspace)
 #   --reply-lang <lang|auto>      Set chat reply language ('auto' disables enforcement)
 #   --context-lang <lang|auto>    Set context file language ('auto' disables enforcement)
-#   --unset reply|context|all     Remove setting (in workspace scope, restores global inheritance)
+#   --publish-confirm <off|ask|force_ask>
+#                                 Global only. Tool confirmation before external publishing (default off)
+#   --unset reply|context|all     Workspace scope restores global inheritance, global scope resets to 'auto'
 #
 # Global config lives in ~/.config/z-agent/config.json (override via Z_AGENT_CONFIG for tests).
+# Global writes also add any missing key with its default.
 # Workspace changes commit only workspaces/<ws>/workspace.json via ctx_git_commit_scoped.
 set -euo pipefail
 CTX_ALLOW_BROKEN_DATA=1
@@ -22,6 +25,8 @@ HAS_REPLY=0
 REPLY_VAL=""
 HAS_CONTEXT=0
 CONTEXT_VAL=""
+HAS_PUBLISH=0
+PUBLISH_VAL=""
 UNSETS=()
 
 add_unset() {
@@ -60,6 +65,13 @@ while [ $# -gt 0 ]; do
       HAS_CONTEXT=1
       CONTEXT_VAL="$2"
       shift 2 ;;
+    --publish-confirm)
+      [ $# -ge 2 ] || die "--publish-confirm requires off, ask, or force_ask."
+      [ "$HAS_PUBLISH" -eq 0 ] || die "duplicate option: --publish-confirm"
+      case "$2" in off|ask|force_ask) ;; *) die "--publish-confirm must be off, ask, or force_ask (got '$2')." ;; esac
+      HAS_PUBLISH=1
+      PUBLISH_VAL="$2"
+      shift 2 ;;
     --unset)
       [ $# -ge 2 ] && [ -n "$2" ] || die "--unset requires reply, context, or all."
       add_unset "$2"
@@ -69,11 +81,13 @@ while [ $# -gt 0 ]; do
 done
 
 HAS_MUTATION=0
-if [ "$HAS_REPLY" -eq 1 ] || [ "$HAS_CONTEXT" -eq 1 ] || [ "${#UNSETS[@]}" -gt 0 ]; then
+if [ "$HAS_REPLY" -eq 1 ] || [ "$HAS_CONTEXT" -eq 1 ] || [ "$HAS_PUBLISH" -eq 1 ] || [ "${#UNSETS[@]}" -gt 0 ]; then
   HAS_MUTATION=1
 fi
 [ "$HAS_MUTATION" -eq 0 ] || [ -n "$SCOPE" ] \
-  || die "specify --global or --workspace when changing language settings."
+  || die "specify --global or --workspace when changing settings."
+[ "$HAS_PUBLISH" -eq 0 ] || [ "$SCOPE" = global ] \
+  || die "--publish-confirm is global only (use --global)."
 
 # Reject contradictory flags before touching any file.
 if [ "$HAS_REPLY" -eq 1 ] && [ "${#UNSETS[@]}" -gt 0 ]; then
@@ -164,10 +178,10 @@ PY
   ctx_unlock
   trap - EXIT
 elif [ "$HAS_MUTATION" -eq 1 ] && [ "$SCOPE" = global ]; then
-  python3 - "$CTX_BIN" "$HAS_REPLY" "$REPLY_VAL" "$HAS_CONTEXT" "$CONTEXT_VAL" ${UNSETS[@]+"${UNSETS[@]}"} <<'PY' || exit 1
+  python3 - "$CTX_BIN" "$HAS_REPLY" "$REPLY_VAL" "$HAS_CONTEXT" "$CONTEXT_VAL" "$HAS_PUBLISH" "$PUBLISH_VAL" ${UNSETS[@]+"${UNSETS[@]}"} <<'PY' || exit 1
 import sys
-bin_dir, has_r, r_val, has_c, c_val = sys.argv[1:6]
-unsets = sys.argv[6:]
+bin_dir, has_r, r_val, has_c, c_val, has_p, p_val = sys.argv[1:8]
+unsets = sys.argv[8:]
 sys.path.insert(0, bin_dir)
 import _ctx_lang  # noqa: E402
 
@@ -176,6 +190,8 @@ if has_r == "1":
     updates["reply_language"] = r_val
 if has_c == "1":
     updates["context_language"] = c_val
+if has_p == "1":
+    updates[_ctx_lang.PUBLISH_KEY] = p_val
 path = _ctx_lang.global_path()
 try:
     changed, _ = _ctx_lang.update_file(path, updates, unsets, is_global=True)
@@ -204,9 +220,13 @@ for w in warns:
 
 if scope == "global":
     print("config          : " + _ctx_lang.short_path(gpath))
-    for key in _ctx_lang.KEYS:
-        val = _ctx_lang.normalize_quiet(graw.get(key)) if key in graw else None
-        shown = val if (val and val != "auto") else "auto (unset)"
+    for key, default in _ctx_lang.DEFAULTS:
+        if key not in graw:
+            shown = "%s (default, not in file)" % default
+        elif key == _ctx_lang.PUBLISH_KEY:
+            shown = graw[key] if graw[key] in _ctx_lang.PUBLISH_VALUES else "invalid (treated as force_ask)"
+        else:
+            shown = _ctx_lang.normalize_quiet(graw[key]) or "invalid (ignored)"
         print("%-16s: %s" % (key, shown))
 elif scope == "workspace":
     print("workspace       : %s (workspaces/%s/workspace.json)" % (ws_name, ws_name))
@@ -224,4 +244,5 @@ else:
     for key in _ctx_lang.KEYS:
         eff, src = res[key]
         print("%-16s: %s (%s)" % (key, eff or "auto", src))
+    print("%-16s: %s (global only)" % (_ctx_lang.PUBLISH_KEY, _ctx_lang.publish_confirm()))
 PY

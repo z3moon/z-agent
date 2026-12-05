@@ -19,6 +19,7 @@ Usage
 Optional modules (other rules/*.md are always linked)
   strategy             agent_strategy.md       Goal, OKR, deadline, and growth-rubric guidance
   publishing_approval  publishing_approval.md  Require approval before external publishing
+                       (also installs the PreToolUse publish guard for Antigravity and Claude)
   No state file is stored; installed module symlinks per tool are the state.
   First-time installs (no agent_context.md link yet) enable publishing_approval by default.
 
@@ -35,6 +36,11 @@ Install targets
           (unrelated entries are preserved byte-for-byte)
           SessionStart runs ctx-hook <tool>. The per-turn event (Antigravity PreInvocation in group
           z-agent-turn, Claude and Codex UserPromptSubmit) runs ctx-hook <tool> turn.
+          With publishing_approval, PreToolUse (Antigravity group z-agent-publish, Claude
+          hooks.PreToolUse) runs ctx-hook <tool> publish, which reads publish_confirm on every call.
+          Codex gets no publish guard because its PreToolUse has no ask decision.
+  Config  Adds missing ~/.config/z-agent/config.json keys with their defaults.
+          Reports ~/.config/z-agent/publish.d/*.json files that the publish guard cannot read.
 
 Codex reads rules only through the block in ~/.codex/AGENTS.md. When that file or a tool's
 rules or skills directory is a symlink whose target is broken, missing expected .code links,
@@ -52,6 +58,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _ctx_jsonspan as jsonspan  # noqa: E402
+import _ctx_lang  # noqa: E402
+import _ctx_publish  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 RULES = os.path.join(ROOT, "rules")
@@ -88,7 +96,11 @@ HOOK_EVENTS = {"antigravity": ("SessionStart", "PreInvocation"), "claude": ("Ses
                "codex": ("SessionStart", "UserPromptSubmit")}
 TURN_EVENTS = ("PreInvocation", "UserPromptSubmit")
 # One group per event so the existing whole-group logic applies and users can disable the reminder alone.
-ANTIGRAVITY_GROUPS = {"SessionStart": "z-agent", "PreInvocation": "z-agent-turn"}
+ANTIGRAVITY_GROUPS = {"SessionStart": "z-agent", "PreInvocation": "z-agent-turn", "PreToolUse": "z-agent-publish"}
+# The publish guard (ctx-hook <tool> publish) is installed only with publishing_approval.
+# Codex is left out because its PreToolUse has no ask decision.
+PUBLISH_EVENT = "PreToolUse"
+PUBLISH_MATCHERS = {"antigravity": "run_command|call_mcp_tool", "claude": "Bash|mcp__.*"}
 
 check = False
 dirty = False
@@ -536,8 +548,12 @@ def contains_hook_cmd(v):
 
 def hook_entry(tool, event):
     """Build our hook config entry for tool and event."""
-    cmd = "%s %s%s" % (HOOK_CMD, tool, " turn" if event in TURN_EVENTS else "")
+    mode = " turn" if event in TURN_EVENTS else " publish" if event == PUBLISH_EVENT else ""
+    cmd = "%s %s%s" % (HOOK_CMD, tool, mode)
     h = {"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT}
+    if event == PUBLISH_EVENT:
+        group = {"matcher": PUBLISH_MATCHERS[tool], "hooks": [h]}
+        return {event: [group]} if tool == "antigravity" else group
     if tool == "antigravity":
         return {event: [h]}
     if tool == "codex" and event == "SessionStart":
@@ -546,9 +562,21 @@ def hook_entry(tool, event):
     return {"hooks": [h]}
 
 
+def is_our_item(h):
+    """Return True for our handler, or for a matcher group whose handlers are all ours."""
+    if is_our_handler(h):
+        return True
+    hs = h.get("hooks") if isinstance(h, dict) else None
+    return isinstance(hs, list) and bool(hs) and all(is_our_handler(x) for x in hs)
+
+
 def hook_kind(tool, event, item):
     """Classify a hook entry as 'ours', 'mixed', or None."""
     handlers = item.get(event if tool == "antigravity" else "hooks") if isinstance(item, dict) else None
+    if tool == "antigravity" and event == PUBLISH_EVENT and isinstance(handlers, list):
+        # Tool events nest handlers inside matcher groups.
+        handlers = [h for g in handlers for h in (
+            g["hooks"] if isinstance(g, dict) and isinstance(g.get("hooks"), list) else [g])]
     mine = [is_our_handler(h) for h in handlers] if isinstance(handlers, list) else []
     if not any(mine):
         return None
@@ -616,26 +644,43 @@ def hook_shown(tool, event):
     return "%s: %s %s hook" % (TOOLS[tool][0], HOOK_FILES[tool], event)
 
 
-def install_hook(tool):
+def hook_events(tool, publish):
+    return HOOK_EVENTS[tool] + ((PUBLISH_EVENT,) if publish and tool in PUBLISH_MATCHERS else ())
+
+
+def install_hook(tool, publish):
+    """Install our hooks for tool. The publish guard is added when publish is set and removed otherwise."""
     path = os.path.expanduser(HOOK_FILES[tool])
+    events = hook_events(tool, publish)
     if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
-        for event in HOOK_EVENTS[tool]:
+        for event in events:
             report("WARN", "skipping %s. Config path is a symlink or not a regular file. Confirm with the user "
                    "and add the hook manually" % hook_shown(tool, event))
         return
     try:
         before = read_text(path)
     except ValueError as e:
-        for event in HOOK_EVENTS[tool]:
+        for event in events:
             report("WARN", "skipping %s. %s. Fix the file and run again" % (hook_shown(tool, event), e))
         return
-    # Plan events in sequence on one text so a single write covers both.
+    # Plan events in sequence on one text so a single write covers all of them.
     text, kinds = before, {}
-    for event in HOOK_EVENTS[tool]:
+    for event in events:
         try:
             text, kinds[event] = hook_plan(tool, event, text)
         except ValueError as e:
             report("WARN", "skipping %s. %s. Fix the file and run again" % (hook_shown(tool, event), e))
+    dropped = False
+    if not publish and tool in PUBLISH_MATCHERS and text is not None:
+        try:
+            nxt = hook_without(tool, PUBLISH_EVENT, text)
+            dropped = nxt != text
+            if not dropped and "%s %s publish" % (HOOK_CMD, tool) in text:
+                raise ValueError("it shares a matcher group with other commands")
+            text = nxt
+        except ValueError as e:
+            report("WARN", "did not remove %s (publishing_approval off). %s. Confirm with the user and remove it "
+                   "manually" % (hook_shown(tool, PUBLISH_EVENT), e))
     if text != before and not check:
         write_text(path, text)
         if before is None:
@@ -650,6 +695,12 @@ def install_hook(tool):
             report("TODO", "%s %s" % (shown, "not installed" if kind == "add" else "needs update"))
         else:
             report("FIX", "%s %s" % (shown, "added" if kind == "add" else "updated"))
+    if dropped:
+        shown = hook_shown(tool, PUBLISH_EVENT)
+        if check:
+            report("TODO", "%s should be removed (publishing_approval off)" % shown)
+        else:
+            report("FIX", "removed %s (publishing_approval off)" % shown)
     if tool == "codex" and text != before and not check:
         report("INFO", "Codex: approve added or updated hooks once in Codex via /hooks")
 
@@ -711,7 +762,7 @@ def hook_without(tool, event, text):
             if ss_i < 0 or grp_node.kids[ss_i].kind != "arr":
                 return text
             ss_node, ss = grp_node.kids[ss_i], grp[event]
-            mine = [j for j, h in enumerate(ss) if is_our_handler(h)]
+            mine = [j for j, h in enumerate(ss) if is_our_item(h)]
             if not mine:
                 return text
             if len(ss_node.kids) > 1:
@@ -777,7 +828,7 @@ def uninstall_hook(tool):
         if os.path.islink(path) or not os.path.isfile(path):
             raise ValueError("config path is a symlink or not a regular file")
         new = text
-        for event in HOOK_EVENTS[tool]:
+        for event in hook_events(tool, True):
             nxt = hook_without(tool, event, new)
             if nxt != new:
                 removed.append(hook_shown(tool, event))
@@ -855,6 +906,36 @@ def uninstall(chosen):
     return 1 if kept_hooks else 0
 
 
+def check_publish_dropins():
+    """Report publish.d lists, because the guard skips a broken file without telling anyone."""
+    d = _ctx_publish.dropin_dir()
+    if not os.path.isdir(d):
+        return
+    commands, mcp, errors = _ctx_publish.load_dropins()
+    for e in errors:
+        report("WARN", "publish.d: %s. The publish guard ignores this file until it is fixed" % e)
+    report("OK", "publish.d: %d command and %d MCP patterns (%s)" % (len(commands), len(mcp), short(d)))
+
+
+def install_config():
+    """Add missing global config keys with their defaults so every option is visible."""
+    path = _ctx_lang.global_path()
+    data, warns = _ctx_lang.inspect_file(path)
+    missing = _ctx_lang.missing_defaults(data) if not warns else []
+    if check or not missing:
+        return
+    if os.path.islink(path):
+        report("WARN", "config: %s is a symlink missing %s. Add them with their defaults in the link target"
+               % (short(path), ", ".join(missing)))
+        return
+    try:
+        _ctx_lang.update_file(path, {}, (), is_global=True)
+    except (OSError, ValueError) as e:
+        report("WARN", "config: could not add defaults to %s (%s)" % (short(path), e))
+        return
+    report("FIX", "config: added defaults for %s (%s)" % (", ".join(missing), short(path)))
+
+
 def main():
     global check
     mode, chosen, on, off = parse_args(sys.argv[1:])
@@ -872,11 +953,16 @@ def main():
     codex_md_unloaded = "codex" in tools and codex_rules_unloaded()
     unloaded = codex_md_unloaded
     rules = {}
+    publish = {}
     for t in tools:
         # Inspect existing links before writing so first-install defaults apply accurately.
         want, first = modules_for(t, on, off)
-        rules[t] = rule_names(want)
         d = os.path.expanduser(TOOLS[t][2])
+        # A rule still linked in a read-only symlink target stays loaded, so its guard stays too.
+        pa = os.path.join(d, MODULES["publishing_approval"])
+        publish[t] = "publishing_approval" in want or (
+            os.path.islink(d) and os.path.islink(pa) and ours(pa, "rules"))
+        rules[t] = rule_names(want)
         if t == "codex" and codex_md_unloaded:
             report_modules(t, want, first, loaded=False)
         elif os.path.islink(d):
@@ -892,7 +978,9 @@ def main():
     if "codex" in tools:
         install_codex_md(rules["codex"])
     for t in tools:
-        install_hook(t)
+        install_hook(t, publish[t])
+    check_publish_dropins()
+    install_config()
     for t in tools:
         if install_dir(TOOLS[t][0], TOOLS[t][3], "skills", skill_names()):
             unloaded = True

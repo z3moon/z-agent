@@ -1,7 +1,8 @@
-"""Global and workspace language config resolution and turn-reminder formatting.
+"""Global config (language and publish_confirm) and workspace language resolution, plus turn-reminder formatting.
 
-Shared by ctx-config, ctx-setup, ctx-remind, ctx-hook, and ctx-status.
+Shared by ctx-config, ctx-setup, ctx-install, ctx-remind, ctx-hook, and ctx-status.
 Global settings live in ~/.config/z-agent/config.json (overridable via Z_AGENT_CONFIG).
+Every key in DEFAULTS is written to the global file with its default so users can see the options.
 Workspace overrides live as optional reply_language and context_language fields in workspace.json.
 """
 import json
@@ -11,6 +12,10 @@ import sys
 import unicodedata
 
 KEYS = ("reply_language", "context_language")
+PUBLISH_KEY = "publish_confirm"
+PUBLISH_VALUES = ("off", "ask", "force_ask")
+# Global keys in file order. A new config key must get a default here so installs show it.
+DEFAULTS = (("reply_language", "auto"), ("context_language", "auto"), (PUBLISH_KEY, "off"))
 MAX_LEN = 40
 AUTO_VALUES = frozenset(("auto", "none"))
 # Reject punctuation that could break prompt structure or shell/Markdown formatting.
@@ -83,6 +88,31 @@ def normalize(raw):
     return val
 
 
+def normalize_publish(raw):
+    """Validate a publish_confirm value."""
+    if raw not in PUBLISH_VALUES:
+        raise ValueError("publish_confirm must be one of %s" % ", ".join(PUBLISH_VALUES))
+    return raw
+
+
+def normalize_key(key, raw):
+    return normalize_publish(raw) if key == PUBLISH_KEY else normalize(raw)
+
+
+def publish_confirm():
+    """Return the effective publish_confirm value. A missing file or key is off, anything unreadable is force_ask."""
+    path = global_path()
+    if not os.path.lexists(path):
+        return "off"
+    try:
+        data = read_json_strict(path, allow_symlink=True)
+    except (OSError, ValueError):
+        return "force_ask"
+    if PUBLISH_KEY not in data:
+        return "off"
+    return data[PUBLISH_KEY] if data[PUBLISH_KEY] in PUBLISH_VALUES else "force_ask"
+
+
 def normalize_quiet(raw):
     """Return the normalized language value, or None if invalid."""
     try:
@@ -136,7 +166,13 @@ def inspect_file(path):
     for key in KEYS:
         if key in data and normalize_quiet(data[key]) is None:
             warns.append("invalid %s value in %s (ignored)" % (key, short_path(path)))
+    if PUBLISH_KEY in data and data[PUBLISH_KEY] not in PUBLISH_VALUES:
+        warns.append("invalid %s value in %s (treated as force_ask)" % (PUBLISH_KEY, short_path(path)))
     return data, warns
+
+
+def missing_defaults(data):
+    return [k for k, _ in DEFAULTS if k not in data]
 
 
 def write_json_atomic(path, data, sweep=False):
@@ -232,17 +268,23 @@ def turn_line(res, include_context):
 
 
 def update_file(path, updates, unsets, is_global=False, sweep=False):
-    """Apply validated updates and unsets to a JSON config file, returning (changed, new_dict)."""
+    """Apply validated updates and unsets to a JSON config file, returning (changed, new_dict).
+
+    In global scope, unset resets a key to its default and missing keys are filled with defaults.
+    """
     old = read_json_strict(path)
     new = dict(old)
+    defaults = dict(DEFAULTS)
     for key in unsets:
-        new.pop(key, None)
-    for key, raw in updates.items():
-        val = normalize(raw)
-        if is_global and val == "auto":
-            new.pop(key, None)
+        if is_global:
+            new[key] = defaults[key]
         else:
-            new[key] = val
+            new.pop(key, None)
+    for key, raw in updates.items():
+        new[key] = normalize_key(key, raw)
+    if is_global:
+        for key, val in DEFAULTS:
+            new.setdefault(key, val)
     if new == old:
         return False, new
     write_json_atomic(path, new, sweep=sweep)
@@ -259,40 +301,46 @@ def _cli_validate(args):
 
 
 def _cli_setup_apply(args):
+    """Apply ctx-setup flags, fill missing defaults, and print KIND<TAB>message lines."""
+    flags = {"--reply-lang": "reply_language", "--context-lang": "context_language",
+             "--publish-confirm": PUBLISH_KEY}
     updates = {}
     i = 0
     while i < len(args):
         flag = args[i]
-        if flag == "--reply-lang" and i + 1 < len(args):
-            updates["reply_language"] = args[i + 1]
-            i += 2
-        elif flag == "--context-lang" and i + 1 < len(args):
-            updates["context_language"] = args[i + 1]
+        if flag in flags and i + 1 < len(args):
+            updates[flags[flag]] = args[i + 1]
             i += 2
         else:
             sys.stderr.write("ctx: unexpected argument: %s\n" % flag)
             sys.exit(1)
     path = global_path()
-    if updates:
+    shown = short_path(path)
+    data, warns = inspect_file(path)
+    missing = [k for k in missing_defaults(data) if k not in updates] if not warns else []
+    fixed = []
+    # Never write through a symlinked config. Report what is missing instead.
+    if os.path.islink(path) and missing and not updates:
+        print("WARN\tconfig: %s is a symlink missing %s; add them with their defaults in the link target"
+              % (shown, ", ".join(missing)))
+    elif updates or missing:
         try:
             changed, _ = update_file(path, updates, (), is_global=True)
         except (OSError, ValueError) as e:
             sys.stderr.write("ctx: %s\n" % e)
             sys.exit(1)
-        res = resolve(None)
-        kind = "FIX" if changed else "OK"
-        print("%s\t%s" % (kind, format_summary(res)))
-        return
-    _, warns = inspect_file(path)
+        if changed and missing:
+            fixed.append("added defaults for %s" % ", ".join(missing))
+        if changed and updates:
+            fixed.append("set %s" % ", ".join(sorted(updates)))
+        data, warns = inspect_file(path)
     if warns:
-        print("WARN\t%s" % "; ".join(warns))
+        print("WARN\tconfig: %s" % "; ".join(warns))
         return
-    res = resolve(None)
-    if has_custom(res):
-        print("OK\t%s (%s)" % (format_summary(res), short_path(path)))
-    else:
-        print("INFO\t%s (unset; configure with ctx-config --global --reply-lang <lang> --context-lang <lang>)"
-              % format_summary(res))
+    if fixed:
+        print("FIX\tconfig: %s (%s)" % ("; ".join(fixed), shown))
+    print("OK\tlanguage: %s" % format_summary(resolve(None)))
+    print("OK\tpublish_confirm: %s" % publish_confirm())
 
 
 if __name__ == "__main__":

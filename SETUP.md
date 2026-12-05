@@ -62,18 +62,25 @@ Before running `ctx-setup`, ask the user explicitly using the tool's multiple-ch
    - Option 2: `English`
    - Option 3: `Korean` (or another language name / ISO code)
    - New worktrees and `/z-ctx-on` inherit these global defaults automatically without prompting; per-workspace overrides are only changed on explicit user request with `ctx-config --workspace`.
+6. **Tool confirmation before external publishing** (`--publish-confirm`, saved in `~/.config/z-agent/config.json`):
+   - Explain what it controls with an example: "Right before the AI publishes something outside your machine, the tool itself (not the AI) can show a confirmation prompt. For example, when the AI tries to comment on an issue tracker, run `git push` or `gh pr create`, or vote on a code review, the prompt shows the target and the full text to be published and asks whether to allow it. When off, the AI asks for approval in chat only, following the `publishing_approval` rule."
+   - Option 1: `Off (default)`: no tool prompt; the rule alone applies (pass `--publish-confirm off` or omit)
+   - Option 2: `Force ask`: the tool prompts on every publish, even after "always allow" (`--publish-confirm force_ask`)
+   - Option 3: `Ask`: the tool prompts, but targets marked "always allow" are not asked again (`--publish-confirm ask`)
+   - The prompt is installed for Antigravity and Claude (Claude has no "always allow" distinction, so both values prompt every time) and only while `publishing_approval` is on. Codex has no hook prompt yet and relies on the rule.
 
 ## 2. One-Command Setup
 
 If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` creates it and runs `git init`. If it is already a git repo, it must be empty or match the role (`workspaces/` for `--context`, `STRATEGY.md` for `--strategy`). Context, strategy, and the code clone must be separate, non-nested repositories, and existing valid symlinks are never overwritten silently. If you already have a plain non-git strategy or context folder, run `git -C <path> init` first and retry.
 
 ```bash
-# Link context & strategy repos + optional global languages + run checks + install rules, skills, and hooks
+# Link context & strategy repos + optional global settings + run checks + install rules, skills, and hooks
 <repo>/bin/ctx-setup --context ~/z-agent-data/context --strategy ~/z-agent-data/strategy \
-  [--reply-lang <lang|auto>] [--context-lang <lang|auto>] --install --with strategy [--test]
+  [--reply-lang <lang|auto>] [--context-lang <lang|auto>] [--publish-confirm <off|ask|force_ask>] \
+  --install --with strategy [--test]
 ```
 
-- `--reply-lang` and `--context-lang` write machine-local defaults to `~/.config/z-agent/config.json` (`auto` clears enforcement). Change global or per-workspace settings anytime with `<repo>/bin/ctx-config`.
+- `--reply-lang`, `--context-lang`, and `--publish-confirm` write machine-local settings to `~/.config/z-agent/config.json`. Every run also adds missing keys with their defaults (`auto`, `auto`, `off`), so the file always lists every option. Change settings anytime with `<repo>/bin/ctx-config`.
 - `--install` invokes `ctx-install` for detected tools (`--tools`, `--with`, `--without` require `--install`).
 - `--test` runs `tests/run` in temporary directories at the end.
 - Run the same command a second time: setup is complete when every line reports `OK` (or `INFO` for optional items) with no `FIX`, `WARN`, or `FAIL`.
@@ -99,6 +106,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | `WARN some rules or skills are NOT loaded or incomplete` | `~/.codex/AGENTS.md` or a tool's rules or skills directory is a symlink whose target is broken, lacks expected `.code` links (or the Codex block), or still holds a disabled module link, so affected sessions run without those rules or skills. Tell the user; updating symlink targets needs their approval |
 | `WARN links: stale ...` | A directory or target recorded in `~/.local/state/z-agent/links.json` is missing or replaced. Run `/z-ctx-prune` (interactive) or `ctx-init --prune` to clean stale bindings |
 | `WARN links: legacy .agent-context symlink ...` | An existing worktree or dir-mode directory still uses a legacy `.agent-context` symlink. Run `ctx-setup --migrate-links` to move bindings into `links.json` and remove the symlinks |
+| `WARN publish.d: ...` | A `~/.config/z-agent/publish.d/*.json` list is unreadable, so the publish guard ignores its targets. Fix the file or reinstall the companion repo that provides it |
 | `WARN GitHub SSH` | Only needed for `git push`; safe to ignore for local-only use |
 | `INFO strategy repo linked ..., not initialized yet` | Remind the user to run `/z-str-init` (`$z-str-init` in Codex) with plain text or `.md`/`.csv` files |
 
@@ -114,12 +122,13 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 
 | Tool | Detection Directory | Rule Location | Skill Location | Hooks |
 |---|---|---|---|---|
-| Antigravity | `~/.gemini/config` or `~/.gemini/antigravity` | `~/.gemini/config/rules/<rule>.md` | `~/.gemini/config/skills/<skill>` (`/z-ctx-on`, `/z-str-init`) | Named groups `z-agent` (SessionStart) and `z-agent-turn` (PreInvocation) in `~/.gemini/config/hooks.json` |
-| Claude | `~/.claude` | `~/.claude/rules/<rule>.md` | `~/.claude/skills/<skill>` (`/z-ctx-on`, `/z-str-init`) | `hooks.SessionStart` and `hooks.UserPromptSubmit` in `~/.claude/settings.json` (interactive sessions run after workspace trust) |
+| Antigravity | `~/.gemini/config` or `~/.gemini/antigravity` | `~/.gemini/config/rules/<rule>.md` | `~/.gemini/config/skills/<skill>` (`/z-ctx-on`, `/z-str-init`) | Named groups `z-agent` (SessionStart), `z-agent-turn` (PreInvocation), and `z-agent-publish` (PreToolUse, with `publishing_approval`) in `~/.gemini/config/hooks.json` |
+| Claude | `~/.claude` | `~/.claude/rules/<rule>.md` | `~/.claude/skills/<skill>` (`/z-ctx-on`, `/z-str-init`) | `hooks.SessionStart`, `hooks.UserPromptSubmit`, and `hooks.PreToolUse` (with `publishing_approval`) in `~/.claude/settings.json` (interactive sessions run after workspace trust) |
 | Codex | `~/.codex` | `~/.codex/rules/<rule>.md` + block in `~/.codex/AGENTS.md` | `~/.agents/skills/<skill>` (`$z-ctx-on`, `$z-str-init`) | `hooks.SessionStart` and `hooks.UserPromptSubmit` in `~/.codex/hooks.json` (requires one-time approval in `/hooks`) |
 
 - **Optional modules.** `strategy` (`agent_strategy.md`) and `publishing_approval` (`publishing_approval.md`, default on first install) are linked only when enabled; `agent_context.md` is always linked. Installed symlinks per tool are the state.
 - **Hooks.** SessionStart runs `~/.config/z-agent/.code/bin/ctx-hook <tool>` and the per-turn event runs `ctx-hook <tool> turn`, each with a 6-second timeout. The per-turn hook injects a short `[z-agent turn]` reminder (a reply-ending `z-agent: on <workspace>/<context>` or `z-agent: off` line, goal, strategy focus, TODO state) on each new user turn; disable it in Antigravity with `"enabled": false` in the `z-agent-turn` group. Claude and Codex have no per-entry switch, and `ctx-install` re-adds a removed `UserPromptSubmit` entry. Unrelated entries in the same JSON file are preserved byte-for-byte. Logs go to `~/.local/state/z-agent/hook.log`.
+- **Publish guard.** With `publishing_approval` on, the PreToolUse hook runs `ctx-hook <tool> publish` (6-second timeout), which reads `publish_confirm` on every call, so changes apply without reinstalling. It never allows a call: for a publish target it returns `ask`/`force_ask` with the target and full text, and otherwise prints nothing. Shell patterns match anywhere in the command, so a command that only mentions `git push` also asks, while a publish hidden inside a script is missed. Targets are built-in `git push`/`gh` patterns plus `~/.config/z-agent/publish.d/*.json` lists from companion repos (format in `AGENTS.md`). Before relying on it, check once in a real session that the prompt shows a long reason in full.
 - **Codex rules and symlinked directories.** Codex reads rules only through the block in `~/.codex/AGENTS.md`. When `~/.codex/AGENTS.md` or any tool's rules or skills directory is a symlink (for example, managed by dotfiles), `ctx-install` never writes into its target. If all expected `.code` links (or the Codex block) are already present in the target, it reports `OK`; otherwise it reports the missing or incomplete items (without claiming `on` for unloaded modules) and exits 3, which `ctx-setup` reports as `WARN`.
 - **`--check`** reports status without modifying files and exits 1 when no tools are detected or when links or hooks are missing, drifted, shadowed, or point to another clone (exit 1 takes precedence over exit 3).
 - **Skills.** Write-gated skills (`/z-ctx-on`, `/z-str-init`, `/z-str-update`) are user-invoked only (`disable-model-invocation: true` / `allow_implicit_invocation: false`). Other skills (`/z-ctx-off`, `/z-ctx-archive`, `/z-ctx-restore`, `/z-ctx-prune`, `/z-str-next`, `/z-str-review`, `/z-str-check`, `/z-fix`, `/z-fix-fanout`, `/z-task-relay`) can also be triggered by natural-language requests.

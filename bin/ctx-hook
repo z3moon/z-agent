@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""SessionStart and per-turn hook for Antigravity, Claude, and Codex.
+"""SessionStart, per-turn, and PreToolUse publish-guard hook for Antigravity, Claude, and Codex.
 
-Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hook JSON)
+Usage  ctx-hook antigravity|claude|codex [turn|publish]   (stdin receives the tool's hook JSON)
 
   When injecting  Prepends the MARK line so rules skip re-running ctx-start.
                   Antigravity receives {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]};
@@ -30,6 +30,9 @@ Usage  ctx-hook antigravity|claude|codex [turn]   (stdin receives the tool's hoo
                   when outside any git repo, context, or STRATEGY.md. Only failures are logged,
                   prefixed turn-, so per-turn lines do not push SessionStart lines out of the log.
   CTX_HOOK_LIMIT  Test override for the ctx-start and ctx-remind timeout in seconds.
+  publish         PreToolUse publish guard (_ctx_publish). Reads publish_confirm from config on every
+                  call and prints ask/force_ask for publish targets. Otherwise prints nothing, never
+                  {}, because Antigravity treats {} as deny. Logs only asks and errors.
 """
 import hashlib
 import json
@@ -44,6 +47,7 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _ctx_lang  # noqa: E402
 import _ctx_links  # noqa: E402
+import _ctx_publish  # noqa: E402
 
 # Tool -> (stdin session ID key, shell session ID env var)
 TOOLS = {
@@ -288,12 +292,48 @@ def log(tool, action, f, t0):
         pass
 
 
+def publish(tool, f):
+    """Return the publish guard output and log action for the PreToolUse call on stdin."""
+    if tool not in TOOLS:
+        return "", "publish-error"
+    # Drain stdin first so a large tool call never hits a closed pipe.
+    raw = sys.stdin.buffer.read()
+    value = _ctx_lang.publish_confirm()
+    if value == "off":
+        return "", "publish-off"
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return "", "publish-badinput"
+    if not isinstance(data, dict):
+        return "", "publish-badinput"
+    sid = data.get(TOOLS[tool][0])
+    if isinstance(sid, str):
+        f["sid"] = sid[:8]
+    out = _ctx_publish.output(tool, data, value)
+    return out, ("publish-" + value if out else "publish-none")
+
+
 def main():
     t0 = time.time()
     args = sys.argv[1:]
     turn = args[1:] == ["turn"]
-    tool = args[0] if len(args) == 1 or turn else ""
+    tool = args[0] if len(args) == 1 or turn or args[1:] == ["publish"] else ""
     f = {"parent": "-", "sid": "-", "src": "-", "dir": "-"}
+    if args[1:] == ["publish"]:
+        try:
+            out, action = publish(tool, f)
+        except Exception:
+            out, action = "", "publish-error"
+        if out:
+            try:
+                sys.stdout.buffer.write(out.encode("utf-8"))
+                sys.stdout.flush()
+            except OSError:
+                pass
+        if action not in ("publish-off", "publish-none"):
+            log(tool, action, f, t0)
+        return
     text = None
     try:
         text, action = decide(tool, f, turn)

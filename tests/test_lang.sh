@@ -118,7 +118,8 @@ out_s2=$("$C_SU/bin/ctx-setup" --context "$S/su-ctx" --reply-lang en --context-l
 out_ov=$(Z_AGENT_CONFIG="$S/alt-cfg.json" "$C_SU/bin/ctx-setup" 2>&1); rc_ov=$?
 if [ $rc_s1 -eq 0 ] && [ $rc_s2 -eq 0 ] \
    && [ -f "$HOME/.config/z-agent/config.json" ] \
-   && grep -q '^FIX  language: reply=English (global), context=Korean (global)$' <<<"$out_s1" \
+   && grep -q '^FIX  config: added defaults for publish_confirm; set context_language, reply_language ' <<<"$out_s1" \
+   && grep -q '^OK   language: reply=English (global), context=Korean (global)$' <<<"$out_s1" \
    && grep -q '^OK   language: reply=English (global), context=Korean (global)$' <<<"$out_s2" \
    && ! grep -q '^FIX' <<<"$out_s2" \
    && grep -q '^WARN env Z_AGENT_CONFIG is set' <<<"$out_ov"; then
@@ -283,9 +284,9 @@ out_wr_brk=$(Z_AGENT_CONFIG="$SYM_BROKEN" "$C/bin/ctx-config" --global --reply-l
 out_wr_sym=$(Z_AGENT_CONFIG="$SYM_VALID" "$C/bin/ctx-config" --global --reply-lang en 2>&1); rc_wr_sym=$?
 out_rm_sym=$(cd "$S/plain" && Z_AGENT_CONFIG="$SYM_VALID" "$C/bin/ctx-remind" 2>&1)
 if [ $rc_rm -eq 0 ] && [ $rc_hk -eq 0 ] && ! grep -q '^- Language:' <<<"$out_rm$out_hk" \
-   && grep -q '^WARN language:' <<<"$out_su_bad" \
-   && grep -q '^WARN language:.*invalid reply_language' <<<"$out_su_val" \
-   && grep -q '^WARN language:.*broken symlink' <<<"$out_su_brk" \
+   && grep -q '^WARN config:' <<<"$out_su_bad" \
+   && grep -q '^WARN config:.*invalid reply_language' <<<"$out_su_val" \
+   && grep -q '^WARN config:.*broken symlink' <<<"$out_su_brk" \
    && grep -q 'ctx-config: warning: invalid reply_language' <<<"$out_vw_val" \
    && [ $rc_wr_bad -ne 0 ] && [ $rc_wr_brk -ne 0 ] && [ $rc_wr_sym -ne 0 ] \
    && [ -L "$SYM_BROKEN" ] && [ -L "$SYM_VALID" ] && grep -q 'French' "$SYM_VALID_TARGET" \

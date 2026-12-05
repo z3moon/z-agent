@@ -76,7 +76,8 @@ tests/compare_bin.sh <baseline-rev>
 | `test_install.sh` | `ctx-install` tool detection, optional modules, byte-exact hook JSON edits, uninstall safety, `README.md` exclusion, and skill frontmatter policies |
 | `test_fanout.sh` | `z-fix-fanout` (`fanout.sh`) issue/task parsing, branch validation, `fanout.d/*.sh` drop-in hooks, prompt rendering with `prompts/task-core.md`, and mock backend launch |
 | `test_hook.sh` | `ctx-hook` (`SessionStart` and `turn` modes), `ctx-remind`, timeout handling, subagent skip, and bounded logging |
-| `test_lang.sh` | Global and workspace `reply_language` / `context_language` (`_ctx_lang.py`, `ctx-config`, `ctx-setup`, `ctx-remind`, `ctx-hook`, `ctx-status`, and uninstall preservation) |
+| `test_lang.sh` | Global config defaults, `publish_confirm`, and global and workspace `reply_language` / `context_language` (`_ctx_lang.py`, `ctx-config`, `ctx-setup`, `ctx-remind`, `ctx-hook`, `ctx-status`, and uninstall preservation) |
+| `test_publish.sh` | Publish guard (`_ctx_publish.py`, `ctx-hook <tool> publish`, `publish.d` drop-ins, `PreToolUse` install, removal, and uninstall) |
 | `test_precommit.sh` | `.githooks/pre-commit` 5MB commit guard on unusual filenames and `ctx-save` |
 | `test_i18n_parsers.sh` | English canonical and legacy Korean alias parser compatibility, plus English templates and hook messages |
 | `test_public_strings.sh` | Scan tracked files for private or internal-only strings before public release |

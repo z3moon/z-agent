@@ -4,14 +4,16 @@
 #
 # Usage
 #   ctx-setup [--context <path>] [--strategy <path>]
-#             [--reply-lang <lang|auto>] [--context-lang <lang|auto>]
+#             [--reply-lang <lang|auto>] [--context-lang <lang|auto>] [--publish-confirm <off|ask|force_ask>]
 #             [--migrate-links]
 #             [--install [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]] [--test]
 #
 #   --context       Link .context to a separate context git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
 #   --strategy      Link .strategy to a separate strategy git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
-#   --reply-lang    Set global chat reply language in ~/.config/z-agent/config.json ('auto' clears it).
-#   --context-lang  Set global context file language in ~/.config/z-agent/config.json ('auto' clears it).
+#   --reply-lang    Set global chat reply language in ~/.config/z-agent/config.json ('auto' disables enforcement).
+#   --context-lang  Set global context file language in ~/.config/z-agent/config.json ('auto' disables enforcement).
+#   --publish-confirm  Set whether the tool itself confirms external publishing (default off).
+#                   Every run also adds missing config keys with their defaults.
 #   --migrate-links Move legacy .agent-context symlinks into ~/.local/state/z-agent/links.json and remove the symlinks.
 #   --install       Run ctx-install to install rules, skills, and hooks (forwards --tools/--with/--without).
 #   --test          Run tests/run at the end of the check.
@@ -151,6 +153,7 @@ HAS_REPLY_LANG=0
 REPLY_LANG_ARG=""
 HAS_CONTEXT_LANG=0
 CONTEXT_LANG_ARG=""
+PUBLISH_ARG=""
 DO_INSTALL=0
 DO_MIGRATE=0
 DO_TEST=0
@@ -174,6 +177,11 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || die "--context-lang requires a language name or 'auto'."
       [ "$HAS_CONTEXT_LANG" -eq 0 ] || die "pass --context-lang at most once."
       HAS_CONTEXT_LANG=1; CONTEXT_LANG_ARG="$2"; shift 2 ;;
+    --publish-confirm)
+      [ $# -ge 2 ] || die "--publish-confirm requires off, ask, or force_ask."
+      [ -z "$PUBLISH_ARG" ] || die "pass --publish-confirm at most once."
+      case "$2" in off|ask|force_ask) ;; *) die "--publish-confirm must be off, ask, or force_ask (got '$2')." ;; esac
+      PUBLISH_ARG="$2"; shift 2 ;;
     --migrate-links) DO_MIGRATE=1; shift ;;
     --install)  DO_INSTALL=1; shift ;;
     --test)     DO_TEST=1; shift ;;
@@ -228,6 +236,7 @@ if [ -n "$CONTEXT_ARG$STRATEGY_ARG" ]; then
   NEXT=()
   [ "$HAS_REPLY_LANG" -eq 0 ] || NEXT+=(--reply-lang "$REPLY_LANG_ARG")
   [ "$HAS_CONTEXT_LANG" -eq 0 ] || NEXT+=(--context-lang "$CONTEXT_LANG_ARG")
+  [ -z "$PUBLISH_ARG" ] || NEXT+=(--publish-confirm "$PUBLISH_ARG")
   [ "$DO_MIGRATE" -eq 0 ] || NEXT+=(--migrate-links)
   [ "$DO_INSTALL" -eq 0 ] || NEXT+=(--install)
   [ "$HAS_INSTALL_OPT" -eq 0 ] || NEXT+=("${INSTALL_ARGS[@]}")
@@ -442,18 +451,19 @@ echo
 LANG_ARGS=()
 [ "$HAS_REPLY_LANG" -eq 0 ] || LANG_ARGS+=(--reply-lang "$REPLY_LANG_ARG")
 [ "$HAS_CONTEXT_LANG" -eq 0 ] || LANG_ARGS+=(--context-lang "$CONTEXT_LANG_ARG")
+[ -z "$PUBLISH_ARG" ] || LANG_ARGS+=(--publish-confirm "$PUBLISH_ARG")
 if lang_out="$(python3 "$CTX_BIN/_ctx_lang.py" setup ${LANG_ARGS[@]+"${LANG_ARGS[@]}"} 2>&1)"; then
-  lang_kind="${lang_out%%$'\t'*}"
-  lang_msg="${lang_out#*$'\t'}"
-  case "$lang_kind" in
-    OK)   ok "language: $lang_msg" ;;
-    FIX)  fix "language: $lang_msg" ;;
-    WARN) warn "language: $lang_msg" ;;
-    INFO) info "language: $lang_msg" ;;
-    *)    info "language: $lang_out" ;;
-  esac
+  while IFS=$'\t' read -r lang_kind lang_msg; do
+    [ -n "$lang_kind" ] || continue
+    case "$lang_kind" in
+      OK)   ok "$lang_msg" ;;
+      FIX)  fix "$lang_msg" ;;
+      WARN) warn "$lang_msg" ;;
+      *)    info "$lang_kind $lang_msg" ;;
+    esac
+  done <<<"$lang_out"
 else
-  bad "language config failed ($lang_out)"
+  bad "config failed ($lang_out)"
 fi
 
 if [ "$DO_MIGRATE" -eq 1 ]; then

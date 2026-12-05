@@ -7,7 +7,7 @@ Markdown rule files loaded into AI coding sessions by [`bin/ctx-install`](../bin
 | File | Module name | Default | Purpose |
 |---|---|---|---|
 | `agent_context.md` | Core (always enabled) | Always on | SessionStart startup flow (`ctx-start`, reading the files it lists) and session-wide rules (user-only dir mode, `/z-ctx-archive`, `[z-agent turn]` footer and language, `ctx-config`, workspace backlog/lessons commands) |
-| `publishing_approval.md` | `publishing_approval` | On at first install | Require explicit user approval before any externally visible action (GitHub PRs/pushes/comments, issue trackers, code review tools, emails, chat) |
+| `publishing_approval.md` | `publishing_approval` | On at first install | Require explicit user approval before any externally visible action (GitHub PRs/pushes/comments, issue trackers, code review tools, emails, chat). Also installs the PreToolUse publish guard, which `publish_confirm` in `~/.config/z-agent/config.json` turns on |
 | `agent_strategy.md` | `strategy` | Opt-in (`--with strategy`) | Standalone strategy guidance loaded in any session when `.strategy/STRATEGY.md` exists, even outside context-enabled directories |
 
 No separate state file tracks enabled modules; the symlinks installed per tool are the source of truth.

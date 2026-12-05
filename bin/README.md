@@ -8,15 +8,15 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 
 | Script | Role |
 |---|---|
-| `ctx-setup` | Check prerequisites, link `.context` and `.strategy` repos, set optional global language defaults (`--reply-lang`, `--context-lang`), auto-wire `.githooks`, inspect/migrate local context bindings (`--migrate-links`), and optionally run `--install` and `--test` |
-| `ctx-config` | View or update global (`~/.config/z-agent/config.json`) and workspace (`workspace.json`) `reply_language` and `context_language` settings |
+| `ctx-setup` | Check prerequisites, link `.context` and `.strategy` repos, set optional global settings (`--reply-lang`, `--context-lang`, `--publish-confirm`) and add missing config keys with their defaults, auto-wire `.githooks`, inspect/migrate local context bindings (`--migrate-links`), and optionally run `--install` and `--test` |
+| `ctx-config` | View or update global (`~/.config/z-agent/config.json`) and workspace (`workspace.json`) `reply_language` and `context_language` settings, plus global-only `publish_confirm` |
 | `ctx-install` | Link `~/.config/z-agent/.code` and install rules, skills, and hooks for Antigravity, Claude Code, and Codex (`--check`, `--uninstall`, `--tools`, `--with`, `--without`) |
 
 ## Session Lifecycle and Hooks
 
 | Script | Role |
 |---|---|
-| `ctx-hook` | Entry point wired into `SessionStart` and per-turn hook events (`ctx-hook <tool> [turn]`); injects the `ctx-start: skip` line for inactive dirs (writing it without spawning `ctx-start`, and inlining global reply language for turns, in plain non-git dirs) and logs to `~/.local/state/z-agent/hook.log` |
+| `ctx-hook` | Entry point wired into `SessionStart` and per-turn hook events (`ctx-hook <tool> [turn]`) and the PreToolUse publish guard (`ctx-hook <tool> publish`, prints nothing unless it asks); injects the `ctx-start: skip` line for inactive dirs (writing it without spawning `ctx-start`, and inlining global reply language for turns, in plain non-git dirs) and logs to `~/.local/state/z-agent/hook.log` |
 | `ctx-remind` | Print the per-turn reminder (`z-agent: on/off` footer, branch metrics, strategy focus, next open TODO item, and effective reply/context language) |
 | `ctx-start` | Single-command session startup: runs `ctx-init` if needed, `ctx-session`, `ctx-workspace`, and `ctx-status` within a 9,000-byte / 240-line budget (spilling overflow to `~/.local/state/z-agent/spill/` and sweeping expired `--no-topic` markers after 30 days), listing the attached protocol under `Files to read` |
 | `ctx-init` | Bootstrap workspace and context directories under `.git/ctx-init.lock`, register local bindings in `~/.local/state/z-agent/links.json`, and manage dir mode (`--on [--topic] [--nested]`, `--off`), stale binding inspection/cleanup (`--prune [--dry-run \| <path> ...]`), and collision flags (`--existing`, `--main-branch`) |
@@ -50,8 +50,9 @@ Helper modules prefixed with `_` are sourced or invoked by the CLI scripts above
 | `_ctx_handoff.py` | `ctx-session`, `ctx-status`, `ctx-restore`, `_ctx-lib.sh` | Locked, atomic `HANDOFF.md` frontmatter edits, `sessions:` parsing, and the Current Status first sentence for topic and archive lists |
 | `_ctx_impact.py` | `ctx-impact`, `ctx-status`, `ctx-archive`, `_ctx_decisions.py` | Shared parser and linter for `## ★ Impact:` entries |
 | `_ctx_jsonspan.py` | `ctx-install` | Byte-preserving JSON member add, replace, and remove for tool hook configs |
-| `_ctx_lang.py` | `ctx-config`, `ctx-setup`, `ctx-remind`, `ctx-hook`, `ctx-status` | Global and workspace `reply_language` / `context_language` validation, merging, and `[z-agent turn]` formatting |
+| `_ctx_lang.py` | `ctx-config`, `ctx-setup`, `ctx-install`, `ctx-remind`, `ctx-hook`, `ctx-status` | Global config defaults (`DEFAULTS`), `publish_confirm`, global and workspace `reply_language` / `context_language` validation and merging, and `[z-agent turn]` formatting |
 | `_ctx_lessons.py` | `ctx-lessons`, `ctx-workspace`, `ctx-status` | Evaluate `applies_if` conditions with OID caching and time budgets |
+| `_ctx_publish.py` | `ctx-hook`, `ctx-install` | Publish target detection for the PreToolUse guard (built-in `git push`/`gh` patterns plus `~/.config/z-agent/publish.d/*.json`) and per-tool ask output |
 | `_ctx_links.py` | `_ctx-lib.sh`, `ctx-init`, `ctx-hook`, `ctx-remind`, `ctx-start`, `ctx-status`, `ctx-archive`, `ctx-setup` | Locked local binding registry (`~/.local/state/z-agent/links.json`) for worktree and dir-mode contexts, pruning, and legacy `.agent-context` migration |
 | `_ctx_strategy.py` | `str-status`, `ctx-status`, `ctx-impact`, `ctx-remind`, `_ctx_backlog.py`, `_ctx-lib.sh` | Shared `STRATEGY.md` frontmatter and layer reader |
 | `_ctx_tiers.py` | `ctx-status`, `ctx-promote` | Full-tier directory guide text shared across scripts |
