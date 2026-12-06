@@ -43,7 +43,7 @@ Dir mode applies to directories outside a linked worktree where the user enabled
 - Before the first file edit of any new work, add it to `TODO.md` (one line is enough for a small fix) and work from that list. Mark items `[x]` with the commit hash when done, and add follow-ups as you find them.
 - Keep `TODO.md` as a list only. Each item exists in one file at a time.
 - When a `[z-agent turn]` reminder includes a goal or TODO state, check non-trivial replies against them before answering.
-- The workspace backlog is one file per item in the workspace `_backlog/`. When starting an item, move it into this context with `~/.config/z-agent/.code/bin/ctx-backlog take B<n>`.
+- The workspace backlog is one file per item in the workspace `_backlog/`. When the user says they are starting or working on B<n>, that is the instruction: run `~/.config/z-agent/.code/bin/ctx-backlog take B<n>` right away without asking. It also adds the item to `TODO.md` and fills empty `metrics:` and `bug:` in `HANDOFF.md`.
 - Put working files worth keeping (repro/benchmark/verification scripts, data backing conclusions, reverted patches, reports, drafts) in `workfiles/` under the active context directory and link them from `history/` or `HANDOFF.md`. Everything in `workfiles/` is committed; keep throwaway scratch in `/tmp`, and exclude compiled outputs, one-command reproducible output, plain repo copies, and files over 5MB.
 - If a `## ✗ Dead End:` also occurred on another branch or reflects a recurring environment/tool fact, propose promoting it to a workspace lesson (`_lessons/`). Follow the lessons section of `~/.config/z-agent/.code/AGENTS.md`, and do not write a lesson without user approval.
 - Save context changes only with `~/.config/z-agent/.code/bin/ctx-save`. Never assemble raw git commands for the context repo.
@@ -53,7 +53,7 @@ Dir mode applies to directories outside a linked worktree where the user enabled
 ## Do Not
 
 - Do not write outside the current branch directory (or bound topic directory in dir mode), including other workspaces, branches, or topics, without user approval.
-- Do not create, edit, or drop workspace `_backlog/` items unless the user explicitly asks. Save each one with `ctx-save --backlog <file>`, and drop one with `ctx-backlog drop B<n> "<reason>"` instead of deleting it.
+- Do not create, edit, or drop workspace `_backlog/` items unless the user explicitly asks (taking an item the user starts is covered above). Save each one with `ctx-save --backlog <file>`, and drop one with `ctx-backlog drop B<n> "<reason>"` instead of deleting it.
 - Do not use `git log` to restore context. Read `history/` files instead.
 - Do not apply agent-context commit message conventions to code repositories. Follow each repository's own rules.
 - Do not self-promote tiers. Propose promotion and wait for user approval.

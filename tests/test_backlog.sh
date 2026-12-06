@@ -234,21 +234,30 @@ out=$(cd "$S" && "$BIN/ctx-backlog" 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -q 'not a linked worktree' <<<"$out"; then
   ok "ctx-backlog needs a context without --all"; else bad "no ctx rc=$rc $out"; fi
 
-# take moves a tracked item and commits only its two paths.
+# take moves a tracked item, adds it to TODO.md, fills empty HANDOFF fields, and commits it all at once.
 (cd "$WT2" && "$BIN/ctx-save" --backlog B2-urgent.md "add B2" >/dev/null 2>&1)
 echo wip >> "$R2/wt-b/TODO.md"
 out=$(backlog take B2); rc=$?
 files=$(renames | sort)
-want=$(printf 'A\tworkspaces/repo2/wt-b/B2-urgent.md\nD\tworkspaces/repo2/_backlog/B2-urgent.md\n')
+want=$(printf 'A\tworkspaces/repo2/wt-b/B2-urgent.md\nD\tworkspaces/repo2/_backlog/B2-urgent.md\nM\tworkspaces/repo2/wt-b/HANDOFF.md\nM\tworkspaces/repo2/wt-b/TODO.md\n' | sort)
+todo2=$(sed -n '/^## In Progress/,/^## /p' "$R2/wt-b/TODO.md")
 if [ $rc -eq 0 ] && [ "$files" = "$want" ] && [ "$(last_msg)" = "repo2/wt-b: take B2" ] \
    && [ -f "$R2/wt-b/B2-urgent.md" ] && [ ! -e "$BL2/B2-urgent.md" ] \
-   && grep -q 'M workspaces/repo2/wt-b/TODO.md' <<<"$(git -C "$Z_AGENT_CONTEXT" status --porcelain)"; then
-  ok "take moves a tracked item and commits only both paths"; else bad "take rc=$rc files=[$files] $out"; fi
+   && grep -qxF -- '- [ ] T1 B2 urgent two → [B2](B2-urgent.md)' <<<"$todo2" \
+   && grep -qx 'metrics: \[KR1\]' "$R2/wt-b/HANDOFF.md" && grep -qx 'bug: 123' "$R2/wt-b/HANDOFF.md" \
+   && grep -qx -- '- Metrics: KR1' "$R2/wt-b/HANDOFF.md" \
+   && grep -q 'TODO.md: added T1' <<<"$out" && grep -q 'HANDOFF.md: metrics: \[KR1\]' <<<"$out" \
+   && grep -q 'HANDOFF.md: bug: 123' <<<"$out" \
+   && [ -z "$(git -C "$Z_AGENT_CONTEXT" status --porcelain -- workspaces/repo2/wt-b/TODO.md workspaces/repo2/wt-b/HANDOFF.md)" ]; then
+  ok "take moves a tracked item and commits it with the TODO.md and HANDOFF.md fills"; else bad "take rc=$rc files=[$files] todo=[$todo2] $out"; fi
 
-# take of a never-committed item commits only the destination.
+# take of a never-committed item commits only the destination and TODO.md, leaving filled fields alone.
 out=$(backlog take B3); rc=$?
-if [ $rc -eq 0 ] && [ "$(renames)" = "$(printf 'A\tworkspaces/repo2/wt-b/B3-held.md')" ] && [ ! -e "$BL2/B3-held.md" ]; then
-  ok "take handles an untracked item"; else bad "take untracked rc=$rc files=[$(renames)] $out"; fi
+want=$(printf 'A\tworkspaces/repo2/wt-b/B3-held.md\nM\tworkspaces/repo2/wt-b/TODO.md\n')
+if [ $rc -eq 0 ] && [ "$(renames | sort)" = "$want" ] && [ ! -e "$BL2/B3-held.md" ] \
+   && grep -qF -- '- [ ] T2 B3 held three → [B3](B3-held.md)' "$R2/wt-b/TODO.md" \
+   && grep -qx 'metrics: \[KR1\]' "$R2/wt-b/HANDOFF.md" && ! grep -q 'HANDOFF.md:' <<<"$out"; then
+  ok "take handles an untracked item and keeps filled HANDOFF fields"; else bad "take untracked rc=$rc files=[$(renames)] $out"; fi
 
 # Unknown ID, ID already taken, and name collision change nothing.
 pitem B1 open P2 "low one" > "$R2/wt-b/B1-low.md"
@@ -267,8 +276,37 @@ out=$(cd "$N" && "$BIN/ctx-backlog" 2>&1); rc=$?
 if [ $rc -eq 0 ] && grep -q 'B1  *open .*note' <<<"$out"; then
   ok "ctx-backlog lists in dir mode without a topic"; else bad "dir list rc=$rc $out"; fi
 out=$(cd "$N" && "$BIN/ctx-backlog" --topic main take B1 2>&1); rc=$?
-if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/main: take B1" ] && [ -f "$Z_AGENT_CONTEXT/workspaces/notes/main/B1-note.md" ]; then
+if [ $rc -eq 0 ] && [ "$(last_msg)" = "notes/main: take B1" ] && [ -f "$Z_AGENT_CONTEXT/workspaces/notes/main/B1-note.md" ] \
+   && grep -qx 'metrics: \[hygiene\]' "$Z_AGENT_CONTEXT/workspaces/notes/main/HANDOFF.md"; then
   ok "take works in dir mode"; else bad "dir take rc=$rc $out"; fi
+
+# take numbers after the highest T, drops rp: IDs, keeps a set bug:, and notes a TODO.md without In Progress.
+WT4="$S/wt/wt-d"
+git -C "$HOME/repo2" worktree add -q -b wt-d "$WT4" main
+(cd "$WT4" && "$BIN/ctx-init" >/dev/null 2>&1)
+D4=$R2/wt-d
+printf '# TODO\n\n## In Progress\n\n- [ ] T3 a\n\n## Done\n\n- [x] T7 b\n' > "$D4/TODO.md"
+sed 's/^bug:.*/bug: 999/' "$D4/HANDOFF.md" > "$S/h4" && cat "$S/h4" > "$D4/HANDOFF.md"
+printf -- '---\nid: B15\nstatus: open\npriority: P1\ngoal: KR5, rp:R3\nrefs: [b/77, b/88]\nchecked: 2026-01-01\n---\n# fifteen\n' > "$BL2/B15-fifteen.md"
+pitem B16 open P1 "sixteen" > "$BL2/B16-sixteen.md"
+out=$(cd "$WT4" && "$BIN/ctx-backlog" take B15 2>&1); rc=$?
+want=$(printf '# TODO\n\n## In Progress\n\n- [ ] T3 a\n- [ ] T8 B15 fifteen → [B15](B15-fifteen.md)\n\n## Done\n\n- [x] T7 b')
+if [ $rc -eq 0 ] && [ "$(cat "$D4/TODO.md")" = "$want" ] && grep -qx 'metrics: \[KR5\]' "$D4/HANDOFF.md" \
+   && grep -qx 'bug: 999' "$D4/HANDOFF.md" && ! grep -q 'bug:' <<<"$out"; then
+  ok "take numbers TODO items, drops rp: IDs from metrics, and keeps a set bug"; else bad "take fill rc=$rc todo=[$(cat "$D4/TODO.md")] $out"; fi
+printf '# TODO\n\n- [ ] T1 x\n' > "$D4/TODO.md"
+out=$(cd "$WT4" && "$BIN/ctx-backlog" take B16 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'TODO.md: no In Progress section, so add B16 by hand' <<<"$out" \
+   && [ "$(cat "$D4/TODO.md")" = "$(printf '# TODO\n\n- [ ] T1 x')" ] && grep -qx 'metrics: \[KR5\]' "$D4/HANDOFF.md"; then
+  ok "take leaves a TODO.md without In Progress alone and says so"; else bad "take no section rc=$rc $out"; fi
+rm "$D4/TODO.md"
+awk '/^metrics:/ { print "metrics:"; print "  - KR9"; next } { print }' "$D4/HANDOFF.md" > "$S/h4" && cat "$S/h4" > "$D4/HANDOFF.md"
+pitem B17 open P1 "seventeen" > "$BL2/B17-seventeen.md"
+out=$(cd "$WT4" && "$BIN/ctx-backlog" take B17 2>&1); rc=$?
+if [ $rc -eq 0 ] && grep -q 'TODO.md: not found, so add B17 by hand' <<<"$out" && ! grep -q 'metrics' <<<"$out" \
+   && [ "$(sed -n '/^metrics:/,+1p' "$D4/HANDOFF.md")" = "$(printf 'metrics:\n  - KR9')" ]; then
+  ok "take treats block-list metrics as set and reports a missing TODO.md"; else bad "take block metrics rc=$rc $out"; fi
+"$BIN/ctx-archive" -w repo2 wt-d --abandoned >/dev/null 2>&1
 
 # ctx-status summarizes the backlog and lists this context's items by number.
 pitem B10 open P0 "tenth" > "$R2/wt-b/B10-tenth.md"
@@ -409,6 +447,17 @@ out=$( (cd "$WT2" && PATH="$S/failgit:$PATH" "$BIN/ctx-backlog" drop B1 x) 2>&1)
 if [ $rc -ne 0 ] && grep -q 'restored to _backlog/ unchanged' <<<"$out" && cmp -s "$BL2/B1-low.md" "$S/b1.orig" \
    && [ ! -e "$R2/_archive/_dropped/B1-low.md" ] && git -C "$Z_AGENT_CONTEXT" diff --cached --quiet; then
   ok "drop restores the item when the commit fails"; else bad "drop rollback rc=$rc $out"; fi
+
+# A failed take commit restores the item, TODO.md, and HANDOFF.md, unsaved edits included.
+echo wip2 >> "$R2/wt-b/TODO.md"
+sed 's/^metrics:.*/metrics: []/; s/^bug:.*/bug: /' "$R2/wt-b/HANDOFF.md" > "$S/h2" && cat "$S/h2" > "$R2/wt-b/HANDOFF.md"
+cp "$R2/wt-b/TODO.md" "$S/todo.orig"; cp "$R2/wt-b/HANDOFF.md" "$S/handoff.orig"
+out=$( (cd "$WT2" && PATH="$S/failgit:$PATH" "$BIN/ctx-backlog" take B1) 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'TODO.md and HANDOFF.md were restored' <<<"$out" && cmp -s "$BL2/B1-low.md" "$S/b1.orig" \
+   && [ ! -e "$R2/wt-b/B1-low.md" ] && cmp -s "$R2/wt-b/TODO.md" "$S/todo.orig" \
+   && cmp -s "$R2/wt-b/HANDOFF.md" "$S/handoff.orig" && git -C "$Z_AGENT_CONTEXT" diff --cached --quiet; then
+  ok "take restores the item, TODO.md, and HANDOFF.md when the commit fails"; else bad "take rollback rc=$rc $out"; fi
+(cd "$WT2" && "$BIN/ctx-save" "wip" >/dev/null 2>&1)
 
 # Dir mode drops without a topic, and an untracked item commits only the destination.
 pitem B2 open P1 "note two" > "$NB/B2-two.md"

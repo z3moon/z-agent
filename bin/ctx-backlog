@@ -4,7 +4,8 @@
 # Usage  ctx-backlog [--topic <topic>]            List this workspace's _backlog/. Read-only
 #        ctx-backlog --all                        List every workspace. No active context needed
 #        ctx-backlog [--topic <topic>] take B<n>  Move _backlog/B<n>-*.md into the current context
-#                                                 directory and commit both paths in one commit
+#                                                 directory, add it to TODO.md, fill empty HANDOFF
+#                                                 metrics: and bug:, and commit it all in one commit
 #        ctx-backlog [--topic <topic>] drop B<n> "<reason>"
 #                                                 Append the reason, move the item to
 #                                                 _archive/_dropped/, and commit both paths in one commit
@@ -99,12 +100,34 @@ if git -C "$CTX_DATA" ls-files --error-unmatch -- ":(literal)$SRC_REL" >/dev/nul
   EXTRA=("$SRC_REL")
 fi
 if [ -n "$TAKE" ]; then
-  mv "$CTX_WS_DIR/$SRC" "$DST"
-  if ! ctx_git_commit_scoped "$DST_REL" "$CTX_WS/$CTX_BRANCH_DIR: take $TAKE" ${EXTRA[@]+"${EXTRA[@]}"}; then
+  BAK="$(mktemp -d)"
+  trap 'rm -rf "$BAK"' EXIT
+  for f in TODO.md HANDOFF.md; do
+    if [ -f "$CTX_DIR/$f" ]; then
+      cp -p "$CTX_DIR/$f" "$BAK/$f"
+      EXTRA+=("workspaces/$CTX_WS/$CTX_BRANCH_DIR/$f")
+    fi
+  done
+  restore() {
     mv "$DST" "$CTX_WS_DIR/$SRC"
-    die "commit failed, so $NAME was moved back to _backlog/."
+    python3 "$CTX_BIN/_ctx_backlog.py" restore "$CTX_DATA" "$CTX_DIR" "$BAK"
+  }
+  mv "$CTX_WS_DIR/$SRC" "$DST"
+  if ! FILLED="$(python3 "$CTX_BIN/_ctx_backlog.py" fill "$CTX_DATA" "$CTX_DIR" "$NAME")"; then
+    restore
+    die "filling TODO.md and HANDOFF.md failed, so $NAME was moved back to _backlog/."
+  fi
+  # Match ctx-save, which stamps the updated field whenever it commits a changed HANDOFF.md.
+  if [ -n "$(git -C "$CTX_DATA" --no-optional-locks status --porcelain -- \
+      ":(literal)workspaces/$CTX_WS/$CTX_BRANCH_DIR/HANDOFF.md" 2>/dev/null)" ]; then
+    ctx_fm_set "$CTX_DIR/HANDOFF.md" updated "$(date +%F)" || true
+  fi
+  if ! ctx_git_commit_scoped "$DST_REL" "$CTX_WS/$CTX_BRANCH_DIR: take $TAKE" ${EXTRA[@]+"${EXTRA[@]}"}; then
+    restore
+    die "commit failed, so $NAME was moved back to _backlog/ and TODO.md and HANDOFF.md were restored."
   fi
   echo "Moved $SRC to $DST. Confirm the item still applies and update checked: before starting."
+  [ -z "$FILLED" ] || sed 's/^/  /' <<<"$FILLED"
   exit 0
 fi
 

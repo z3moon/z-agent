@@ -5,6 +5,11 @@ Usage
   _ctx_backlog.py list <ws_dir> <ws_name>   Counts, next ID, sorted items, and checks for one workspace.
   _ctx_backlog.py all  <ws_root>            Every workspace with backlog items or warnings.
   _ctx_backlog.py find <ws_dir> B<n>        Print workspace-relative paths of files numbered n.
+  _ctx_backlog.py fill <data> <ctx_dir> <item file name>
+                                            After take, add the item to TODO.md In Progress and fill
+                                            empty HANDOFF metrics: and bug: from its goal: and refs:.
+  _ctx_backlog.py restore <data> <ctx_dir> <backup dir>
+                                            Put back the TODO.md and HANDOFF.md saved before fill.
 
 Items live in <ws>/_backlog/ (open or hold), directly inside a context directory (taken), or in
 <ws>/_archive/<name>/ (archived with their context, or dropped into _archive/_dropped/). Numbers are
@@ -17,6 +22,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ctx_handoff  # noqa: E402
 from _ctx_strategy import _frontmatter  # noqa: E402
 
 BACKLOG = "_backlog"
@@ -41,6 +47,11 @@ _BARE = (
     ("relative path", re.compile(r"(?<![\w.~/-])\.\.?/[^\s)\]>`'\"]+")),
 )
 _LOCAL = re.compile(r"/(?:usr/local/google/home|home|Users)/")
+_IN_PROGRESS = ("in progress", "진행 중")
+_TODO_NUM = re.compile(r"\s*[-*] \[[ xX]\]\s*T(\d+)\b")
+_BUG_NUM = re.compile(r"\bb/(\d+)")
+_METRICS_BODY = re.compile(r"- Metrics:\s*$")
+_LIST_ITEM = re.compile(r"\s*- ")
 
 
 class Item(object):
@@ -265,6 +276,102 @@ def find(ws_dir, ident):
     return nums.get(int(m.group(1)), []) if m else []
 
 
+def _eol(line):
+    return "\r\n" if line.endswith("\r\n") else "\n"
+
+
+def _add_todo(path, text):
+    """Append '- [ ] T<n> text' to the In Progress section. Return n, or None without that section."""
+    bom, raw = _ctx_handoff.read_raw(path)
+    lines = raw.splitlines(True)
+    start = next((i for i, l in enumerate(lines)
+                  if l.startswith("## ") and l[3:].strip().lower() in _IN_PROGRESS), None)
+    if start is None:
+        return None
+    nums = [int(m.group(1)) for m in (_TODO_NUM.match(l) for l in
+            re.sub(r"<!--.*?-->", "", raw, flags=re.S).splitlines()) if m]
+    num = max(nums) + 1 if nums else 1
+    eol = _eol(lines[start])
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    at = end
+    while at > start + 1 and not lines[at - 1].strip():
+        at -= 1
+    new = ["- [ ] T%d %s%s" % (num, text, eol)]
+    if at == start + 1:
+        new.insert(0, eol)
+    if at == end and end < len(lines):
+        new.append(eol)
+    if not lines[at - 1].endswith("\n"):
+        lines[at - 1] += eol
+    lines[at:at] = new
+    _ctx_handoff.write(path, bom + "".join(lines))
+    return num
+
+
+def _fm_value(line):
+    return line.split(":", 1)[1].split("#", 1)[0].strip()
+
+
+def _fill_handoff(path, metrics, bug):
+    """Fill empty metrics: (and an empty body '- Metrics:' line) and bug:. Return what changed."""
+    bom, raw = _ctx_handoff.read_raw(path)
+    lines = raw.splitlines(True)
+    if not lines or lines[0].strip() != "---":
+        return []
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end is None:
+        return []
+    done = []
+    for i in range(1, end):
+        line = lines[i]
+        # A block list on the following lines counts as a value.
+        if metrics and line.startswith("metrics:") and not _fm_value(line).strip("[] ") \
+                and not _LIST_ITEM.match(lines[i + 1]):
+            lines[i] = "metrics: [%s]%s" % (metrics, _eol(line))
+            done.append("metrics: [%s]" % metrics)
+            j = next((j for j in range(end + 1, len(lines)) if lines[j].startswith("- Metrics:")), None)
+            if j is not None and _METRICS_BODY.match(lines[j]):
+                lines[j] = "- Metrics: %s%s" % (metrics, _eol(lines[j]))
+        elif bug and line.startswith("bug:") and not _fm_value(line):
+            lines[i] = "bug: %s%s" % (bug, _eol(line))
+            done.append("bug: %s" % bug)
+    if done:
+        _ctx_handoff.write(path, bom + "".join(lines))
+    return done
+
+
+def fill(data, ctx_dir, name):
+    item = Item(os.path.join(ctx_dir, name), name)
+    ident = "B%d" % item.num
+    out = []
+    _ctx_handoff.lock(data)
+    todo = os.path.join(ctx_dir, "TODO.md")
+    if not os.path.isfile(todo):
+        out.append("TODO.md: not found, so add %s by hand" % ident)
+    else:
+        num = _add_todo(todo, "%s %s → [%s](%s)" % (ident, item.title or name, ident, name))
+        out.append("TODO.md: added T%d" % num if num else
+                   "TODO.md: no In Progress section, so add %s by hand" % ident)
+    # rp IDs are rubric tags, not goals, and ctx-status flags them as unknown in metrics.
+    goals = [g for g in re.split(r"[\s,]+", item.get("goal")) if g and not g.startswith("rp:")]
+    m = _BUG_NUM.search(item.get("refs"))
+    handoff = os.path.join(ctx_dir, "HANDOFF.md")
+    if os.path.isfile(handoff) and (goals or m):
+        out += ["HANDOFF.md: " + d for d in
+                _fill_handoff(handoff, ", ".join(goals), m.group(1) if m else "")]
+    return out
+
+
+def restore(data, ctx_dir, bak_dir):
+    """Write back the TODO.md and HANDOFF.md copies saved before fill, under the HANDOFF lock."""
+    _ctx_handoff.lock(data)
+    for f in ("TODO.md", "HANDOFF.md"):
+        src = os.path.join(bak_dir, f)
+        if os.path.isfile(src):
+            bom, raw = _ctx_handoff.read_raw(src)
+            _ctx_handoff.write(os.path.join(ctx_dir, f), bom + raw)
+
+
 def main(argv):
     if len(argv) == 3 and argv[0] == "list":
         print(render(argv[1], argv[2])[0])
@@ -286,6 +393,13 @@ def main(argv):
     if len(argv) == 3 and argv[0] == "find":
         for p in find(argv[1], argv[2]):
             print(p)
+        return 0
+    if len(argv) == 4 and argv[0] == "fill":
+        for line in fill(argv[1], argv[2], argv[3]):
+            print(line)
+        return 0
+    if len(argv) == 4 and argv[0] == "restore":
+        restore(argv[1], argv[2], argv[3])
         return 0
     sys.stderr.write(__doc__)
     return 2

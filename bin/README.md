@@ -34,7 +34,7 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 | `ctx-workspace` | Print workspace `AGENTS.md` and evaluated lessons for the current worktree or directory (read-only) |
 | `ctx-lessons` | Evaluate and print workspace `_lessons/*.md` against HEAD or `--ref REV` (read-only) |
 | `ctx-decide` | Count and lint `## ✓ Decision: D<n>` entries, `## ★ Impact:` entries in today's history, and `HANDOFF.md` links; prints the next decision ID |
-| `ctx-backlog` | List and lint `_backlog/B<n>-*.md` (`--all` for every workspace), `take B<n>` into the active context, or `drop B<n> "<reason>"` into `_archive/_dropped/` |
+| `ctx-backlog` | List and lint `_backlog/B<n>-*.md` (`--all` for every workspace), `take B<n>` into the active context (adding it to `TODO.md` and filling empty `HANDOFF.md` `metrics:` and `bug:`), or `drop B<n> "<reason>"` into `_archive/_dropped/` |
 | `ctx-impact` | Aggregate `## ★ Impact:` entries across all workspaces by goal ID, `rp:`, and branch, with `--since`, `--until`, and `--gaps` |
 | `str-status` | Print a standalone summary of `.strategy/STRATEGY.md` (focus, deadlines, non-goals, principles paths, rubric gaps) from any directory |
 
@@ -47,7 +47,7 @@ Helper modules prefixed with `_` are sourced or invoked by the CLI scripts above
 | `_ctx-lib.sh` | Shell `ctx-*` scripts and `str-status` | Shared repo/context/topic path resolution, scoped git commits with `flock`, and the external extension contract |
 | `_ctx_backlog.py` | `ctx-backlog`, `ctx-status`, `ctx-save`, `ctx-start` | Parse, sort, number, and lint `B<n>-<slug>.md` backlog item files |
 | `_ctx_decisions.py` | `ctx-decide`, `ctx-status`, `ctx-save` | Parse and validate `## ✓ Decision:` records and `HANDOFF.md` decision bullets |
-| `_ctx_handoff.py` | `ctx-session`, `ctx-status`, `ctx-restore`, `_ctx-lib.sh` | Locked, atomic `HANDOFF.md` frontmatter edits, `sessions:` parsing, and the Current Status first sentence for topic and archive lists |
+| `_ctx_handoff.py` | `ctx-session`, `ctx-status`, `ctx-restore`, `_ctx-lib.sh`, `_ctx_backlog.py` | Locked, atomic `HANDOFF.md` frontmatter edits, `sessions:` parsing, and the Current Status first sentence for topic and archive lists |
 | `_ctx_impact.py` | `ctx-impact`, `ctx-status`, `ctx-archive`, `_ctx_decisions.py` | Shared parser and linter for `## ★ Impact:` entries |
 | `_ctx_jsonspan.py` | `ctx-install` | Byte-preserving JSON member add, replace, and remove for tool hook configs |
 | `_ctx_lang.py` | `ctx-config`, `ctx-setup`, `ctx-install`, `ctx-remind`, `ctx-hook`, `ctx-status` | Global config defaults (`DEFAULTS`), `publish_confirm`, global and workspace `reply_language` / `context_language` validation and merging, and `[z-agent turn]` formatting |
