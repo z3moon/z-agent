@@ -7,7 +7,7 @@ Targets are the built-in patterns below plus drop-in lists in ~/.config/z-agent/
 
 MCP server and tool regexes must match the whole name. Shell regexes match anywhere, so wrapped
 commands (bash -c, &&) are caught, but a publish hidden inside a script is not.
-The guard never allows a call. It returns ask or force_ask for targets, or nothing.
+The guard never allows a call. It returns ask, force_ask, or deny for targets, or nothing.
 """
 import glob
 import json
@@ -112,6 +112,17 @@ def output(tool, data, value):
         return ""
     desc = target(tool, data)
     if not desc:
+        return ""
+    if value == "deny":
+        # Deny still works under --dangerously-skip-permissions, which auto-approves any prompt.
+        reason = ("z-agent publish_confirm=deny blocked this external publishing call. Do not retry it or route it "
+                  "through another command, script, or tool. Show the user the target and the full text below "
+                  "and let them run it themselves.\n\n%s" % desc)
+        if tool == "antigravity":
+            return json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=False)
+        if tool == "claude":
+            return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                      "permissionDecisionReason": reason}}, ensure_ascii=False)
         return ""
     reason = ("z-agent publish_confirm=%s. This call looks like external publishing. "
               "Check the target and the full text before allowing it.\n\n%s" % (value, desc))

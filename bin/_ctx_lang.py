@@ -13,7 +13,7 @@ import unicodedata
 
 KEYS = ("reply_language", "context_language")
 PUBLISH_KEY = "publish_confirm"
-PUBLISH_VALUES = ("off", "ask", "force_ask")
+PUBLISH_VALUES = ("off", "ask", "force_ask", "deny")
 # Global keys in file order. A new config key must get a default here so installs show it.
 DEFAULTS = (("reply_language", "auto"), ("context_language", "auto"), (PUBLISH_KEY, "off"))
 MAX_LEN = 40

@@ -9,7 +9,7 @@
 # Options (require --global or --workspace)
 #   --reply-lang <lang|auto>      Set chat reply language ('auto' disables enforcement)
 #   --context-lang <lang|auto>    Set context file language ('auto' disables enforcement)
-#   --publish-confirm <off|ask|force_ask>
+#   --publish-confirm <off|ask|force_ask|deny>
 #                                 Global only. Tool confirmation before external publishing (default off)
 #   --unset reply|context|all     Workspace scope restores global inheritance, global scope resets to 'auto'
 #
@@ -66,9 +66,9 @@ while [ $# -gt 0 ]; do
       CONTEXT_VAL="$2"
       shift 2 ;;
     --publish-confirm)
-      [ $# -ge 2 ] || die "--publish-confirm requires off, ask, or force_ask."
+      [ $# -ge 2 ] || die "--publish-confirm requires off, ask, force_ask, or deny."
       [ "$HAS_PUBLISH" -eq 0 ] || die "duplicate option: --publish-confirm"
-      case "$2" in off|ask|force_ask) ;; *) die "--publish-confirm must be off, ask, or force_ask (got '$2')." ;; esac
+      case "$2" in off|ask|force_ask|deny) ;; *) die "--publish-confirm must be off, ask, force_ask, or deny (got '$2')." ;; esac
       HAS_PUBLISH=1
       PUBLISH_VAL="$2"
       shift 2 ;;

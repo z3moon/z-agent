@@ -31,7 +31,7 @@ Usage  ctx-hook antigravity|claude|codex [turn|publish]   (stdin receives the to
                   prefixed turn-, so per-turn lines do not push SessionStart lines out of the log.
   CTX_HOOK_LIMIT  Test override for the ctx-start and ctx-remind timeout in seconds.
   publish         PreToolUse publish guard (_ctx_publish). Reads publish_confirm from config on every
-                  call and prints ask/force_ask for publish targets. Otherwise prints nothing, never
+                  call and prints ask/force_ask/deny for publish targets. Otherwise prints nothing, never
                   {}, because Antigravity treats {} as deny. Logs only asks and errors.
 """
 import hashlib

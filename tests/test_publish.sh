@@ -111,6 +111,21 @@ hk claude "$(cl Bash '{"command": "gh pr merge 3"}')"; d=$(dec "$out")
 case "$d" in "ask	z-agent publish_confirm=force_ask."*) ok "Claude force_ask becomes ask with the configured value in the reason" ;;
   *) bad "claude force_ask [$out]" ;; esac
 
+# 5b. deny blocks targets for both tools and tells the agent to hand the text to the user.
+setcfg deny
+hk antigravity "$(ag run_command '{"CommandLine": "gh pr comment 3 --body hi"}')"; d1=$(dec "$out")
+hk claude "$(cl mcp__tracker__create_comment '{"body": "x"}')"; d2=$(dec "$out")
+hk antigravity "$(ag run_command '{"CommandLine": "ls"}')"; o3=$out
+case "$d1" in "deny	z-agent publish_confirm=deny blocked"*"let them run it themselves."*"Shell command:|gh pr comment 3 --body hi") c1=1 ;; *) c1=0 ;; esac
+case "$d2" in "deny	"*"MCP tool tracker / create_comment"*) c2=1 ;; *) c2=0 ;; esac
+if [ $c1 -eq 1 ] && [ $c2 -eq 1 ] && [ -z "$o3" ] && grep -q ' antigravity publish-deny ' "$LOG"; then
+  ok "deny blocks targets for Antigravity and Claude with the full text, and leaves other calls alone"
+else
+  bad "deny d1=[$d1] d2=[$d2] o3=[$o3]"
+fi
+out=$("$C/bin/ctx-config" --global --publish-confirm deny 2>&1); rc=$?
+[ $rc -eq 0 ] && grep -q '^publish_confirm : deny$' <<<"$out" && ok "ctx-config accepts deny" || bad "ctx-config deny rc=$rc [$out]"
+
 # 6. Invalid value or unreadable config counts as force_ask (D1).
 good=1
 printf '{"publish_confirm": "yes"}\n' >"$CFG"
