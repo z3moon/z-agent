@@ -1,8 +1,8 @@
 """Local out-of-tree binding registry for worktree and dir-mode contexts.
 
 Shared by _ctx-lib.sh, ctx-init, ctx-hook, ctx-remind, ctx-start, ctx-status, ctx-archive, and ctx-setup.
-Bindings live in ~/.local/state/z-agent/links.json (machine-local state, never committed) so
-z-agent never creates .agent-context symlinks or modifies .git/info/exclude inside working trees.
+Bindings live in ~/.local/state/z-agent/links.json (machine-local state, never committed).
+Linked worktrees also get a .z-context shortcut symlink, listed in info/exclude, that nothing reads back.
 """
 import errno
 import fcntl
@@ -21,6 +21,7 @@ import _ctx_strategy  # noqa: E402
 
 SCHEMA_VERSION = 1
 MODES = ("dir", "worktree")
+SHORTCUT = ".z-context"
 
 
 def state_dir():
@@ -596,6 +597,72 @@ def migrate_legacy(ws_root, path=None):
     return results
 
 
+def _is_our_shortcut(link, ws_root):
+    if not os.path.islink(link):
+        return False
+    t = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
+    roots = (os.path.normpath(ws_root), canon(ws_root))
+    if any(p.startswith(r + os.sep) for p in (t, canon(t)) for r in roots):
+        return True
+    # A dangling .../workspaces/<ws>/<name> link is ours from before the context repo moved.
+    parts = t.split(os.sep)
+    return not os.path.exists(t) and len(parts) >= 3 and parts[-3] == "workspaces"
+
+
+def _exclude_shortcut(root):
+    p = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    ex = p.stdout.strip()
+    if p.returncode != 0 or not ex:
+        raise OSError("cannot locate info/exclude for %s" % _ctx_lang.short_path(root))
+    content = ""
+    if os.path.isfile(ex):
+        with open(ex, encoding="utf-8", errors="replace") as f:
+            content = f.read()
+    lines = content.splitlines()
+    if "/" + SHORTCUT in lines or SHORTCUT in lines:
+        return
+    os.makedirs(os.path.dirname(ex), exist_ok=True)
+    with open(ex, "a", encoding="utf-8") as f:
+        f.write(("\n" if content and not content.endswith("\n") else "") + "/" + SHORTCUT + "\n")
+
+
+def ensure_shortcut(root, target, ws_root):
+    """Point root/.z-context at target unless the path belongs to the user. Returns a warning or ''."""
+    link = os.path.join(root, SHORTCUT)
+    if os.path.islink(link) and os.readlink(link) == target:
+        _exclude_shortcut(root)
+        return ""
+    if os.path.lexists(link) and not _is_our_shortcut(link, ws_root):
+        return "%s exists and is not a z-agent shortcut, so it was left as is." % _ctx_lang.short_path(link)
+    tracked = subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", "--", SHORTCUT],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if tracked.returncode == 0:
+        return "%s is tracked by git, so no shortcut was created." % _ctx_lang.short_path(link)
+    # Exclude first so the link never shows up as untracked.
+    _exclude_shortcut(root)
+    tmp = "%s.%d.tmp" % (link, os.getpid())
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    os.symlink(target, tmp)
+    try:
+        os.replace(tmp, link)
+    except OSError:
+        os.unlink(tmp)
+        raise
+    return ""
+
+
+def remove_shortcut(root, ws_root):
+    """Remove root/.z-context if it is our shortcut and return its old target, else ''."""
+    link = os.path.join(root, SHORTCUT)
+    if not _is_our_shortcut(link, ws_root):
+        return ""
+    old = os.readlink(link)
+    os.unlink(link)
+    return old
+
+
 def _cli(argv):
     cmd = argv[0] if argv else ""
     args = argv[1:]
@@ -634,6 +701,16 @@ def _cli(argv):
     if cmd == "migrate" and len(args) == 1:
         for status, root, mode, ws, target, cur in migrate_legacy(args[0]):
             print("%s\t%s\t%s\t%s\t%s\t%s" % (status, root, mode, ws, target, cur or "-"))
+        return 0
+    if cmd == "shortcut-set" and len(args) == 3:
+        warn = ensure_shortcut(*args)
+        if warn:
+            sys.stderr.write("ctx: %s\n" % warn)
+        return 0
+    if cmd == "shortcut-remove" and len(args) == 2:
+        old = remove_shortcut(*args)
+        if old:
+            print(old)
         return 0
     if cmd == "setup-check" and len(args) in (0, 1):
         ws_root = args[0] if args else ""

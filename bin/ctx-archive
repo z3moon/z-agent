@@ -167,13 +167,15 @@ if [ -n "$WT" ]; then
 fi
 
 # Changes start here, after every check. Until the commit lands, the EXIT trap undoes those already made.
-PENDING="" REF_SET="" EDITED="" LINK_TARGET="" MOVED=""
+PENDING="" REF_SET="" EDITED="" LINK_TARGET="" SHORTCUT="" MOVED=""
 undo() {
   set +e
   local ok=1
   [ -z "$MOVED" ] || mv "$DST" "$SRC" || ok=""
   [ -z "$EDITED" ] || cp "$TMP/orig" "$SRC/HANDOFF.md" || ok=""
   [ -z "$LINK_TARGET" ] || python3 "$CTX_BIN/_ctx_links.py" set "$WT" worktree "$WS" "$LINK_TARGET" || ok=""
+  # Best effort, because the shortcut holds no state and ctx-start recreates it.
+  [ -z "$SHORTCUT" ] || python3 "$CTX_BIN/_ctx_links.py" shortcut-set "$WT" "$SHORTCUT" "$CTX_WS_ROOT"
   [ -z "$REF_SET" ] || ctx_git_repo "$REPO" update-ref -d "$BACKUP" "$TIP" || ok=""
   if [ -n "$ok" ]; then
     printf 'ctx-archive: archive failed, so every change was undone: %s\n' "$SRC" >&2
@@ -202,6 +204,8 @@ if [ -n "$WT" ]; then
     python3 "$CTX_BIN/_ctx_links.py" remove "$WT" worktree >/dev/null
     LINK_TARGET="$WT_BINDING"
     printf 'ctx-archive: removed binding %s\n' "$WT"
+    SHORTCUT="$(python3 "$CTX_BIN/_ctx_links.py" shortcut-remove "$WT" "$CTX_WS_ROOT")" || SHORTCUT=""
+    [ -z "$SHORTCUT" ] || printf 'ctx-archive: removed shortcut %s/.z-context\n' "$WT"
   fi
 fi
 

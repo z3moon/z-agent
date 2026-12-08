@@ -57,7 +57,7 @@ Agent: Decision D1 caps the mmap cache at 64 MB due to mobile OOM kills around 1
 
 ## How it fits together
 
-Your code directories stay untouched (no symlinks or exclude edits). Directory-to-context bindings live in `~/.local/state/z-agent/links.json`, and all context state lives in one central git repository, organized by workspace and topic or worktree:
+Your code directories stay untouched, except for a `.z-context` shortcut symlink at each linked worktree's root that points to its context (listed in `info/exclude`, removed on archive). Directory-to-context bindings live in `~/.local/state/z-agent/links.json`, and all context state lives in one central git repository, organized by workspace and topic or worktree:
 
 ```mermaid
 flowchart LR

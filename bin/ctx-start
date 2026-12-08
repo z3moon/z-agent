@@ -202,11 +202,12 @@ STANDALONE_REMOTE="$(ctx_standalone_remote || true)"
 
 exec python3 - "$CTX_BIN" "$SID" "$BUDGET_BYTES" "$BUDGET_LINES" "$NAME" "$LINK" "$CTX_DIR" "$CTX_STRATEGY" \
     "$INIT_OUT" "$MODE" "$TARGET" "$TABLE" "$SAME" "$REBIND_INFO" "$DIRTY" "$STANDALONE_REMOTE" \
-    "${CTX_WORKTREE-}" "${CTX_WS-}" <<'PY'
+    "${CTX_WORKTREE-}" "${CTX_WS-}" "$CTX_WS_ROOT" <<'PY'
 import hashlib, os, re, subprocess, sys, tempfile, time
 (bin_dir, sid, budget_b, budget_l, name, link, ctx_dir, strategy, init, mode,
- topic, table, same, rebind_info, dirty, standalone_remote, worktree, ws_name) = sys.argv[1:19]
+ topic, table, same, rebind_info, dirty, standalone_remote, worktree, ws_name, ws_root) = sys.argv[1:20]
 budget_b, budget_l = int(budget_b), int(budget_l)
+shortcut_warn = ""
 if mode == "worktree" and worktree and link:
     sys.path.insert(0, bin_dir)
     import _ctx_links  # noqa: E402
@@ -214,6 +215,10 @@ if mode == "worktree" and worktree and link:
         _ctx_links.rekey_moved(worktree, ws_name, ctx_dir)
     except (OSError, RuntimeError, ValueError):
         pass
+    try:
+        shortcut_warn = _ctx_links.ensure_shortcut(worktree, ctx_dir, ws_root)
+    except OSError as e:
+        shortcut_warn = "could not create %s/%s: %s" % (worktree, _ctx_links.SHORTCUT, e)
 
 
 def run(script, *args, env=None):
@@ -287,6 +292,8 @@ base, warn = ctx_dir, ""
 code_dir = os.path.dirname(bin_dir)
 if link and os.path.realpath(link) != os.path.realpath(ctx_dir):
     warn = "⚠ local binding points to %s instead of %s. Paths below use the resolved context. Notify the user.\n" % (link, ctx_dir)
+if shortcut_warn:
+    warn += "⚠ %s\n" % shortcut_warn
 if standalone_remote:
     warn += ("⚠ Context is stored in the code repo (%s), which has git remote %s. "
              "Private context commits could be pushed there. Separate it with: %s/ctx-setup --context <path>\n"

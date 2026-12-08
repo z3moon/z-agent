@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test unified symlink-free local bindings (links.json), read-only directories,
+# Test unified local bindings (links.json), the worktree .z-context shortcut, read-only directories,
 # ctx-init --prune, ctx-setup --migrate-links, and malformed registry safety.
 #
 # Usage  tests/test_links.sh
@@ -37,7 +37,7 @@ mkcode() {
 C=$S/code; mkcode "$C"
 std() { printf '{"session_id": "%s", "cwd": "%s", "hook_event_name": "SessionStart"}' "$1" "$2"; }
 
-# 1. Both worktree and dir mode write zero files or symlinks inside target trees and skip .git/info/exclude
+# 1. Worktrees get only a .z-context shortcut listed in info/exclude, and read-only dir mode writes nothing in the tree
 R=$HOME/repo
 git init -q -b main "$R" && git -C "$R" commit -q --allow-empty -m init
 rm -f "$R/.git/info/exclude"
@@ -51,11 +51,12 @@ out_ro=$(cd "$N" && "$BIN/ctx-init" --on --topic t1 2>&1); rc_ro=$?
 out_ros=$(cd "$N" && "$BIN/ctx-start" --session sr1 --topic t1 2>&1); rc_ros=$?
 if [ $rc_wt -eq 0 ] && [ $rc_ro -eq 0 ] && [ $rc_ros -eq 0 ] \
    && [ ! -e "$WT/.agent-context" ] && [ ! -L "$WT/.agent-context" ] \
-   && [ ! -e "$R/.git/info/exclude" ] \
+   && [ "$(readlink "$WT/.z-context")" = "$W/repo/wt-clean" ] \
+   && [ "$(cat "$R/.git/info/exclude")" = /.z-context ] && [ -z "$(git -C "$WT" status --porcelain)" ] \
    && [ -z "$(ls -A "$N")" ] && [ -f "$REG" ] \
    && grep -qF "1. $W/repo/wt-clean/HANDOFF.md" <<<"$out_wt" \
    && grep -qF "1. $W/ro-notes/t1/HANDOFF.md" <<<"$out_ros"; then
-  ok "worktree and read-only dir mode operate with zero writes inside working trees or .git/info/exclude"
+  ok "worktree gets an excluded .z-context shortcut and read-only dir mode writes nothing in the tree"
 else
   bad "zero-write rc=$rc_wt/$rc_ro/$rc_ros wt=[$out_wt] ro=[$out_ro] ros=[$out_ros]"
 fi
@@ -269,6 +270,69 @@ if [ $rc_dry -eq 0 ] && [ $dry_same -eq 1 ] && [ $fg_ok -eq 1 ] \
   ok "ctx-init --prune --dry-run reports stale contexts and topics accurately and selective --prune removes only chosen stale paths"
 else
   bad "dry/sel rcs=$rc_dry/$rc_sel1/$rc_dry2/$rc_sel2/$rc_dry3 fg=$fg_ok dry=[$out_dry] sel1=[$out_sel1] dry2=[$out_dry2] dry3=[$out_dry3]"
+fi
+
+# 8. ctx-start repairs the .z-context shortcut (also after a data repo move), leaves user paths alone, skips dir mode,
+#    and ctx-archive removes it (restored on undo)
+SC=$HOME/wt-sc
+git -C "$R" worktree add -q -b wt-sc "$SC" main
+(cd "$SC" && "$BIN/ctx-start" --session sc1 >/dev/null 2>&1)
+rm "$SC/.z-context"
+(cd "$SC" && "$BIN/ctx-start" --session sc2 >/dev/null 2>&1)
+sc_re=$(readlink "$SC/.z-context")
+ln -sfn "$W/repo/wt-clean" "$SC/.z-context"
+(cd "$SC" && "$BIN/ctx-start" --session sc3 >/dev/null 2>&1)
+sc_fix=$(readlink "$SC/.z-context")
+ln -sfn /gone/ctx/workspaces/repo/wt-sc "$SC/.z-context"
+out_mvd=$(cd "$SC" && "$BIN/ctx-start" --session sc4 2>&1)
+sc_mvd=$(readlink "$SC/.z-context")
+sc_st=$(git -C "$SC" status --porcelain)
+sc_ex=$(grep -cxF /.z-context "$R/.git/info/exclude")
+UF=$HOME/wt-userfile
+git -C "$R" worktree add -q -b wt-userfile "$UF" main
+echo mine > "$UF/.z-context"
+out_uf=$(cd "$UF" && "$BIN/ctx-start" --session uf1 2>&1); rc_uf=$?
+UL=$HOME/wt-userlink
+git -C "$R" worktree add -q -b wt-userlink "$UL" main
+ln -s "$HOME" "$UL/.z-context"
+out_ul=$(cd "$UL" && "$BIN/ctx-start" --session ul1 2>&1)
+DM=$HOME/dm-repo
+git init -q -b main "$DM" && git -C "$DM" commit -q --allow-empty -m init
+rm -f "$DM/.git/info/exclude"
+(cd "$DM" && "$BIN/ctx-init" --on --topic t1 >/dev/null 2>&1 && "$BIN/ctx-start" --session dm1 --topic t1 >/dev/null 2>&1)
+TR=$HOME/wt-tracked
+git -C "$R" worktree add -q -b wt-tracked "$TR" main
+echo tracked > "$TR/.z-context"
+git -C "$TR" add -f .z-context && git -C "$TR" commit -q -m tracked
+rm "$TR/.z-context"
+out_tr=$(cd "$TR" && "$BIN/ctx-start" --session tr1 2>&1)
+RM=$HOME/wt-remove
+git -C "$R" worktree add -q -b wt-remove "$RM" main
+(cd "$RM" && "$BIN/ctx-start" --session rm1 >/dev/null 2>&1)
+[ -L "$RM/.z-context" ] && git -C "$R" worktree remove "$RM" 2>/dev/null; rc_rm=$?
+out_sca=$(cd /tmp && "$BIN/ctx-archive" -w repo wt-sc --abandoned 2>&1); rc_sca=$?
+UN=$HOME/wt-undo
+git -C "$R" worktree add -q -b wt-undo "$UN" main
+(cd "$UN" && "$BIN/ctx-start" --session un1 >/dev/null 2>&1)
+mkdir -p "$S/hooks" && printf '#!/bin/sh\nexit 1\n' > "$S/hooks/pre-commit" && chmod +x "$S/hooks/pre-commit"
+old_hp=$(git -C "$Z_AGENT_CONTEXT" config core.hooksPath)
+git -C "$Z_AGENT_CONTEXT" config core.hooksPath "$S/hooks"
+out_un=$(cd /tmp && "$BIN/ctx-archive" -w repo wt-undo --abandoned 2>&1); rc_un=$?
+if [ -n "$old_hp" ]; then git -C "$Z_AGENT_CONTEXT" config core.hooksPath "$old_hp"
+else git -C "$Z_AGENT_CONTEXT" config --unset core.hooksPath; fi
+if [ "$sc_re" = "$W/repo/wt-sc" ] && [ "$sc_fix" = "$W/repo/wt-sc" ] && [ -z "$sc_st" ] && [ "$sc_ex" = 1 ] \
+   && [ "$sc_mvd" = "$W/repo/wt-sc" ] && ! grep -qF 'z-context' <<<"$out_mvd" \
+   && [ $rc_uf -eq 0 ] && [ "$(cat "$UF/.z-context")" = mine ] && grep -qF 'is not a z-agent shortcut' <<<"$out_uf" \
+   && [ "$(readlink "$UL/.z-context")" = "$HOME" ] && grep -qF 'is not a z-agent shortcut' <<<"$out_ul" \
+   && [ ! -e "$DM/.z-context" ] && [ ! -L "$DM/.z-context" ] && [ ! -e "$DM/.git/info/exclude" ] \
+   && [ ! -e "$TR/.z-context" ] && grep -qF 'is tracked by git' <<<"$out_tr" \
+   && [ $rc_rm -eq 0 ] && [ ! -e "$RM" ] \
+   && [ $rc_sca -eq 0 ] && [ ! -L "$SC/.z-context" ] && grep -qF "removed shortcut $SC/.z-context" <<<"$out_sca" \
+   && [ $rc_un -ne 0 ] && grep -q 'every change was undone' <<<"$out_un" \
+   && [ "$(readlink "$UN/.z-context")" = "$W/repo/wt-undo" ]; then
+  ok "ctx-start repairs .z-context, keeps user paths, and ctx-archive removes it or restores it on undo"
+else
+  bad "shortcut re=[$sc_re] fix=[$sc_fix] mvd=[$sc_mvd] st=[$sc_st] ex=$sc_ex rc=$rc_uf/$rc_rm/$rc_sca/$rc_un uf=[$out_uf] ul=[$out_ul] tr=[$out_tr] sca=[$out_sca] un=[$out_un]"
 fi
 
 echo "pass=$pass fail=$fail"
