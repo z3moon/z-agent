@@ -8,7 +8,7 @@ BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
-unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID
+unset ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID HERDR_ENV
 export HOME=$S/home GIT_CONFIG_NOSYSTEM=1
 export Z_AGENT_CONTEXT=$S/ctx
 export Z_AGENT_STRATEGY=$S/no-strategy
@@ -175,18 +175,34 @@ st "$S/new/alpha" --session s-alpha2
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/alpha" ]; then
   ok "ctx-start attaches the restored context"; else bad "attach rc=$rc $out"; fi
 
+# Stub herdr. HERDR_FAIL makes it fail the way the real CLI does, with a JSON error on stderr.
+mkdir -p "$S/stubs"
+cat >"$S/stubs/herdr" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >"$S/herdr.log"
+if [ -n "\${HERDR_FAIL:-}" ]; then echo '{"error":"no socket"}' >&2; exit 1; fi
+echo '{}'
+EOF
+chmod +x "$S/stubs/herdr"
+
 # A leftover directory with no commits is reattached in place from main, files untouched.
-rs -w repo beta --reason "again" --worktree "$S/wt/beta"
+# A herdr failure is reported without undoing the committed restore.
+HERDR_ENV=1 HERDR_FAIL=1 PATH="$S/stubs:$PATH" rs -w repo beta --reason "again" --worktree "$S/wt/beta"
 if [ $rc -eq 0 ] && [ -e "$S/wt/beta/.git" ] && [ "$(git -C "$S/wt/beta" symbolic-ref --short HEAD)" = beta ] \
    && [ "$(git -C "$S/wt/beta" status --porcelain)" = "?? notes.txt" ] && [ "$(cat "$S/wt/beta/notes.txt")" = scratch ] \
    && [ "$(bnd "$S/wt/beta")" = "$W/beta" ] \
    && grep -qF "ctx-restore: reattached $S/wt/beta without touching its files (created beta from main" <<<"$out" \
+   && grep -qxF "ctx-restore: herdr could not open $S/wt/beta ({\"error\":\"no socket\"}). Run: herdr worktree open --cwd $P --path $S/wt/beta" <<<"$out" \
    && ! grep -q 'files differ' <<<"$out"; then
   ok "leftover directory is reattached from main"; else bad "reattach rc=$rc $out"; fi
 
 # A leftover directory with unmerged work is reattached from the backup ref so files match HEAD.
-rs -w repo delta --reason "again" --worktree "$S/wt/delta"
+# Inside herdr the checkout opens under the repo's workspace.
+rm -f "$S/herdr.log"
+HERDR_ENV=1 PATH="$S/stubs:$PATH" rs -w repo delta --reason "again" --worktree "$S/wt/delta"
 if [ $rc -eq 0 ] && [ "$(git -C "$S/wt/delta" symbolic-ref --short HEAD)" = delta ] \
+   && [ "$(cat "$S/herdr.log" 2>/dev/null)" = "worktree open --cwd $P --path $S/wt/delta --no-focus" ] \
+   && grep -qxF "ctx-restore: opened $S/wt/delta in herdr under the $P workspace" <<<"$out" \
    && [ -z "$(git -C "$S/wt/delta" status --porcelain)" ] \
    && [ -z "$(git -C "$P" for-each-ref refs/z-agent/archived/repo/delta refs/z-agent/restored/repo/delta)" ] \
    && grep -qF "(created delta from backup ref refs/z-agent/archived/repo/delta)" <<<"$out" \
@@ -201,9 +217,11 @@ if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: confirm starting fresh (re
    && grep -qxF "  Start fresh: run $B/ctx-start --session s-g2 --existing fresh" <<<"$out"; then
   ok "archived prompt offers Restore"; else bad "prompt rc=$rc $out"; fi
 HEAD_G=$(git -C "$S/wt/gamma" rev-parse HEAD)
+rm -f "$S/herdr.log"
 RS_DIR="$S/wt/gamma" rs gamma --reason "keep going" --worktree "$S/wt/gamma"
 if [ $rc -eq 0 ] && [ "$(bnd "$S/wt/gamma")" = "$W/gamma" ] && [ "$(git -C "$S/wt/gamma" rev-parse HEAD)" = "$HEAD_G" ] \
-   && grep -qF "ctx-restore: attached existing checkout $S/wt/gamma" <<<"$out"; then
+   && grep -qF "ctx-restore: attached existing checkout $S/wt/gamma" <<<"$out" \
+   && [ ! -e "$S/herdr.log" ] && ! grep -q herdr <<<"$out"; then
   ok "existing worktree is bound without git changes (workspace from cwd)"; else bad "bind rc=$rc $out"; fi
 st "$S/wt/gamma" --session s-g2
 if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: repo/gamma" ]; then

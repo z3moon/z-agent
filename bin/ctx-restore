@@ -13,6 +13,7 @@
 #     leftover directory    -> reattach in place without touching files, branching from the backup ref or local main
 #   Without --worktree only the context comes back. A worktree with the same basename then gets
 #   ctx-start's "continue here" prompt.
+#   Inside herdr (HERDR_ENV=1) the attached checkout is opened as a child of the repo's workspace.
 #   All checks run before the first change and a failed commit undoes every change.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
@@ -407,6 +408,16 @@ else
 fi
 PENDING=""
 
+# herdr shows a worktree under its repo's workspace only after it is opened there.
+MUX_NOTE=""
+if [ -n "$WT" ] && [ "${HERDR_ENV:-}" = 1 ]; then
+  if herdr worktree open --cwd "$REPO" --path "$WT" --no-focus >/dev/null 2>"$TMP/herdr"; then
+    MUX_NOTE="opened $WT in herdr under the $REPO workspace"
+  else
+    MUX_NOTE="herdr could not open $WT ($(head -1 "$TMP/herdr")). Run: herdr worktree open --cwd $REPO --path $WT"
+  fi
+fi
+
 printf 'ctx-restore: _archive/%s -> %s (status active, was %s)\n' "$ARCH" "$NAME" "${OLD_STATUS:-?}"
 printf 'ctx-restore: recorded in %s\n' "history/${HIST##*/}"
 [ -z "$BACKUP_NOTE" ] || printf 'ctx-restore: %s\n' "$BACKUP_NOTE"
@@ -434,4 +445,5 @@ printf 'ctx-restore: binding %s -> %s\n' "$WT" "$DST"
 [ -z "$OLD_LINK" ] || printf 'ctx-restore: replaced stale binding to %s\n' "$OLD_LINK"
 [ -z "$UNAPPLIED" ] || printf 'ctx-restore: %s\n' "$UNAPPLIED"
 [ -z "$REMOTE_NOTE" ] || printf 'ctx-restore: %s\n' "$REMOTE_NOTE"
+[ -z "$MUX_NOTE" ] || printf 'ctx-restore: %s\n' "$MUX_NOTE"
 printf 'Next: run %s/ctx-start --session <conversation ID> in %s to attach this context.\n' "$CTX_BIN" "$WT"

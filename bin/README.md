@@ -24,7 +24,7 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 | `ctx-save` | Stage and commit only the active branch or topic scope under `.git/ctx.lock` and literal pathspecs; supports `--workspace`, `--lesson`, `--backlog`, and `--archived` |
 | `ctx-promote` | Promote a context from `lite` to `full` (`01_research/` through `05_decision/`) and print the directory guide |
 | `ctx-archive` | Mark a context `--merged` or `--abandoned`, move it to `_archive/`, validate `## ★ Impact:` (or `--no-impact`), and detach linked worktrees safely with backup refs, removing their `.z-context` shortcut |
-| `ctx-restore` | List archived contexts (`--list`) or move one back to its original name with `status: active` and a history entry, optionally attaching a worktree (`--worktree`): new from a leftover branch or local main, an existing linked worktree, or a detached leftover directory reattached in place. Deletes the backup ref when the checkout holds its commit, else moves it to `refs/z-agent/restored/` |
+| `ctx-restore` | List archived contexts (`--list`) or move one back to its original name with `status: active` and a history entry, optionally attaching a worktree (`--worktree`): new from a leftover branch or local main, an existing linked worktree, or a detached leftover directory reattached in place. Deletes the backup ref when the checkout holds its commit, else moves it to `refs/z-agent/restored/`. Inside herdr it opens the checkout under the repo's workspace |
 
 ## Inspection, Decisions, Backlog, and Strategy
 

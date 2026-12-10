@@ -40,6 +40,7 @@ Run it only when the user asks. `~/.config/z-agent/.code` is a symlink to the in
 5. Report the output.
    - If it reports commits in a backup ref that the new branch lacks, pass on the `cherry-pick` command and let the user decide whether to run it.
    - It deletes the archive's backup ref when the checkout already holds its commit, and otherwise moves it to `refs/z-agent/restored/...`. Pass on what it did, any reattached files that differ from the branch, and any remote branch note. Never delete a ref or files on your own.
+   - Inside herdr it opens the checkout as a child of the repo's workspace. If it reports that herdr could not open it, pass on the printed command. Orca is not handled, so in Orca tell the user the checkout is not in its sidebar yet.
 6. Attach the context, following the `Next:` line.
    - When this session runs in the attached checkout (for example after picking Restore from a `ctx-start` prompt), rerun `~/.config/z-agent/.code/bin/ctx-start --session <conversation ID>` and finish Session Start from its output.
    - Otherwise tell the user to start a session in that checkout, or in the dir-mode directory with `--topic <name>` for a topic.
