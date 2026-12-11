@@ -82,7 +82,7 @@ def main(argv):
         res = _ctx_core.resolve_dir_on(paths, dubious=dubious)
         if not topic:
             _ctx_core.die("dir mode requires --topic to specify the topic to bind.")
-        _ctx_core.check_topic(topic)
+        topic = _ctx_core.normalize_topic(topic)
         # Pass an empty session ID so rebinding checks only that the topic exists.
         _ctx_core.topic_find(res.ws_dir, topic, "")
         ctx_dir = os.path.join(res.ws_dir, topic)

@@ -181,6 +181,7 @@ def main(argv):
     if topic:
         if wt:
             _ctx_core.die("--worktree is only for worktree contexts. %s is a topic." % arch)
+        # Restored topics must already be valid topic names so ctx-start --topic resolves to them.
         _ctx_core.check_topic(name)
 
     dst = os.path.join(ws_dir, name)

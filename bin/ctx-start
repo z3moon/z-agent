@@ -226,7 +226,7 @@ def main(argv):
         res = _ctx_core.resolve_dir_on(paths, cwd=cwd)
         ws_name = res.ws
         if topic:
-            _ctx_core.check_topic(topic)
+            topic = _ctx_core.normalize_topic(topic)
         env_sid = _ctx_core.session_id()
         sid = session or env_sid
         if sid and not _ctx_core.is_ascii_id(sid):

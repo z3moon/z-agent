@@ -222,10 +222,32 @@ if [ $rc -ne 0 ] && [ -z "$(bnd "$P/.git")" ] && [ "$(data_head)" = "$before" ];
 
 # Rejections
 before=$(data_head); ls_before=$(ls -A "$W" "$W/notes")
-for t in '../x' 'a/b' '.hidden' '-x' '_archive' '_lessons' 'café' 'a b' ''; do
+for t in '../x' '..\x' '.hidden' '-x' '--nested' '_archive' '_lessons' '///' '   ' '/_archive' '\_archive' '/-x' '/../x' '-a/b' 'café' 't/café' 'foo.' 'fix bug.' 'v1. ' 'a/.' 'a/..' 'con' 'CON' 'nul/' 'aux.1 ' 'com1' 'lpt9.txt' ''; do
   out=$(on "$N" --topic "$t"); rc=$?
-  if [ $rc -ne 0 ]; then ok "rejects topic name '$t'"; else bad "accepted topic name '$t' $out"; fi
+  if [ $rc -ne 0 ] && grep -v '^ctx: .* overridden by Z_AGENT_' <<<"$out" | grep -q '^ctx: '; then
+    ok "rejects topic name '$t'"
+  else
+    bad "accepted topic name '$t' rc=$rc $out"
+  fi
 done
+out_nl=$(on "$N" --topic $'a\nb'); rc_nl=$?
+out_tnl=$(on "$N" --topic $'a\n'); rc_tnl=$?
+out_nbsp=$(on "$N" --topic "$(printf 'a\302\240b')"); rc_nbsp=$?
+out_empty=$(on "$N" --topic '///'); rc_empty=$?
+out_nonascii=$(on "$N" --topic 't/café'); rc_nonascii=$?
+out_dot=$(on "$N" --topic 'fix bug.'); rc_dot=$?
+out_res=$(on "$N" --topic 'nul/'); rc_res=$?
+if [ $rc_nl -ne 0 ] && grep -q 'printable ASCII' <<<"$out_nl" \
+   && [ $rc_tnl -ne 0 ] && grep -q 'printable ASCII' <<<"$out_tnl" \
+   && [ $rc_nbsp -ne 0 ] && grep -q 'printable ASCII' <<<"$out_nbsp" && grep -qF '\xa0' <<<"$out_nbsp" \
+   && [ $rc_empty -ne 0 ] && grep -q 'no usable characters' <<<"$out_empty" \
+   && [ $rc_nonascii -ne 0 ] && grep -q 'printable ASCII' <<<"$out_nonascii" && grep -qF 't/café' <<<"$out_nonascii" \
+   && [ $rc_dot -ne 0 ] && grep -qF 'cannot end with a dot: fix bug. (normalized to fix-bug.)' <<<"$out_dot" \
+   && [ $rc_res -ne 0 ] && grep -qF 'Windows reserved device name: nul/ (normalized to nul)' <<<"$out_res"; then
+  ok "reports specific errors for control/invisible chars, non-ASCII, trailing dots, reserved names, and empty normalized topics"
+else
+  bad "norm rejection msgs rc=$rc_nl/$rc_tnl/$rc_nbsp/$rc_empty/$rc_nonascii/$rc_dot/$rc_res nl=[$out_nl] tnl=[$out_tnl] nbsp=[$out_nbsp] empty=[$out_empty] na=[$out_nonascii] dot=[$out_dot] res=[$out_res]"
+fi
 for args in "--topic x" "--off --topic x" "--on --off" "--off --main-branch main" "--nested" "--off --nested"; do
   out=$(cd "$N" && "$BIN/ctx-init" $args 2>&1); rc=$?
   if [ $rc -ne 0 ]; then ok "rejects flag combination '$args'"; else bad "accepted flags '$args' $out"; fi
@@ -275,6 +297,94 @@ if [ $rc -eq 0 ] && [ "$(bnd "$N")" = "$W/notes" ] && grep -q 'joined existing t
 out=$(on "$N" --topic lessons); rc=$?
 if [ $rc -eq 0 ] && [ -d "$W/notes/lessons/workfiles" ] && grep -qx 'topic: lessons' "$W/notes/lessons/HANDOFF.md"; then
   ok "lessons is allowed as a topic name now that workspace lessons live in _lessons"; else bad "topic lessons rc=$rc $out"; fi
+
+# Topic name normalization
+out=$(on "$N" --topic 't/nodelete'); rc=$?
+if [ $rc -eq 0 ] && [ -f "$W/notes/t-nodelete/HANDOFF.md" ] && grep -qx 'topic: t-nodelete' "$W/notes/t-nodelete/HANDOFF.md" \
+   && grep -qx '# TODO — t-nodelete' "$W/notes/t-nodelete/TODO.md" \
+   && grep -qF '(new topic, normalized from t/nodelete)' <<<"$out" \
+   && [ "$(last_msg)" = "notes/t-nodelete: bootstrap" ] && [ -z "$(data_status)" ]; then
+  ok "normalizes slash in topic name to hyphen and reports original input"; else bad "norm slash rc=$rc $out"; fi
+
+out=$(on "$N" --topic 't\nodelete'); rc=$?
+out2=$(on "$N" --topic 'con/1'); rc2=$?
+out3=$(on "$N" --topic 'v1.2'); rc3=$?
+if [ $rc -eq 0 ] && grep -qF '(joined existing topic, normalized from t\nodelete)' <<<"$out" \
+   && [ $rc2 -eq 0 ] && grep -qx 'topic: con-1' "$W/notes/con-1/HANDOFF.md" \
+   && [ $rc3 -eq 0 ] && grep -qx 'topic: v1.2' "$W/notes/v1.2/HANDOFF.md" && ! grep -q 'normalized from' <<<"$out3"; then
+  ok "normalizes backslashes and allows non-reserved stems and interior dots"
+else
+  bad "norm backslash/safe rc=$rc/$rc2/$rc3 out=[$out] out2=[$out2] out3=[$out3]"
+fi
+
+mkdir -p "$Z_AGENT_CONTEXT/.git/ctx-pending/notes"
+printf '%s\n' "$N" > "$Z_AGENT_CONTEXT/.git/ctx-pending/notes/t-nodelete"
+echo resume-note >> "$W/notes/t-nodelete/TODO.md"
+out=$(on "$N" --topic 't/nodelete'); rc=$?
+if [ $rc -eq 0 ] && grep -qF '(finishing an interrupted bootstrap, normalized from t/nodelete)' <<<"$out" \
+   && [ ! -e "$Z_AGENT_CONTEXT/.git/ctx-pending/notes/t-nodelete" ] && [ -z "$(data_status)" ]; then
+  ok "finishes interrupted bootstrap for normalized raw --topic"
+else
+  bad "norm resume rc=$rc $out [$(data_status)]"
+fi
+
+out=$(on "$N" --topic 'my topic'); rc=$?
+if [ $rc -eq 0 ] && grep -qx 'topic: my-topic' "$W/notes/my-topic/HANDOFF.md" \
+   && grep -qF '(new topic, normalized from my topic)' <<<"$out"; then
+  ok "normalizes spaces in topic name to hyphen"; else bad "norm space rc=$rc $out"; fi
+
+echo wip >> "$W/notes/my-topic/HANDOFF.md"
+before=$(data_head)
+for raw in 'my / topic' 'my//topic' 'my - topic' '  /my/topic/  ' 'my/topic - '; do
+  out=$(on "$N" --topic "$raw"); rc=$?
+  if [ $rc -eq 0 ] && grep -qF "(joined existing topic, normalized from $raw)" <<<"$out" \
+     && [ "$(data_head)" = "$before" ] && [ "$(data_status)" = " M workspaces/notes/my-topic/HANDOFF.md" ]; then
+    ok "joins existing normalized topic for '$raw' without committing dirty edits"
+  else
+    bad "norm join '$raw' rc=$rc $out [$(data_status)]"
+  fi
+done
+git -C "$Z_AGENT_CONTEXT" checkout -q -- workspaces/notes/my-topic/HANDOFF.md
+
+out=$(on "$N" --topic 'feat: fix (v2)'); rc=$?
+if [ $rc -eq 0 ] && grep -qx 'topic: feat-fix-v2' "$W/notes/feat-fix-v2/HANDOFF.md" \
+   && grep -qF '(new topic, normalized from feat: fix (v2))' <<<"$out"; then
+  ok "normalizes punctuation and trims trailing hyphen"; else bad "norm punct rc=$rc $out"; fi
+
+out=$(on "$N" --topic 'a--b'); rc=$?
+out2=$(on "$N" --topic 'a--b/c'); rc2=$?
+if [ $rc -eq 0 ] && grep -qx 'topic: a--b' "$W/notes/a--b/HANDOFF.md" && ! grep -q 'normalized from' <<<"$out" \
+   && [ $rc2 -eq 0 ] && grep -qx 'topic: a--b-c' "$W/notes/a--b-c/HANDOFF.md"; then
+  ok "keeps valid consecutive hyphens unchanged while normalizing disallowed runs"; else bad "norm hyphens rc=$rc/$rc2 $out $out2"; fi
+
+out=$(on "$N" --topic 'fix/42'); rc=$?
+out2=$(on "$N" --topic 'b/123456'); rc2=$?
+if [ $rc -eq 0 ] && grep -qx 'issue: 42' "$W/notes/fix-42/HANDOFF.md" \
+   && [ $rc2 -eq 0 ] && grep -qx 'bug: 123456' "$W/notes/b-123456/HANDOFF.md"; then
+  ok "extracts issue and bug IDs from normalized topic names"; else bad "norm ids rc=$rc/$rc2 $out $out2"; fi
+
+before=$(data_head)
+out=$(on "$P" --topic 'wt/x'); rc=$?
+if [ $rc -ne 0 ] && grep -qF 'wt-x (normalized from wt/x) is a worktree context name' <<<"$out" \
+   && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ]; then
+  ok "rejects normalized topic name colliding with worktree context"; else bad "norm wt collision rc=$rc $out"; fi
+
+mkdir -p "$W/notes/stray-dir"
+before=$(data_head)
+out=$(on "$N" --topic 'stray/dir'); rc=$?
+if [ $rc -ne 0 ] && grep -qF "$W/notes/stray-dir (normalized from stray/dir) is not a context" <<<"$out" \
+   && [ "$(data_head)" = "$before" ] && [ -z "$(data_status)" ]; then
+  ok "rejects normalized topic name colliding with non-context directory"; else bad "norm stray collision rc=$rc $out"; fi
+rmdir "$W/notes/stray-dir"
+
+mkdir -p "$N/normsub"
+before=$(data_head)
+out=$(cd "$N/normsub" && "$BIN/ctx-init" --on --topic 'sub/t' 2>"$S/err"); rc=$?
+if [ $rc -eq 0 ] && [ "$(head -1 <<<"$out")" = "ctx-init: confirm nested workspace (notes-normsub, ancestor dir-mode context exists)" ] \
+   && grep -qxF 'Topic: sub-t (normalized from sub/t)' <<<"$out" \
+   && grep -qF -- '--on --topic sub-t --nested' <<<"$out" \
+   && [ ! -e "$W/notes-normsub" ] && [ "$(data_head)" = "$before" ]; then
+  ok "nested workspace prompt shows normalized topic and shell-safe rerun command"; else bad "norm nested rc=$rc $out"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

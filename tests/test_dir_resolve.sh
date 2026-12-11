@@ -96,9 +96,13 @@ if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = b ]; then
 out=$(r "$N" ctx-status --topic nope); rc=$?
 if [ $rc -ne 0 ] && grep -q 'topic nope does not exist' <<<"$out" && grep -q 'b, main' <<<"$out"; then
   ok "unknown topic stops and lists existing topics"; else bad "unknown topic rc=$rc $out"; fi
-for t in '../x' 'a/b' '_archive' '_lessons' '-x' ''; do
+for t in '../x' '..\x' '_archive' '_lessons' '-x' '///' 'café' '/_archive' 'foo.' 'con/' ''; do
   out=$(r "$N" ctx-status --topic "$t"); rc=$?
-  if [ $rc -ne 0 ]; then ok "rejects --topic '$t'"; else bad "accepted --topic '$t' $out"; fi
+  if [ $rc -ne 0 ] && grep -v '^ctx: .* overridden by Z_AGENT_' <<<"$out" | grep -q '^ctx: '; then
+    ok "rejects --topic '$t'"
+  else
+    bad "accepted --topic '$t' rc=$rc $out"
+  fi
 done
 out=$(r "$N" ctx-status --topic); rc=$?
 if [ $rc -ne 0 ] && grep -q -- '--topic requires' <<<"$out"; then ok "rejects missing --topic value"; else bad "missing --topic rc=$rc $out"; fi
@@ -279,6 +283,42 @@ if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = bom-topic ] && grep -qx 'tier      
 else
   bad "dir-mode BOM topic rc=$rc/$sess_rc/$rc2 kind=[$same_kind] out=[$out] sess=[$sess_out]"
 fi
+
+# Normalized --topic resolution across ctx-* commands
+on "$N" --topic 't/nodelete'
+HTN="$W/notes/t-nodelete/HANDOFF.md"
+bind "$HTN" sid-tn
+data_commit norm-topic
+out=$(r "$N" ctx-status --topic 't/nodelete'); rc=$?
+out2=$(ag sid-tn "$N" ctx-status --topic 't / nodelete'); rc2=$?
+out3=$(ag sid-a "$N" ctx-status --topic 't/nodelete'); rc3=$?
+if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = t-nodelete ] \
+   && [ $rc2 -eq 0 ] && [ "$(topic_of "$out2")" = t-nodelete ] \
+   && [ $rc3 -ne 0 ] && grep -q 'is bound to topic main, but --topic t-nodelete was passed' <<<"$out3"; then
+  ok "ctx-status normalizes --topic and cross-checks session binding"
+else
+  bad "norm status rc=$rc/$rc2/$rc3 out=[$out] out2=[$out2] out3=[$out3]"
+fi
+echo note >> "$W/notes/t-nodelete/TODO.md"
+out=$(ag sid-tn "$N" ctx-save --topic 't/nodelete' "norm save"); rc=$?
+save_msg=$(last_msg)
+out_w=$(ag sid-tn "$N" ctx-workspace --topic 't/nodelete'); rc_w=$?
+out_l=$(ag sid-tn "$N" ctx-lessons --topic 't/nodelete'); rc_l=$?
+out_b=$(ag sid-tn "$N" ctx-backlog --topic 't / nodelete'); rc_b=$?
+out_d=$(ag sid-tn "$N" ctx-decide --topic 't/nodelete'); rc_d=$?
+out_p=$(ag sid-tn "$N" ctx-promote --topic 't/nodelete'); rc_p=$?
+prom_msg=$(last_msg)
+if [ $rc -eq 0 ] && [ "$save_msg" = "notes/t-nodelete: norm save" ] \
+   && [ $rc_w -eq 0 ] && [ $rc_l -eq 0 ] && [ $rc_b -eq 0 ] && [ $rc_d -eq 0 ] && [ $rc_p -eq 0 ] \
+   && [ "$prom_msg" = "notes/t-nodelete: promote to full tier" ] \
+   && grep -qx 'tier: full' "$HTN" && [ -z "$(data_status)" ]; then
+  ok "ctx-save, ctx-workspace, ctx-lessons, ctx-backlog, ctx-decide, and ctx-promote normalize --topic"
+else
+  bad "norm cmds rc=$rc/$rc_w/$rc_l/$rc_b/$rc_d/$rc_p save=[$save_msg] prom=[$prom_msg] out=[$out] b=[$out_b] p=[$out_p] [$(data_status)]"
+fi
+out=$(r "$S/wt/wt-x" ctx-status --topic 't/nodelete'); rc=$?
+if [ $rc -ne 0 ] && grep -q 'worktrees do not use topics' <<<"$out"; then
+  ok "worktree rejects slash --topic before normalization"; else bad "wt slash --topic rc=$rc $out"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

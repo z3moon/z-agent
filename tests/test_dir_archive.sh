@@ -130,6 +130,14 @@ out=$(ar - "$S/wt/wt-x" --topic t2 --abandoned); rc=$?
 if [ $rc -ne 0 ] && grep -q 'worktrees do not use topics' <<<"$out" && [ -d "$W/dev-proj/t2" ]; then
   ok "rejects --topic inside worktree"; else bad "worktree --topic rc=$rc $out"; fi
 
+# Archive normalized topic via raw --topic name
+on "$N" --topic 't/nodelete'
+data_commit norm-topic
+out=$(ar - "$N" --topic 't / nodelete' --abandoned); rc=$?
+if [ $rc -eq 0 ] && grep -qxF 'ctx-archive: t-nodelete -> _archive/t-nodelete (abandoned)' <<<"$out" \
+   && [ -d "$W/notes/_archive/t-nodelete" ] && [ ! -e "$W/notes/t-nodelete" ] && [ -z "$(data_status)" ]; then
+  ok "ctx-archive normalizes --topic"; else bad "norm archive rc=$rc $out [$(data_status)]"; fi
+
 # Last topic archived leaves link intact and prompts to pick/create topic
 out=$(ar sid-m "$N" --topic main --abandoned); rc=$?
 s=$(cd "$N" && ANTIGRAVITY_CONVERSATION_ID=sid-m "$BIN/ctx-start" --session sid-m 2>/dev/null)

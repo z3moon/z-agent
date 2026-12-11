@@ -473,6 +473,34 @@ class WorktreeAndDirLifecycleTests(IsolatedTestCase):
         self.assertEqual(p_st.returncode, 0, p_st.stdout + "\n" + p_st.stderr)
         self.assertIn("Topic for this session: alpha", p_st.stdout)
 
+        p_norm_on = self.run_code_bin("ctx-init", ["--on", "--topic", "t/nodelete"], cwd=plain_dir)
+        self.assertEqual(p_norm_on.returncode, 0, p_norm_on.stdout + "\n" + p_norm_on.stderr)
+        self.assertIn("(new topic, normalized from t/nodelete)", p_norm_on.stdout)
+        p_norm_bs = self.run_code_bin("ctx-init", ["--on", "--topic", r"t\nodelete"], cwd=plain_dir)
+        self.assertEqual(p_norm_bs.returncode, 0, p_norm_bs.stdout + "\n" + p_norm_bs.stderr)
+        self.assertIn(r"(joined existing topic, normalized from t\nodelete)", p_norm_bs.stdout)
+        p_norm_res = self.run_code_bin("ctx-resolve", ["--topic", "t / nodelete", "--json"], cwd=plain_dir)
+        self.assertEqual(p_norm_res.returncode, 0, p_norm_res.stdout + "\n" + p_norm_res.stderr)
+        self.assertEqual(json.loads(p_norm_res.stdout)["topic"], "t-nodelete")
+        p_norm_st = self.run_code_bin("ctx-start", ["--session", "s-norm", "--topic", "t / nodelete"], cwd=plain_dir)
+        self.assertEqual(p_norm_st.returncode, 0, p_norm_st.stdout + "\n" + p_norm_st.stderr)
+        self.assertIn("Topic for this session: t-nodelete", p_norm_st.stdout)
+        p_norm_sess = self.run_code_bin("ctx-session", ["--topic", r"t\nodelete", "s-norm-2"], cwd=plain_dir)
+        self.assertEqual(p_norm_sess.returncode, 0, p_norm_sess.stdout + "\n" + p_norm_sess.stderr)
+        p_norm_bl = self.run_code_bin("ctx-backlog", ["--topic", "t / nodelete"], cwd=plain_dir)
+        self.assertEqual(p_norm_bl.returncode, 0, p_norm_bl.stdout + "\n" + p_norm_bl.stderr)
+        p_norm_arch = self.run_code_bin("ctx-archive", ["--topic", "t / nodelete", "--abandoned"], cwd=plain_dir)
+        self.assertEqual(p_norm_arch.returncode, 0, p_norm_arch.stdout + "\n" + p_norm_arch.stderr)
+        for bad_topic, want in (
+            ("../x", "ctx: topic name must start with"),
+            (r"..\x", "ctx: topic name must start with"),
+            ("fix bug.", "ctx: topic name cannot end with a dot"),
+            ("con/", "ctx: topic name cannot use a Windows reserved device name"),
+        ):
+            p_bad = self.run_code_bin("ctx-init", ["--on", "--topic", bad_topic], cwd=plain_dir)
+            self.assertNotEqual(p_bad.returncode, 0, bad_topic)
+            self.assertIn(want, p_bad.stderr, bad_topic)
+
         agy_in = json.dumps({"workspacePaths": [plain_dir], "conversationId": "s-alpha"})
         p_agy = self.run_code_bin("ctx-hook", ["antigravity"], cwd=plain_dir, stdin_text=agy_in)
         self.assertEqual(p_agy.returncode, 0)

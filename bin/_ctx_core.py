@@ -29,6 +29,7 @@ DATA_EXCLUDES = (
 )
 
 _ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_WIN_RESERVED_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$")
 
 
 class CtxError(Exception):
@@ -628,12 +629,44 @@ def is_kept_name(name, base):
 
 
 def is_ascii_id(name):
-    return bool(_ASCII_ID_RE.match(name or ""))
+    return bool(_ASCII_ID_RE.fullmatch(name or ""))
+
+
+def _check_topic_portable(name, raw=""):
+    label = raw or name
+    hint = " (normalized to %s)" % name if raw and name != raw else ""
+    if name.endswith("."):
+        die("topic name cannot end with a dot: %s%s" % (label, hint))
+    if _WIN_RESERVED_RE.fullmatch(name.split(".", 1)[0].upper()):
+        die("topic name cannot use a Windows reserved device name: %s%s" % (label, hint))
 
 
 def check_topic(name):
     if not is_ascii_id(name):
         die("topic name must use ASCII letters, digits, ._- and start with a letter or digit: %s" % name)
+    _check_topic_portable(name)
+
+
+def normalize_topic(raw):
+    if not raw:
+        die("topic name is required.")
+    if is_ascii_id(raw):
+        _check_topic_portable(raw)
+        return raw
+    if any(ord(c) < 0x20 or ord(c) >= 0x7f for c in raw):
+        shown = raw if raw.isprintable() else repr(raw)
+        die("topic name must use printable ASCII characters (non-ASCII and control characters are not allowed): " + shown)
+    # Strip only leading disallowed chars so ../x, -x, and _archive stay rejected.
+    s = re.sub(r"^[^A-Za-z0-9._-]+", "", raw)
+    s = re.sub(r"[^A-Za-z0-9._]+", lambda m: "-" if m.group(0).strip("-") else m.group(0), s)
+    s = s.rstrip("-")
+    if not s:
+        die("topic name has no usable characters after normalization: " + raw)
+    if not _ASCII_ID_RE.fullmatch(s):
+        hint = " (normalized to %s)" % s if s != raw else ""
+        die("topic name must start with an ASCII letter or digit: %s%s" % (raw, hint))
+    _check_topic_portable(s, raw)
+    return s
 
 
 def take_topic(argv):
@@ -872,7 +905,7 @@ def topic_find(ws_dir, want, sid):
     die("cannot determine topic (%s, %d topics). Pass --topic or ask the user.%s" % (why, len(names), listing))
 
 
-def find_ancestors(paths, mode, start_dir, cur_dir, ws="", bin_arg="", topic="", main_branch=""):
+def find_ancestors(paths, mode, start_dir, cur_dir, ws="", bin_arg="", topic="", main_branch="", raw_topic=""):
     """Check strict ancestors of start_dir for active bindings. Prints prompt/warning and returns True if found."""
     ws_root_real = _ctx_compat.canon_path(paths.ws_root)
     cur_real = _ctx_compat.canon_path(cur_dir)
@@ -944,6 +977,8 @@ def find_ancestors(paths, mode, start_dir, cur_dir, ws="", bin_arg="", topic="",
         noun = "the ancestor directory" if len(found) == 1 else "that ancestor directory"
         print("ctx-init: confirm nested workspace (%s, ancestor dir-mode context exists)" % ws)
         print("Current directory: " + cur_label)
+        if raw_topic and raw_topic != topic:
+            print("Topic: %s (normalized from %s)" % (topic, raw_topic))
         print("Ancestor dir-mode context(s) found (nothing was written):")
         for anc, _, target in found:
             print("  %s (current dir is %s):" % (_ctx_compat.short_path(anc), offset(anc)))
@@ -1134,7 +1169,7 @@ def resolve_ctx(paths, topic_arg="", cwd=None):
         return resolve_worktree(paths, cwd=here)
     res = resolve_dir_on(paths, dubious=dubious, cwd=here)
     if topic_arg:
-        check_topic(topic_arg)
+        topic_arg = normalize_topic(topic_arg)
     sid = session_id()
     if sid and os.path.exists(no_topic_file(sid)):
         die(

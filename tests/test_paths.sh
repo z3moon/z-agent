@@ -415,6 +415,16 @@ else
   bad "lib contract dir multi rc=$rc/$rc2 out=[$out] err=[$(cat "$S/err")] out2=[$out2] err2=[$(cat "$S/err2")]"
 fi
 
+(cd "$E" && HOME=$H "$X/ctx-init" --on --topic 't/nodelete' >/dev/null 2>&1) || bad "ext-dir t/nodelete init failed"
+out=$(cd "$E" && HOME=$H lib_resolve "$X/ctx-resolve" 't / nodelete' 2>"$S/err"); rc=$?
+out_bad=$(cd "$E" && HOME=$H lib_resolve "$X/ctx-resolve" '///' 2>"$S/err2"); rc_bad=$?
+if [ $rc -eq 0 ] && [ "$out" = "$ED/t-nodelete"$'\n'"$S/data" ] && [ ! -s "$S/err" ] \
+   && [ $rc_bad -ne 0 ] && [ -z "$out_bad" ] && grep -q '^ctx: ' "$S/err2"; then
+  ok "ctx-resolve contract normalizes valid topics and rejects invalid ones on stderr with empty stdout"
+else
+  bad "lib contract dir norm rc=$rc/$rc_bad out=[$out] err=[$(cat "$S/err")] bad=[$out_bad] err2=[$(cat "$S/err2")]"
+fi
+
 out=$(cd "$E" && HOME=$H lib_resolve "$X/ctx-resolve" "" 2>"$S/err"); rc=$?
 if [ $rc -ne 0 ] && [ -z "$out" ] && grep -q 'cannot determine topic' "$S/err"; then
   ok "ctx-resolve contract fails on stderr with empty stdout when topic is ambiguous"

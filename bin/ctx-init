@@ -143,6 +143,8 @@ def main(argv):
     main_branch = ""
     mode = ""
     topic = ""
+    raw_topic = ""
+    topic_note = ""
     existing = ""
     nested = False
     dry_run = False
@@ -247,8 +249,10 @@ def main(argv):
             print("ctx-init: already disabled %s" % root)
         return 0
     else:
-        topic = topic or "main"
-        _ctx_core.check_topic(topic)
+        raw_topic = topic
+        topic = _ctx_core.normalize_topic(topic or "main")
+        if raw_topic and topic != raw_topic:
+            topic_note = " (normalized from %s)" % raw_topic
 
     _ctx_core.require_git_identity(paths.data)
     try:
@@ -379,14 +383,14 @@ def main(argv):
         if os.path.lexists(ctx_dir):
             h = os.path.join(ctx_dir, "HANDOFF.md")
             if not os.path.isfile(h):
-                _ctx_core.die("%s is not a context (missing HANDOFF.md). Choose another topic name." % ctx_dir)
+                _ctx_core.die("%s%s is not a context (missing HANDOFF.md). Choose another topic name." % (ctx_dir, topic_note))
             if not _ctx_core.fm_get(h, "topic"):
-                _ctx_core.die("%s is a worktree context name. Choose another topic name." % topic)
+                _ctx_core.die("%s%s is a worktree context name. Choose another topic name." % (topic, topic_note))
             if os.path.isfile(_ctx_core.pending_path(paths.data, ws, topic)):
                 state = "finishing an interrupted bootstrap"
                 finish = True
         if not nested and not reg_target and not finish and _ctx_links.has_ancestor_binding(root):
-            if _ctx_core.find_ancestors(paths, "on", root, root, ws=ws, bin_arg=paths.bin_dir, topic=topic, main_branch=main_branch):
+            if _ctx_core.find_ancestors(paths, "on", root, root, ws=ws, bin_arg=paths.bin_dir, topic=topic, main_branch=main_branch, raw_topic=raw_topic):
                 return 0
 
     newws = False
@@ -560,6 +564,8 @@ def main(argv):
     else:
         if not state:
             state = "new topic" if created else "joined existing topic"
+        if topic_note:
+            state = "%s, normalized from %s" % (state, raw_topic)
         print("ctx-init: %s (%s)" % (ctx_dir, state))
         print("          binding: %s -> %s" % (root, ws_dir))
     return 0

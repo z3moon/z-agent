@@ -341,7 +341,7 @@ if [ $rc -ne 0 ] && grep -q 'conflicting session ID' <<<"$out" && cmp -s "$HM" "
 st sid-a "$N" --session sid-a --topic nope
 rc1=$rc; e1=$err
 st sid-a "$N" --session sid-a --topic ../x
-if [ $rc1 -ne 0 ] && grep -q 'topic nope does not exist' <<<"$e1" && [ $rc -ne 0 ] && grep -q 'topic name must use' <<<"$err" \
+if [ $rc1 -ne 0 ] && grep -q 'topic nope does not exist' <<<"$e1" && [ $rc -ne 0 ] && grep -q 'topic name must start with' <<<"$err" \
    && cmp -s "$HM" "$S/hm.before" && cmp -s "$HB" "$S/hb.before"; then
   ok "missing or invalid --topic stops without writing"; else bad "bad --topic rc=$rc1/$rc $e1 $err"; fi
 st sid-a "$N" --session 'a b'
@@ -680,6 +680,30 @@ if [ $sweep1_ok -eq 1 ] && [ ! -e "$NTDIR/old-nt-3" ] && [ -e "$NTDIR/fresh-nt" 
 else
   bad "no-topic sweep s1=$sweep1_ok ls=[$(ls "$NTDIR" 2>/dev/null | tr '\n' ' ')]"
 fi
+
+# Normalized --topic in ctx-start and ctx-session
+NTN="$HOME/norm-start"
+mkdir -p "$NTN"
+on "$NTN" --topic 't/nodelete'
+on "$NTN" --topic 'a/b'
+st sid-ns "$NTN" --session sid-ns --topic 't/nodelete'
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: norm-start/t-nodelete" ] \
+   && grep -qF 'Topic for this session: t-nodelete. Pass --topic t-nodelete to ctx-*' <<<"$out" \
+   && grep -qxF 'Status line: z-agent: on norm-start/t-nodelete (supersedes any earlier [z-agent turn] line for this turn)' <<<"$out" \
+   && [ "$(ids "$W/norm-start/t-nodelete/HANDOFF.md")" = "sid-ns" ]; then
+  ok "ctx-start normalizes --topic when binding"; else bad "norm start bind rc=$rc $out $err"; fi
+st sid-ns "$NTN" --session sid-ns --topic 't / nodelete'
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: norm-start/t-nodelete" ] \
+   && ! grep -q 'confirm switching topic' <<<"$out"; then
+  ok "ctx-start treats equivalent normalized --topic as the same bound topic"; else bad "norm start same rc=$rc $out $err"; fi
+st sid-ns "$NTN" --session sid-ns --topic 'a / b'
+if [ $rc -eq 0 ] && [ "$(first "$out")" = "ctx-start: confirm switching topic (norm-start, t-nodelete -> a-b)" ] \
+   && grep -qF -- '--topic a-b --rebind' <<<"$out"; then
+  ok "ctx-start rebind prompt uses normalized topic name"; else bad "norm start rebind rc=$rc $out $err"; fi
+out=$(r "$NTN" ctx-session --topic 't/nodelete' sid-ns2); rc=$?
+if [ $rc -eq 0 ] && grep -qx 'ctx-session: sid-ns2 added (topic t-nodelete)' <<<"$out" \
+   && grep -q 'sid-ns2' "$W/norm-start/t-nodelete/HANDOFF.md"; then
+  ok "ctx-session normalizes --topic"; else bad "norm session rc=$rc $out"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]
