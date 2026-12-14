@@ -1,6 +1,5 @@
 """Local out-of-tree binding registry for worktree and dir-mode contexts.
 
-Shared by _ctx-lib.sh, ctx-init, ctx-hook, ctx-remind, ctx-start, ctx-status, ctx-archive, and ctx-setup.
 Bindings live in ~/.local/state/z-agent/links.json (machine-local state, never committed).
 Linked worktrees also get a .z-context shortcut symlink, listed in info/exclude, that nothing reads back.
 """

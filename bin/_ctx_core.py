@@ -1,7 +1,4 @@
-"""Shared path resolution, context lookup, locking, and scoped git commits for all ctx-* CLIs.
-
-Replaces bin/_ctx-lib.sh with a single cross-platform Python implementation.
-"""
+"""Shared path resolution, context lookup, locking, and scoped git commits for all ctx-* CLIs."""
 import datetime
 import json
 import os
