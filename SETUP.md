@@ -38,11 +38,12 @@ Cross-machine sync (`git pull`/`push`) is managed by the user.
 
 ## 1. Ask the User for Paths & Modules (Required)
 
-Before running `ctx-setup`, ask the user explicitly using the tool's multiple-choice question UI (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`) so the user knows and remembers where their data lives:
+Before running `ctx-setup`, ask the user explicitly using the tool's multiple-choice question UI (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`, each requiring at least two options) so the user knows and remembers where their data lives (`~` expands to `$HOME` on POSIX and `%USERPROFILE%` on Windows, and drive paths like `D:/z-agent-data/context` also work):
 
 1. **Context data directory** (`--context`):
    - Option 1: `(Recommended) ~/z-agent-data/context`
-   - (User may provide another path.)
+   - Option 2: `Skip (keep standalone inside the code repo, not recommended)`
+   - (User may provide another path via `Other`.)
 2. **Strategy data directory** (`--strategy`):
    - Option 1: `(Recommended) ~/z-agent-data/strategy`
    - Option 2: `Skip strategy layer`

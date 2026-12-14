@@ -8,7 +8,7 @@
 When the first line of the `ctx-start` output is a choice prompt, `ctx-start` has not bound or written anything yet. Hold the user's first request until this choice is resolved.
 
 - `ctx-start: choose a topic` is dir mode. Present every topic from the output as an option, then proceeding without a topic as the last option. Put the topic matching the first request first; otherwise keep the top item (most recently updated) first.
-  Let the user know they can create a new topic with `/z-ctx-on <topic>` (the model cannot invoke that skill). If the list is empty, tell the user that and offer only proceeding without a topic.
+  Let the user know they can create a new topic with `/z-ctx-on <topic>` (the model cannot invoke that skill). If the list is empty, tell the user and either ask in plain text or offer two options (`Proceed without a topic` and `Cancel`).
 - `ctx-start: choose how to handle existing context` occurs when an unlinked worktree meets a context of the same name. Present the three options from the output in the same order; the first option is recommended.
 - `ctx-start: confirm switching topic` occurs when this session is already bound to another topic. Report the current topic, the requested topic, and any uncommitted changes listed, then ask Yes or No.
 - `ctx-start: confirm starting fresh` occurs when an unlinked worktree has no same-name context but an archived context matches its path or branch. Report the archived context, then ask Yes or No, or offer the listed options in order when the output lists Restore.
