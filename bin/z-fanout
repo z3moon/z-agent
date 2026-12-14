@@ -27,6 +27,12 @@ _GH_ISSUE_RE = re.compile(
     r"(^|//)github\.com/[^/\s]+/[^/\s]+/issues/([0-9]+)(/|[?#][^\s]*)?$"
 )
 _BRANCH_HEAD_RE = re.compile(r"^zw/[a-z0-9]+(-[a-z0-9]+)*$")
+# Session ID env var each CLI sets in its shells, and argv that takes the prompt last. Listed in fallback order.
+_AGENTS = (
+    ("CLAUDE_CODE_SESSION_ID", ["claude", "--dangerously-skip-permissions"]),
+    ("CODEX_THREAD_ID", ["codex", "--dangerously-bypass-approvals-and-sandbox"]),
+    ("ANTIGRAVITY_CONVERSATION_ID", ["agy", "--dangerously-skip-permissions", "--prompt-interactive"]),
+)
 
 
 def die(msg):
@@ -79,6 +85,21 @@ def load_extensions():
         resolvers.extend(getattr(mod, "ISSUE_RESOLVERS", ()))
         selectors.extend(getattr(mod, "AGENT_SELECTORS", ()))
     return resolvers, selectors
+
+
+def pick_agent():
+    """Return the parent session's CLI, or the first installed one when run outside an agent."""
+    parents = [(var, argv) for var, argv in _AGENTS if os.environ.get(var)]
+    if len(parents) > 1:
+        die("cannot tell which agent is the parent, several session IDs are set: %s\n"
+            "  Unset variables that do not belong to this session and retry."
+            % ", ".join(var for var, _ in parents))
+    for _, argv in parents or _AGENTS:
+        if shutil.which(argv[0]):
+            return argv
+    if parents:
+        die("parent agent CLI not found on PATH: %s" % parents[0][1][0])
+    die("no agent found (%s)" % ", ".join(argv[0] for _, argv in _AGENTS))
 
 
 def _run_json_cmd(cmd, label):
@@ -289,12 +310,7 @@ def main(argv):
             agent = list(picked)
             break
     if not agent:
-        if shutil.which("claude"):
-            agent = ["claude", "--dangerously-skip-permissions"]
-        elif shutil.which("codex"):
-            agent = ["codex", "--dangerously-bypass-approvals-and-sandbox"]
-        else:
-            die("no agent found (claude, codex)")
+        agent = pick_agent()
 
     if os.environ.get("HERDR_ENV") == "1":
         mux = "herdr"

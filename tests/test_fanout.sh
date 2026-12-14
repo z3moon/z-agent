@@ -62,6 +62,9 @@ run_fanout() {
       HERDR_WORKSPACE_ID="${T_HERDR_WS-ws-main}" \
       ORCA_WORKTREE_ID="${T_ORCA_WT:-}" \
       ORCA_CLI_COMMAND="${T_ORCA_CMD:-}" \
+      CLAUDE_CODE_SESSION_ID="${T_CLAUDE_SID:-}" \
+      CODEX_THREAD_ID="${T_CODEX_SID:-}" \
+      ANTIGRAVITY_CONVERSATION_ID="${T_AGY_SID:-}" \
       Z_FANOUT_EXT_DIR="${T_EXT_DIR:-$S/no-ext}" \
       "$FANOUT" "$@"
   )
@@ -85,6 +88,32 @@ else
   bad "text fallback rc=$rc out=[$out]"
 fi
 
+out=$(T_AGY_SID=a-1 run_fanout --task "No agy" --branch "zw/no-agy" --title "No agy" --dry-run 2>&1); rc=$?
+if [ $rc -ne 0 ] && has "parent agent CLI not found on PATH: agy" "$out"; then
+  ok "stops instead of picking another agent when the parent CLI is missing"
+else
+  bad "missing parent CLI rc=$rc out=[$out]"
+fi
+
+make_agent claude
+make_agent agy
+out=$(T_CLAUDE_SID=c-1 run_fanout --task "Parent" --branch "zw/parent" --title "Parent" --dry-run 2>&1); rc1=$?
+out2=$(T_CODEX_SID=x-1 run_fanout --task "Parent" --branch "zw/parent" --title "Parent" --dry-run 2>&1); rc2=$?
+out3=$(T_AGY_SID=a-1 run_fanout --task "Parent" --branch "zw/parent" --title "Parent" --dry-run 2>&1); rc3=$?
+if [ "$rc1$rc2$rc3" = 000 ] && has "agent=claude " "$out" && has "agent=codex " "$out2" && has "agent=agy " "$out3"; then
+  ok "picks the parent session's CLI over the fallback order"
+else
+  bad "parent CLI rc=$rc1/$rc2/$rc3 out=[$out] out2=[$out2] out3=[$out3]"
+fi
+
+out=$(T_CLAUDE_SID=c-1 T_AGY_SID=a-1 run_fanout --task "Two" --branch "zw/two" --title "Two" --dry-run 2>&1); rc=$?
+if [ $rc -ne 0 ] && has "several session IDs are set: CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID" "$out"; then
+  ok "stops when several parent session IDs are set"
+else
+  bad "several parents rc=$rc out=[$out]"
+fi
+rm -f "$STUBS/claude" "$STUBS/agy"
+
 EXT=$S/ext
 mkdir -p "$EXT" "$EXT/05-dir.py"
 cat >"$EXT/10-miss.py" <<'EOF'
@@ -104,9 +133,9 @@ def ext_custom_issue(url):
 ISSUE_RESOLVERS = [ext_custom_issue]
 AGENT_SELECTORS = [lambda: ["custom-agent", "--auto"]]
 EOF
-out=$(T_EXT_DIR="$EXT" run_fanout --issue "https://tracker.example.com/T-99" --branch "zw/custom-fix-t99" --title "Custom ticket" --dry-run 2>&1); rc=$?
+out=$(T_EXT_DIR="$EXT" T_CODEX_SID=x-1 run_fanout --issue "https://tracker.example.com/T-99" --branch "zw/custom-fix-t99" --title "Custom ticket" --dry-run 2>&1); rc=$?
 if [ $rc -eq 0 ] && has "branch=zw/custom-fix-t99 agent=custom-agent trailer=Closes T-99" "$out"; then
-  ok "Z_FANOUT_EXT_DIR chains multiple drop-in resolvers and agent selectors"
+  ok "Z_FANOUT_EXT_DIR chains multiple drop-in resolvers and agent selectors, which override the parent CLI"
 else
   bad "ext dry-run rc=$rc out=[$out]"
 fi
@@ -176,6 +205,16 @@ if [ $rc -eq 0 ] && [ -d "$wt1" ] && [ -z "$(git -C "$wt1" status --porcelain)" 
 else
   bad "text launch rc=$rc out=[$out] launch=[$launch1]"
 fi
+
+make_agent agy
+out=$(T_AGY_SID=a-1 run_fanout --task "Agy" --branch "zw/agy-launch" --title "Agy" 2>&1); rc=$?
+launch=$(cat "$LAUNCH_LOG" 2>/dev/null || true)
+if [ $rc -eq 0 ] && has "'agy' '--dangerously-skip-permissions' '--prompt-interactive' 'Instructions from" "$launch"; then
+  ok "agy parent launches agy with an interactive first prompt"
+else
+  bad "agy launch rc=$rc out=[$out] launch=[$launch]"
+fi
+rm -f "$STUBS/agy"
 
 out=$(run_fanout --issue "https://github.com/org/repo/issues/12#issuecomment-3" --task "Focus on parser only" --branch "zw/parser-fix-i12" --title "Fix {BASE} & {WT} handling" 2>&1); rc=$?
 wt2="$WT_ROOT/zw-parser-fix-i12"

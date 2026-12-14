@@ -46,7 +46,7 @@ Three input modes are supported:
    - Detects herdr or Orca (`HERDR_ENV` / `ORCA_*`) and uses the matching backend.
    - Loads any `~/.config/z-agent/fanout.d/*.py` extensions (override via `Z_FANOUT_EXT_DIR`), letting local or companion hooks register custom issue resolvers (`ISSUE_RESOLVERS`) and custom agent selectors (`AGENT_SELECTORS`).
    - Creates a child worktree workspace off the local default branch (`main`) with no upstream. Because herdr cannot nest under a linked worktree, it nests under the repository's primary checkout workspace, opening it if closed.
-   - Picks an agent: the first matching selector in `AGENT_SELECTORS`, otherwise the first available of `claude` -> `codex` with its yolo flag. Model and effort follow each tool's own settings.
+   - Picks an agent: the first matching selector in `AGENT_SELECTORS`, otherwise the same CLI as this parent session (`claude`, `codex`, or `agy`, detected from its session ID env var) with its yolo flag. It stops if that CLI is not on `PATH` or several session IDs are set. Run outside an agent, it uses the first available of `claude` -> `codex` -> `agy`. Model and effort follow each tool's own settings.
    - Renders [child_prompt.md](child_prompt.md), appends the shared `~/.config/z-agent/.code/prompts/task-core.md`, writes the result into the worktree's git dir, and passes that path to the child. Text mode appends the task text under `## Original Task` and omits any bug trailer; passing `--task` with `--issue` appends `## Additional User Instructions` and keeps the issue trailer.
 
    If the script fails for an issue, skip that issue and report the error verbatim without workarounds.

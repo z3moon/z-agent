@@ -587,6 +587,33 @@ class StrategyAndFanoutTests(IsolatedTestCase):
         self.assertIn("agent=custom-agent", p.stdout)
         self.assertIn("trailer=BUGS=[999]", p.stdout)
 
+    def test_z_fanout_matches_parent_cli(self):
+        repo = os.path.join(self.home, "dev", "fanout-parent")
+        _init_git_repo(repo, self.env)
+        stubs = os.path.join(self.tmp, "stubs")
+        os.makedirs(stubs, exist_ok=True)
+        for cli in ("claude", "codex", "agy"):
+            path = os.path.join(stubs, cli + (".cmd" if _ctx_compat.IS_WINDOWS else ""))
+            _ctx_compat.write_text_lf(path, "")
+            os.chmod(path, 0o755)
+
+        for var, cli in (
+            ("CLAUDE_CODE_SESSION_ID", "claude"),
+            ("CODEX_THREAD_ID", "codex"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+        ):
+            env = dict(self.env, HERDR_ENV="1", Z_FANOUT_EXT_DIR=os.path.join(self.tmp, "no-ext"))
+            env["PATH"] = stubs + os.pathsep + env["PATH"]
+            env[var] = "sid-1"
+            p = self.run_code_bin(
+                "z-fanout",
+                ["--dry-run", "--task", "Parent", "--branch", "zw/parent", "--title", "Parent"],
+                cwd=repo,
+                env=env,
+            )
+            self.assertEqual(p.returncode, 0, p.stdout + "\n" + p.stderr)
+            self.assertIn("agent=%s " % cli, p.stdout)
+
 
 def main():
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
