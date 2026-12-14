@@ -1,7 +1,7 @@
 # Agent Context Protocol
 
 `ctx-start` lists this file under `Files to read` when it attaches a context or asks for a choice. It continues `rules/agent_context.md`, which covers session start and session-wide rules, and applies for the rest of a session that has a context.
-`~/.config/z-agent/.code` is a symlink to the installed z-agent clone, and `~/.config/z-agent/bin` holds its commands. Run the paths below verbatim.
+`~/.config/z-agent/.code` is a symlink to the installed z-agent clone, and `~/.config/z-agent/bin` holds its commands. Run the paths below verbatim, except in Git Bash on Windows, where every command in that directory, including those shown in skills, needs the `.cmd` suffix (`ctx-start.cmd`).
 
 ## Choice Prompts from ctx-start
 

@@ -9,7 +9,7 @@ description: >-
 # z-ctx-off
 
 This removes only the local dir-mode binding in `~/.local/state/z-agent/links.json` for this directory. Topic directories and history remain in the data repo and can be resumed later with `/z-ctx-on <topic>`.
-`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
+`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim, except in Git Bash on Windows, where each command needs the `.cmd` suffix.
 
 ## Steps
 

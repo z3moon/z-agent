@@ -1,6 +1,6 @@
 # `bin/`: CLI Commands and Internal Helpers
 
-All executable commands live in `bin/` as standard-library Python scripts and resolve the repository root from their own path, so no `PATH` changes are required. Installed rules and skills invoke them through `~/.config/z-agent/bin/` (a symlink to `.code/bin` on Linux/macOS, and a directory of `.cmd` shims on Windows).
+All executable commands live in `bin/` as standard-library Python scripts and resolve the repository root from their own path, so no `PATH` changes are required. Installed rules and skills invoke them through `~/.config/z-agent/bin/` (a symlink to `.code/bin` on Linux/macOS, and a directory of `.cmd` shims on Windows). See [Windows Notes](../SETUP.md#windows-notes) for running them from PowerShell and Git Bash.
 
 Requirements: macOS, Linux, or Windows 11 (Developer Mode for unprivileged symlinks), `git` 2.31+, and Python 3.8+ (standard library only; locking uses `fcntl.flock` on POSIX and Win32 `LockFileEx` on Windows, with no external `flock` CLI).
 

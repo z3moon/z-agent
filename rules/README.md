@@ -18,15 +18,17 @@ No separate state file tracks enabled modules; the symlinks installed per tool a
 
 ```bash
 # Enable or disable optional modules
-~/dev/z-agent/bin/ctx-install --with strategy
-~/dev/z-agent/bin/ctx-install --without publishing_approval
+~/.config/z-agent/bin/ctx-install --with strategy
+~/.config/z-agent/bin/ctx-install --without publishing_approval
 
 # Inspect installed links and hooks without modifying files
-~/dev/z-agent/bin/ctx-install --check
+~/.config/z-agent/bin/ctx-install --check
 
 # Remove symlinks, managed blocks, and hooks installed by this clone
 ~/dev/z-agent/bin/ctx-install --uninstall
 ```
+
+On Windows, uninstall with `python "$HOME/dev/z-agent/bin/ctx-install" --uninstall` instead (see [Windows Notes](../SETUP.md#windows-notes)).
 
 ## Per-Tool Install Targets
 

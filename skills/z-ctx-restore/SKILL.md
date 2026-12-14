@@ -10,7 +10,7 @@ description: >-
 # z-ctx-restore
 
 Restoring moves `_archive/<name>` back to its original name, sets `status: active`, records the reason in today's history file, and commits it. For a worktree context it can also attach a checkout.
-Run it only when the user asks. `~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
+Run it only when the user asks. `~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim, except in Git Bash on Windows, where each command needs the `.cmd` suffix.
 
 ## Steps
 

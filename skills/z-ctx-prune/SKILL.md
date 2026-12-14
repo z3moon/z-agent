@@ -10,7 +10,7 @@ description: >-
 # z-ctx-prune
 
 Inspects stale local bindings in `~/.local/state/z-agent/links.json` and lets the user decide, per item, whether to prune only the local binding, archive remaining active contexts or topics first, or skip.
-`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
+`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim, except in Git Bash on Windows, where each command needs the `.cmd` suffix.
 
 ## Steps
 

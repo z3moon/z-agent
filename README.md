@@ -98,6 +98,8 @@ Deterministic scripts handle the repetitive parts so agents do not drift:
 
 Requirements: macOS, Linux, or Windows 11 (with Developer Mode enabled for symlinks), `git` 2.31+, and Python 3.8+ (no external packages, shell rc edits, `PATH` changes, or dotfiles required).
 
+On macOS and Linux:
+
 ```bash
 # 1. Clone z-agent anywhere
 git clone https://github.com/z3moon/z-agent.git ~/dev/z-agent
@@ -106,11 +108,20 @@ git clone https://github.com/z3moon/z-agent.git ~/dev/z-agent
 ~/dev/z-agent/bin/ctx-setup --context ~/z-agent-data/context --install
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+git clone https://github.com/z3moon/z-agent.git "$HOME/dev/z-agent"
+python "$HOME/dev/z-agent/bin/ctx-setup" --context "$HOME/z-agent-data/context" --install
+```
+
+Once installed, every command is also available under `~/.config/z-agent/bin/`, which works as written on macOS, Linux, and in PowerShell. For Git Bash and other Windows details, see [Windows Notes](SETUP.md#windows-notes).
+
 `ctx-setup` creates `~/z-agent-data/context` (if missing), links `~/dev/z-agent/.context` and `~/.config/z-agent/.code`, symlinks rules and skills into each detected tool, and registers two hooks while preserving unrelated JSON entries byte-for-byte: `SessionStart` loads context on startup (`ctx-start`), and the per-turn hook runs read-only `ctx-remind` to remind the agent of the active goal, next TODO item, and `z-agent: on/off` footer.
 
 `~/z-agent-data` stays local by default with no external sync or cloud storage. Add a private git remote only if you want to sync across machines.
 
-1. Run the `ctx-setup` command a second time. The first run prints `FIX` as it creates links; the second confirms every check reports `OK` (add `--test` to run the test suite in temporary directories, or run `~/dev/z-agent/bin/ctx-install --check` anytime).
+1. Run the `ctx-setup` command a second time. The first run prints `FIX` as it creates links; the second confirms every check reports `OK` (add `--test` to run the test suite in temporary directories, or run `~/.config/z-agent/bin/ctx-install --check` anytime).
 2. Open any git linked worktree, or run `/z-ctx-on <topic>` (`$z-ctx-on <topic>` in Codex) in any directory.
 
 | Tool | Auto-detected via | Skill syntax | Hooks wired by `ctx-install` |
@@ -126,15 +137,14 @@ See [SETUP.md](SETUP.md) for custom paths, `--tools` filtering, symlinked dotfil
 If you also want quarterly goals, deadlines, and non-goals visible across every session (even outside context-enabled directories), link a separate strategy git repository and enable the `strategy` rule module:
 
 ```bash
-~/dev/z-agent/bin/ctx-setup \
-  --context ~/z-agent-data/context \
-  --strategy ~/z-agent-data/strategy \
-  --install --with strategy
+~/.config/z-agent/bin/ctx-setup --context ~/z-agent-data/context --strategy ~/z-agent-data/strategy --install --with strategy
 ```
 
 Run `/z-str-init` (`$z-str-init` in Codex) in your next session to populate `STRATEGY.md` (capped at 60 lines) from plain text, Markdown, or CSV. Use `/z-str-next`, `/z-str-check`, `/z-str-review`, and `/z-str-update` afterward.
 
 ## Uninstall
+
+On macOS and Linux:
 
 ```bash
 # 1. Remove installed rules, skills, hooks, the Codex AGENTS.md block, and ~/.config/z-agent/.code
@@ -145,6 +155,19 @@ rm -rf ~/dev/z-agent
 
 # 3. (Optional) Delete saved context and strategy git repositories
 rm -rf ~/z-agent-data
+```
+
+On Windows, in PowerShell:
+
+```powershell
+# 1. Remove installed rules, skills, hooks, the Codex AGENTS.md block, and ~/.config/z-agent/.code
+python "$HOME/dev/z-agent/bin/ctx-install" --uninstall
+
+# 2. (Optional) Remove the cloned repository
+Remove-Item -Recurse -Force "$HOME/dev/z-agent"
+
+# 3. (Optional) Delete saved context and strategy git repositories
+Remove-Item -Recurse -Force "$HOME/z-agent-data"
 ```
 
 - `ctx-install --uninstall` removes only symlinks and hook handlers added by `z-agent` (deleting a hook config file only if `ctx-install` created it). Unrelated rules, skills, and hooks stay intact.

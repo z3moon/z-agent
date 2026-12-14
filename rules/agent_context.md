@@ -6,7 +6,7 @@ description: "Persistent context protocol (agent-context) for coding sessions. R
 # Agent Context
 
 Coding sessions use persistent context from z-agent so work carries over across sessions.
-`~/.config/z-agent/.code` is a symlink to the installed z-agent clone, and `~/.config/z-agent/bin` holds its commands. Run the paths below verbatim.
+`~/.config/z-agent/.code` is a symlink to the installed z-agent clone, and `~/.config/z-agent/bin` holds its commands. Run the paths below verbatim, except in Git Bash on Windows, where every command in that directory, including those shown in skills, needs the `.cmd` suffix (`ctx-start.cmd`).
 This rule covers session start and session-wide rules. When `ctx-start` attaches a context or asks for a choice, it lists the full protocol (`~/.config/z-agent/.code/rules/attached/agent_context.md`) under `Files to read`.
 
 ## When This Applies

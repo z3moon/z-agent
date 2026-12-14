@@ -10,7 +10,7 @@ description: >-
 
 Archiving moves the context into `_archive/` and, for a linked worktree, detaches the checkout from git and cleans up the local branch.
 Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because archiving is hard to undo, run it only when the user asks.
-`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
+`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim, except in Git Bash on Windows, where each command needs the `.cmd` suffix.
 
 ## Target
 

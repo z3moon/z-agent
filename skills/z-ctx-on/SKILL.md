@@ -10,7 +10,7 @@ disable-model-invocation: true
 # z-ctx-on
 
 The user chose to enable agent-context in this directory. Enabling happens once per directory, and the same command creates a new topic or joins an existing one.
-`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
+`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim, except in Git Bash on Windows, where each command needs the `.cmd` suffix.
 
 ## Topic Name
 

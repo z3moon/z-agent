@@ -12,8 +12,8 @@ Scripts handle everything deterministic; ask the user only for choices that requ
 | Item | Requirement | If Missing |
 |---|---|---|
 | OS | macOS, Linux, or Windows 11 (Developer Mode enabled) | Windows: enable Developer Mode in Settings -> System -> For developers so unprivileged symlinks work |
-| git | 2.31+ | macOS: `xcode-select --install`; Linux: package manager; Windows: Git for Windows |
-| python | 3.8+, standard library only | macOS: `xcode-select --install`; Linux: package manager; Windows: python.org (`python` on PATH, not the Microsoft Store alias) |
+| git | 2.31+ | macOS: `xcode-select --install`; Linux: package manager; Windows: Git for Windows (`winget install Git.Git`) |
+| python | 3.8+, standard library only | macOS: `xcode-select --install`; Linux: package manager; Windows: python.org or `winget install Python.Python.3.13` (`python` on PATH, not the Microsoft Store alias; open a new terminal after installing) |
 | git identity | `user.name` and `user.email` (repo-local or global) | Required because `ctx-save` commits. Ask the user for scope |
 | Workflow | Context runs automatically in **git linked worktrees** (plain `git worktree` or worktree managers like herdr/Orca). Opt into other directories with `/z-ctx-on` | Unenabled main checkouts and plain directories are skipped by `ctx-start`; strategy layer still runs standalone if configured |
 
@@ -35,6 +35,14 @@ Scripts handle everything deterministic; ask the user only for choices that requ
 
 **No external dependencies** on dotfiles repos, worktree managers, bash, or the `flock` CLI.
 Cross-machine sync (`git pull`/`push`) is managed by the user.
+
+### Windows Notes
+
+- Windows cannot run the `<repo>/bin/...` commands in this guide directly. Pass the script to Python and keep the command on one line: `python <repo>/bin/ctx-setup --context ~/z-agent-data/context --install`.
+- Windows PowerShell 5.1 passes `~` to programs unexpanded. `ctx-setup` expands it in `--context` and `--strategy`, but `git clone` creates a folder named `~` and Python cannot find the script, so write the clone destination and `<repo>` as `"$HOME/dev/z-agent"`.
+- After installation, `~/.config/z-agent/bin/<command>` runs as written in PowerShell. Git Bash needs the `.cmd` suffix (`~/.config/z-agent/bin/ctx-status.cmd`).
+- The `.cmd` shims and hook commands store the full path of the Python that ran the install. After upgrading or moving Python, run `python <repo>/bin/ctx-install` again.
+- Uninstall with `python <repo>/bin/ctx-install --uninstall`. Running it through the shim also removes everything, but the shim deletes itself partway and exits with an error.
 
 ## 1. Ask the User for Paths & Modules (Required)
 
@@ -95,6 +103,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | Output | Action |
 |---|---|
 | `FAIL git` / `python` | Show the install hint and ask the user to install |
+| `FAIL symlinks unavailable`, or a `cannot create symlink` error | Windows only. Ask the user to enable Developer Mode (Settings -> System -> For developers) and run again |
 | `FAIL ... .context is a broken symlink` | Context repo moved. Ask the user for its path and run `ctx-setup --context <path>` |
 | `FAIL .../.code points to a missing path` | Code clone moved. Run `ctx-setup --install` to relink `.code` |
 | `FAIL .../.code points to another clone` (with `--install`) | Confirm with the user, remove `.code`, and re-run |
