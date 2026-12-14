@@ -1,449 +1,565 @@
-#!/usr/bin/env bash
-# Bring an archived context back from _archive/ so work continues on top of its history.
-#
-# Usage
-#   ctx-restore [-w <workspace>] --list
-#   ctx-restore [-w <workspace>] <archive-name> --reason <text> [--worktree <path>]
-#
-#   <archive-name> is the directory name under _archive/. The restored name comes from the HANDOFF
-#   `topic` or `branch_dir` key, never from the -N suffix ctx-archive adds on collisions.
-#   --worktree attaches a checkout to a worktree context. Its basename must match the restored name.
-#     missing or empty path -> git worktree add, reusing a leftover local branch or branching from local main
-#     linked worktree       -> bind only, when it is on the HANDOFF branch
-#     leftover directory    -> reattach in place without touching files, branching from the backup ref or local main
-#   Without --worktree only the context comes back. A worktree with the same basename then gets
-#   ctx-start's "continue here" prompt.
-#   Inside herdr (HERDR_ENV=1) the attached checkout is opened as a child of the repo's workspace.
-#   All checks run before the first change and a failed commit undoes every change.
-set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Bring an archived context back from _archive/ so work continues on top of its history.
 
-WS=""
-ARCH=""
-LIST=""
-REASON=""
-REASON_SET=""
-WT=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -w) [ $# -ge 2 ] && [ -n "$2" ] || die "-w requires a workspace name."; WS="$2"; shift 2 ;;
-    --list) LIST=1; shift ;;
-    --reason) [ $# -ge 2 ] || die "--reason requires a text."; REASON="$2"; REASON_SET=1; shift 2 ;;
-    --worktree) [ $# -ge 2 ] && [ -n "$2" ] || die "--worktree requires a path."; WT="$2"; shift 2 ;;
-    -*) die "unknown option: $1" ;;
-    *) [ -z "$ARCH" ] || die "only one archive name is allowed: $1"; ARCH="$1"; shift ;;
-  esac
-done
-
-if [ -z "$WS" ]; then
-  ctx_resolve_ws
-  WS="$CTX_WS"
-fi
-WS="$(ctx_ws_real "$WS")"
-case "$WS" in ""|.|..|*/*) die "invalid workspace name: $WS" ;; esac
-WS_DIR="$CTX_WS_ROOT/$WS"
-[ -d "$WS_DIR" ] || die "workspace not found: $WS_DIR"
-
-REPO="$(ctx_workspace_get "$WS" path)"
-REPO="${REPO/#\~/$HOME}"
-
-if [ -n "$LIST" ]; then
-  [ -z "$ARCH$REASON_SET$WT" ] || die "--list takes no other arguments."
-  REFS=""
-  if [ -n "$REPO" ] && [ -d "$REPO" ]; then
-    REFS="$(ctx_git_repo "$REPO" for-each-ref --format='%(refname)' refs/heads "refs/z-agent/archived/$WS" 2>/dev/null || true)"
-  fi
-  exec python3 - "$CTX_BIN" "$WS_DIR" "$WS" "$REFS" <<'PY'
-import os, sys
-bin_dir, ws_dir, ws, refs = sys.argv[1:5]
-sys.path.insert(0, bin_dir)
-import _ctx_handoff  # noqa: E402
-import _ctx_strategy  # noqa: E402
-refs = set(refs.split("\n"))
-arch = os.path.join(ws_dir, "_archive")
-rows = []
-for a in sorted(os.listdir(arch)) if os.path.isdir(arch) else []:
-    h = os.path.join(arch, a, "HANDOFF.md")
-    if not os.path.isfile(h):
-        continue
-    with open(h, encoding="utf-8-sig", errors="replace") as f:
-        lines = f.read().splitlines()
-    fm, body = {}, lines
-    if lines and lines[0].strip() == "---":
-        for i, line in enumerate(lines[1:], start=1):
-            if line.strip() == "---":
-                body = lines[i + 1:]
-                break
-            k, sep, v = line.partition(":")
-            if sep and k in ("topic", "branch_dir", "branch", "status", "updated"):
-                fm[k] = _ctx_strategy._scalar(v)
-    name = fm.get("topic") or fm.get("branch_dir") or "?"
-    if fm.get("topic"):
-        kind = "topic"
-    else:
-        b = fm.get("branch", "")
-        src = []
-        if b and "refs/heads/" + b in refs:
-            src.append("local branch")
-        if "refs/z-agent/archived/%s/%s" % (ws, a) in refs:
-            src.append("backup ref")
-        kind = "branch %s (%s)" % (b or "?", ", ".join(src) or "from main")
-    taken = name != "?" and os.path.lexists(os.path.join(ws_dir, name))
-    rows.append((fm.get("updated", ""), a, name, fm.get("status", "?"), kind, taken, _ctx_handoff.first_sentence(body)))
-if not rows:
-    print("ctx-restore: no archived contexts in %s" % ws)
-    sys.exit(0)
-print("ctx-restore: %d archived contexts in %s (newest first)" % (len(rows), ws))
-# Stable sort keeps names alphabetical on equal dates.
-for updated, a, name, status, kind, taken, first in sorted(rows, key=lambda r: r[0], reverse=True):
-    note = "" if name == a else " -> " + name
-    if taken:
-        note += " (name taken by an active context)"
-    print("  %s%s  [%s, updated %s, %s]" % (a, note, status, updated or "?", kind))
-    print("      %s" % first)
-PY
-fi
-
-[ -n "$ARCH" ] || die "archive name is required (see --list)."
-case "$ARCH" in .|..|*/*) die "provide a single archive name: $ARCH" ;; esac
-[ -n "$REASON_SET" ] && [ -n "${REASON//[[:space:]]/}" ] || die "--reason is required. Record why this context comes back."
-
-SRC="$WS_DIR/_archive/$ARCH"
-[ -d "$SRC" ] || die "archive not found: $SRC
-  List archives with: $CTX_BIN/ctx-restore -w $WS --list"
-H="$SRC/HANDOFF.md"
-[ -f "$H" ] || die "not a context (missing HANDOFF.md): $SRC"
-
-TOPIC="$(ctx_fm_get "$H" topic)"
-NAME="${TOPIC:-$(ctx_fm_get "$H" branch_dir)}"
-[ -n "$NAME" ] || die "HANDOFF.md has neither topic: nor branch_dir:, so the restored name is unknown.
-  Add branch_dir: <name> to $H, commit it with $CTX_BIN/ctx-save --archived $WS/$ARCH, then retry."
-case "$NAME" in .|..|*/*|_*) die "HANDOFF.md names an invalid context: $NAME ($H)" ;; esac
-if [ -n "$TOPIC" ]; then
-  [ -z "$WT" ] || die "--worktree is only for worktree contexts. $ARCH is a topic."
-  # ctx-start --topic would reject the name later.
-  ctx_check_topic "$NAME"
-fi
-
-DST="$WS_DIR/$NAME"
-if [ -e "$DST" ] || [ -L "$DST" ]; then
-  die "$WS/$NAME already exists, so nothing was restored: $DST
-  Archive it first if the archived one should replace it (z-ctx-archive), then retry."
-fi
-[ ! -f "$(ctx_pending_path "$WS" "$NAME")" ] || die "a bootstrap of $WS/$NAME was interrupted, so nothing was restored.
-  Run ctx-start in that checkout to finish it, or run $CTX_BIN/ctx-init --prune, then retry."
-
-ctx_require_git_identity
-
-TODAY="$(date +%F)"
-OLD_STATUS="$(ctx_fm_get "$H" status)"
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-# ctx_fm_set cannot add a missing key, so try the edit on a copy first.
-cp "$H" "$TMP/try"
-ctx_fm_set "$TMP/try" status active && ctx_fm_set "$TMP/try" updated "$TODAY" \
-  || die "HANDOFF.md frontmatter needs status: and updated:. Add the missing key with ctx-save --archived $WS/$ARCH, then retry: $H"
-
-SRC_REL="workspaces/$WS/_archive/$ARCH"
-DST_REL="workspaces/$WS/$NAME"
-ctx_check_big_files "$SRC_REL" restore
-
-# The backup ref from ctx-archive must free its name, or the next archive of this context falls back to a
-# SHA name that no restore can find. It is deleted when the checkout already holds its commit, else moved.
-BACKUP="" BACKUP_SHA="" KEPT=""
-if [ -z "$TOPIC" ] && [ -n "$REPO" ] && [ -d "$REPO" ] \
-    && BACKUP_SHA="$(ctx_git_repo "$REPO" rev-parse -q --verify "refs/z-agent/archived/$WS/$ARCH^{commit}" 2>/dev/null)"; then
-  BACKUP="refs/z-agent/archived/$WS/$ARCH"
-  KEPT="refs/z-agent/restored/$WS/$ARCH/$BACKUP_SHA"
-  git check-ref-format "$KEPT" || KEPT="refs/z-agent/restored/$BACKUP_SHA"
-fi
-
-# Plan the checkout now so every check comes before the first change.
-BRANCH="" WT_STATE="" START="" START_DESC="" OLD_LINK="" WT_PRE_EMPTY="" REMOTE_NOTE=""
-if [ -n "$WT" ]; then
-  BRANCH="$(ctx_fm_get "$H" branch)"
-  [ -n "$BRANCH" ] || die "HANDOFF.md has no branch:, so the branch to check out is unknown: $H"
-  git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || die "HANDOFF branch is not a valid branch name: $BRANCH"
-  [ -n "$REPO" ] && [ -d "$REPO" ] || die "repository for workspace $WS is not on this machine (${REPO:-no path in workspace.json})."
-  REPO_REAL="$(cd "$REPO" && pwd -P)"
-  case "$WT" in /*) ;; *) WT="$PWD/$WT" ;; esac
-  while [ "$WT" != / ] && [ "${WT%/}" != "$WT" ]; do WT="${WT%/}"; done
-  WT_BASE="${WT##*/}"
-  # ctx_resolve maps a checkout to its basename and follows a binding only to <basename>-N.
-  [ "$WT_BASE" = "$NAME" ] || ctx_is_kept_name "$NAME" "$WT_BASE" \
-    || die "checkout directory name $WT_BASE does not match context $NAME, so a later session would not find it.
-  Use a path ending in /$NAME, for example $(dirname "$WT")/$NAME"
-
-  if [ -L "$WT" ] || { [ -e "$WT" ] && [ ! -d "$WT" ]; }; then
-    die "$WT is not a directory."
-  elif [ ! -e "$WT" ] || [ -z "$(ls -A "$WT")" ]; then
-    WT_STATE=add
-    [ ! -d "$WT" ] || WT_PRE_EMPTY=1
-  elif TOP="$(git -C "$WT" rev-parse --show-toplevel 2>/dev/null)"; then
-    WT_REAL="$(cd "$WT" && pwd -P)"
-    WT_MAIN="$(ctx_main_repo "$WT" 2>/dev/null || true)"
-    if [ "$(cd "$TOP" && pwd -P)" != "$WT_REAL" ]; then
-      die "$WT is inside another git work tree ($TOP)."
-    elif [ "$(cd "$WT_MAIN" 2>/dev/null && pwd -P)" != "$REPO_REAL" ]; then
-      die "$WT belongs to another repository ($WT_MAIN), not $REPO."
-    elif ! (cd "$WT" && ctx_is_linked_worktree); then
-      die "$WT is the main checkout. Pass a linked worktree path."
-    fi
-    WT_STATE=bind
-    CUR="$(git -C "$WT" symbolic-ref --short -q HEAD || true)"
-    [ "$CUR" = "$BRANCH" ] || die "$WT is on ${CUR:-a detached HEAD}, not HANDOFF branch $BRANCH.
-  Switch it to $BRANCH first, or pass another path."
-  elif [ -e "$WT/.git" ] || git -C "$WT" rev-parse --path-format=absolute --git-dir >/dev/null 2>&1; then
-    die "$WT has git metadata that git cannot use as a work tree. Inspect it and pass another path."
-  else
-    # Leftover checkout that ctx-archive detached by deleting its .git file.
-    WT_STATE=reattach
-  fi
-
-  if [ "$WT_STATE" != bind ]; then
-    USED="$(ctx_git_repo "$REPO" worktree list --porcelain | python3 -c '
+Usage
+  ctx-restore [-w <workspace>] --list
+  ctx-restore [-w <workspace>] <archive-name> --reason <text> [--worktree <path>]
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
 import sys
-want, wt = "branch refs/heads/" + sys.argv[1], ""
-for line in sys.stdin.read().split("\n"):
-    if line.startswith("worktree "):
-        wt = line[len("worktree "):]
-    elif line == want:
-        print(wt)
-        break
-' "$BRANCH")"
-    if [ -n "$USED" ] && [ ! -d "$USED" ]; then
-      die "branch $BRANCH is still registered to the missing checkout $USED.
-  After confirming with the user that it is gone, run git -C $REPO worktree prune, then retry."
-    elif [ -n "$USED" ] && [ "$(cd "$USED" && pwd -P)" = "$REPO_REAL" ]; then
-      die "branch $BRANCH is checked out in the main checkout $USED. Switch the main checkout to another branch first."
-    elif [ -n "$USED" ]; then
-      die "branch $BRANCH is checked out at $USED.
-  To attach that checkout instead, pass --worktree $USED (its directory name must match $NAME)."
-    fi
-    if ctx_git_repo "$REPO" show-ref --verify --quiet "refs/heads/$BRANCH"; then
-      START_DESC="reused local branch $BRANCH"
-    elif [ "$WT_STATE" = reattach ] && [ -n "$BACKUP" ]; then
-      # The backup is the last commit at archive time, so it matches the leftover files.
-      START="$BACKUP_SHA" START_DESC="created $BRANCH from backup ref $BACKUP"
-    else
-      MAIN="$(ctx_workspace_get "$WS" main_branch)"
-      [ -n "$MAIN" ] || die "workspace.json for $WS has no main_branch, so $BRANCH cannot be created."
-      ctx_git_repo "$REPO" show-ref --verify --quiet "refs/heads/$MAIN" \
-        || die "local branch $MAIN does not exist in $REPO, so $BRANCH cannot be created from it."
-      START="refs/heads/$MAIN"
-      START_DESC="created $BRANCH from $MAIN ($(ctx_git_repo "$REPO" rev-parse --short "$START"))"
-      R="$(ctx_git_repo "$REPO" for-each-ref --format='%(refname:short)' "refs/remotes/*/$BRANCH" | tr '\n' ' ')"
-      [ -z "$R" ] || REMOTE_NOTE="remote branch ${R% } exists but $BRANCH starts from $MAIN. Compare before pushing."
-    fi
-  else
-    START_DESC="existing checkout on $BRANCH"
-  fi
+import tempfile
 
-  python3 "$CTX_BIN/_ctx_links.py" check || exit 1
-  OLD_LINK="$(ctx_link_get "$WT" worktree)"
-  if [ -n "$OLD_LINK" ] && [ -d "$OLD_LINK" ]; then
-    die "$WT is already bound to $OLD_LINK. Archive that context first, then retry."
-  fi
-fi
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+import _ctx_handoff  # noqa: E402
+import _ctx_links  # noqa: E402
+import _ctx_strategy  # noqa: E402
 
-# Changes start here, after every check. Until the commit lands, the EXIT trap undoes those already made.
-PENDING="" BR_MADE="" WT_MADE="" TMP_WT="" ADMIN="" COMMON="" REF_MOVED="" KEPT_MADE="" HIST="" HIST_NEW="" HIST_DIR_NEW=""
-EDITED="" MOVED="" LINKED=""
-undo() {
-  set +e
-  local ok=1
-  [ -z "$LINKED" ] || {
-    if [ -n "$OLD_LINK" ]; then
-      python3 "$CTX_BIN/_ctx_links.py" set "$WT" worktree "$WS" "$OLD_LINK"
-    else
-      python3 "$CTX_BIN/_ctx_links.py" remove "$WT" worktree >/dev/null
-    fi
-  } || ok=""
-  [ -z "$MOVED" ] || mv "$DST" "$SRC" || ok=""
-  if [ -n "$HIST_NEW" ]; then
-    rm -f "$HIST" || ok=""
-  elif [ -n "$HIST" ]; then
-    cp "$TMP/hist" "$HIST" || ok=""
-  fi
-  [ -z "$HIST_DIR_NEW" ] || rmdir "$SRC/history" || ok=""
-  [ -z "$EDITED" ] || cp "$TMP/orig" "$H" || ok=""
-  [ -z "$REF_MOVED" ] || ctx_git_repo "$REPO" update-ref "$BACKUP" "$BACKUP_SHA" || ok=""
-  [ -z "$KEPT_MADE" ] || ctx_git_repo "$REPO" update-ref -d "$KEPT" "$BACKUP_SHA" || ok=""
-  case "$WT_MADE" in
-    add)
-      ctx_git_repo "$REPO" worktree remove --force "$WT" || ok=""
-      [ -z "$WT_PRE_EMPTY" ] || mkdir -p "$WT" || ok="" ;;
-    reattach)
-      # Drop only this checkout's admin directory, as git worktree prune would also clear other stale entries.
-      rm -f "$WT/.git" || ok=""
-      case "$ADMIN" in
-        "$COMMON"/worktrees/?*) rm -rf "$ADMIN" || ok="" ;;
-        *) ok="" ;;
-      esac ;;
-  esac
-  if [ -n "$TMP_WT" ] && [ -e "$TMP_WT/.git" ]; then
-    ctx_git_repo "$REPO" worktree remove --force "$TMP_WT" || ok=""
-  fi
-  [ -z "$BR_MADE" ] || ctx_git_repo "$REPO" branch -q -D "$BRANCH" || ok=""
-  if [ -n "$ok" ]; then
-    printf 'ctx-restore: restore failed, so every change was undone: %s\n' "$SRC" >&2
-  else
-    printf 'ctx-restore: restore failed and could not be fully undone. Check %s, %s, and %s.\n' \
-      "$SRC" "$DST" "${WT:-the checkout}" >&2
-  fi
-}
-trap 'rc=$?; set +e; [ -z "$PENDING" ] || undo; rm -rf "$TMP"; exit $rc' EXIT
-PENDING=1
 
-if [ -n "$WT" ] && [ "$WT_STATE" != bind ]; then
-  if [ -n "$START" ]; then
-    ctx_git_repo "$REPO" branch -q --no-track "$BRANCH" "$START"
-    BR_MADE=1
-  fi
-  if [ "$WT_STATE" = add ]; then
-    ctx_git_repo "$REPO" worktree add -q "$WT" "$BRANCH"
-    WT_MADE=add
-  else
-    # git worktree add refuses a non-empty directory, so register a checkout elsewhere and move its .git file in.
-    # Naming the temp checkout after the directory keeps the worktree ID readable.
-    mkdir "$TMP/wt"
-    TMP_WT="$TMP/wt/$WT_BASE"
-    ctx_git_repo "$REPO" worktree add -q --no-checkout "$TMP_WT" "$BRANCH"
-    COMMON="$(ctx_git_repo "$REPO" rev-parse --path-format=absolute --git-common-dir)"
-    ADMIN="$(git -C "$TMP_WT" rev-parse --path-format=absolute --git-dir)"
-    mv "$TMP_WT/.git" "$WT/.git"
-    WT_MADE=reattach
-    # Repair from the main repo, since a relative gitdir (worktree.useRelativePaths) breaks once the file moves.
-    ctx_git_repo "$REPO" worktree repair "$WT" >/dev/null 2>&1
-    # Mixed reset fills the index from HEAD and leaves working files as they are.
-    git -C "$WT" reset -q
-  fi
-fi
+def _list_archives(ws_dir, ws, repo):
+    refs = set()
+    if repo and os.path.isdir(repo):
+        p = _ctx_core.run_git_repo(repo, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/z-agent/archived/" + ws])
+        if p.returncode == 0:
+            refs = set(p.stdout.splitlines())
+    arch = os.path.join(ws_dir, "_archive")
+    rows = []
+    for a in sorted(os.listdir(arch)) if os.path.isdir(arch) else []:
+        h = os.path.join(arch, a, "HANDOFF.md")
+        if not os.path.isfile(h):
+            continue
+        with open(h, encoding="utf-8-sig", errors="replace") as f:
+            lines = f.read().splitlines()
+        fm, body = {}, lines
+        if lines and lines[0].strip() == "---":
+            for i, line in enumerate(lines[1:], start=1):
+                if line.strip() == "---":
+                    body = lines[i + 1:]
+                    break
+                k, sep, v = line.partition(":")
+                if sep and k in ("topic", "branch_dir", "branch", "status", "updated"):
+                    fm[k] = _ctx_strategy._scalar(v)
+        name = fm.get("topic") or fm.get("branch_dir") or "?"
+        if fm.get("topic"):
+            kind = "topic"
+        else:
+            b = fm.get("branch", "")
+            src = []
+            if b and "refs/heads/" + b in refs:
+                src.append("local branch")
+            if "refs/z-agent/archived/%s/%s" % (ws, a) in refs:
+                src.append("backup ref")
+            kind = "branch %s (%s)" % (b or "?", ", ".join(src) or "from main")
+        taken = name != "?" and os.path.lexists(os.path.join(ws_dir, name))
+        rows.append((fm.get("updated", ""), a, name, fm.get("status", "?"), kind, taken, _ctx_handoff.first_sentence(body)))
+    if not rows:
+        print("ctx-restore: no archived contexts in %s" % ws)
+        return 0
+    print("ctx-restore: %d archived contexts in %s (newest first)" % (len(rows), ws))
+    for updated, a, name, status, kind, taken, first in sorted(rows, key=lambda r: r[0], reverse=True):
+        note = "" if name == a else " -> " + name
+        if taken:
+            note += " (name taken by an active context)"
+        print("  %s%s  [%s, updated %s, %s]" % (a, note, status, updated or "?", kind))
+        print("      %s" % first)
+    return 0
 
-UNAPPLIED="" BACKUP_NOTE=""
-if [ -n "$BACKUP" ]; then
-  if [ -n "$WT" ] && git -C "$WT" merge-base --is-ancestor "$BACKUP_SHA" HEAD 2>/dev/null; then
-    BACKUP_NOTE="deleted $BACKUP because $BRANCH already contains ${BACKUP_SHA:0:7}"
-  else
-    if ! ctx_git_repo "$REPO" show-ref --verify --quiet "$KEPT"; then
-      ctx_git_repo "$REPO" update-ref "$KEPT" "$BACKUP_SHA" ""
-      KEPT_MADE=1
-    fi
-    BACKUP_NOTE="$KEPT keeps the archive-time commit ${BACKUP_SHA:0:7} (moved from $BACKUP)"
-    if [ -z "$WT" ]; then
-      :
-    elif ! N="$(git -C "$WT" rev-list --count "HEAD..$KEPT" 2>/dev/null)"; then
-      UNAPPLIED="could not compare $KEPT with $BRANCH. Inspect with: git -C $WT log HEAD..$KEPT"
-    elif [ "$N" != 0 ]; then
-      UNAPPLIED="$KEPT has $N commits not in $BRANCH. Apply with: git -C $WT cherry-pick HEAD..$KEPT"
-    fi
-  fi
-  ctx_git_repo "$REPO" update-ref -d "$BACKUP" "$BACKUP_SHA"
-  REF_MOVED=1
-fi
 
-cp "$H" "$TMP/orig"
-EDITED=1
-ctx_fm_set "$H" status active
-ctx_fm_set "$H" updated "$TODAY"
+def _append_restore_history(path, today, arch, old, reason, wt, start, unapplied, backup, remote):
+    title = "Restored from _archive/%s" % arch
+    head = "# %s — %s\n" % (today, title)
+    prefix = ""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            text = f.read()
+        n = len(re.findall(r"^# %s\b" % re.escape(today), text, flags=re.M))
+        head = "# %s (%d) — %s\n" % (today, n + 1, title)
+        prefix = "\n" if text.endswith("\n") else "\n\n"
+    lines = [prefix + head, "\n", "- Previous status: %s\n" % old, "- Reason:\n"]
+    lines += ["> %s\n" % l if l.strip() else ">\n" for l in reason.strip().splitlines()]
+    if wt:
+        lines.append("- Checkout: %s (%s)\n" % (wt, start))
+    else:
+        lines.append("- Checkout: none attached\n")
+    if backup:
+        lines.append("- Backup ref: %s\n" % backup)
+    if unapplied:
+        lines.append("- Unapplied commits: %s\n" % unapplied)
+    if remote:
+        lines.append("- Remote: %s\n" % remote)
+    with open(path, "a", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+        f.write("".join(lines))
 
-# Record the restore in today's history file, appending when one exists (P3).
-[ -d "$SRC/history" ] || { mkdir "$SRC/history"; HIST_DIR_NEW=1; }
-for f in "$SRC/history/$TODAY"-*.md; do
-  [ -f "$f" ] || continue
-  cp "$f" "$TMP/hist"
-  HIST="$f"
-  break
-done
-if [ -z "$HIST" ]; then
-  HIST="$SRC/history/$TODAY-restore-from-archive.md"
-  HIST_NEW=1
-fi
-python3 - "$HIST" "$TODAY" "$ARCH" "${OLD_STATUS:-?}" "$REASON" "$WT" "$START_DESC" "$UNAPPLIED" "$BACKUP_NOTE" "$REMOTE_NOTE" <<'PY'
-import os, re, sys
-path, today, arch, old, reason, wt, start, unapplied, backup, remote = sys.argv[1:11]
-title = "Restored from _archive/%s" % arch
-head = "# %s — %s\n" % (today, title)
-prefix = ""
-if os.path.exists(path):
-    with open(path, encoding="utf-8", errors="surrogateescape") as f:
-        text = f.read()
-    n = len(re.findall(r"^# %s\b" % re.escape(today), text, flags=re.M))
-    head = "# %s (%d) — %s\n" % (today, n + 1, title)
-    prefix = "\n" if text.endswith("\n") else "\n\n"
-lines = [prefix + head, "\n", "- Previous status: %s\n" % old, "- Reason:\n"]
-lines += ["> %s\n" % l if l.strip() else ">\n" for l in reason.strip().split("\n")]
-if wt:
-    lines.append("- Checkout: %s (%s)\n" % (wt, start))
-else:
-    lines.append("- Checkout: none attached\n")
-if backup:
-    lines.append("- Backup ref: %s\n" % backup)
-if unapplied:
-    lines.append("- Unapplied commits: %s\n" % unapplied)
-if remote:
-    lines.append("- Remote: %s\n" % remote)
-with open(path, "a", encoding="utf-8", errors="surrogateescape") as f:
-    f.write("".join(lines))
-PY
 
-# Recheck under ctx-init's lock so a context bootstrapped meanwhile is never moved into or out of.
-ctx_lock "$CTX_DATA/.git/ctx-init.lock"
-if [ -e "$DST" ] || [ -L "$DST" ] || [ -f "$(ctx_pending_path "$WS" "$NAME")" ]; then
-  die "$WS/$NAME was created while restoring, so nothing was restored: $DST"
-fi
-mv "$SRC" "$DST"
-MOVED=1
-ctx_unlock
-if [ -n "$WT" ]; then
-  python3 "$CTX_BIN/_ctx_links.py" set "$WT" worktree "$WS" "$DST"
-  LINKED=1
-fi
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths()
 
-# Pass only source and destination paths so other contexts' uncommitted files are never swept in.
-if [ -n "$(git -C "$CTX_DATA" ls-files -- ":(literal)$SRC_REL")" ]; then
-  ctx_git_commit_scoped "$DST_REL" "$WS/$NAME: restore from _archive/$ARCH" "$SRC_REL"
-else
-  ctx_git_commit_scoped "$DST_REL" "$WS/$NAME: restore from _archive/$ARCH"
-fi
-PENDING=""
+    ws = ""
+    arch = ""
+    do_list = False
+    reason = ""
+    reason_set = False
+    wt = ""
 
-# herdr shows a worktree under its repo's workspace only after it is opened there.
-MUX_NOTE=""
-if [ -n "$WT" ] && [ "${HERDR_ENV:-}" = 1 ]; then
-  if herdr worktree open --cwd "$REPO" --path "$WT" --no-focus >/dev/null 2>"$TMP/herdr"; then
-    MUX_NOTE="opened $WT in herdr under the $REPO workspace"
-  else
-    MUX_NOTE="herdr could not open $WT ($(head -1 "$TMP/herdr")). Run: herdr worktree open --cwd $REPO --path $WT"
-  fi
-fi
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "-w":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("-w requires a workspace name.")
+            ws = argv[i + 1]
+            i += 2
+        elif a == "--list":
+            do_list = True
+            i += 1
+        elif a == "--reason":
+            if i + 1 >= len(argv):
+                _ctx_core.die("--reason requires a text.")
+            reason = argv[i + 1]
+            reason_set = True
+            i += 2
+        elif a == "--worktree":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--worktree requires a path.")
+            wt = argv[i + 1]
+            i += 2
+        elif a.startswith("-"):
+            _ctx_core.die("unknown option: %s" % a)
+        else:
+            if arch:
+                _ctx_core.die("only one archive name is allowed: %s" % a)
+            arch = a
+            i += 1
 
-printf 'ctx-restore: _archive/%s -> %s (status active, was %s)\n' "$ARCH" "$NAME" "${OLD_STATUS:-?}"
-printf 'ctx-restore: recorded in %s\n' "history/${HIST##*/}"
-[ -z "$BACKUP_NOTE" ] || printf 'ctx-restore: %s\n' "$BACKUP_NOTE"
-if [ -n "$TOPIC" ]; then
-  printf 'Next: in the dir-mode directory, run %s/ctx-start --session <conversation ID> --topic %s.\n' "$CTX_BIN" "$NAME"
-  printf '      If dir mode is off there, /z-ctx-on %s joins this topic.\n' "$NAME"
-  exit 0
-fi
-if [ -z "$WT" ]; then
-  printf 'Next: no checkout was attached. A linked worktree named %s gets the "continue here" prompt from ctx-start.\n' "$NAME"
-  exit 0
-fi
-case "$WT_STATE" in
-  add) printf 'ctx-restore: created worktree %s (%s)\n' "$WT" "$START_DESC" ;;
-  reattach)
-    printf 'ctx-restore: reattached %s without touching its files (%s)\n' "$WT" "$START_DESC"
-    CHANGES="$(git -C "$WT" status --porcelain --untracked-files=no)"
-    if [ -n "$CHANGES" ]; then
-      printf 'ctx-restore: files differ from %s (%d tracked paths). Inspect with: git -C %s status\n' \
-        "$BRANCH" "$(printf '%s\n' "$CHANGES" | wc -l | tr -d ' ')" "$WT"
-    fi ;;
-  bind) printf 'ctx-restore: attached existing checkout %s\n' "$WT" ;;
-esac
-printf 'ctx-restore: binding %s -> %s\n' "$WT" "$DST"
-[ -z "$OLD_LINK" ] || printf 'ctx-restore: replaced stale binding to %s\n' "$OLD_LINK"
-[ -z "$UNAPPLIED" ] || printf 'ctx-restore: %s\n' "$UNAPPLIED"
-[ -z "$REMOTE_NOTE" ] || printf 'ctx-restore: %s\n' "$REMOTE_NOTE"
-[ -z "$MUX_NOTE" ] || printf 'ctx-restore: %s\n' "$MUX_NOTE"
-printf 'Next: run %s/ctx-start --session <conversation ID> in %s to attach this context.\n' "$CTX_BIN" "$WT"
+    if not ws:
+        res = _ctx_core.resolve_ws(paths)
+        ws = res.ws
+    ws = _ctx_core.ws_real(paths.ws_root, ws)
+    if not ws or ws in (".", "..") or "/" in ws or "\\" in ws:
+        _ctx_core.die("invalid workspace name: %s" % ws)
+    ws_dir = os.path.join(paths.ws_root, ws)
+    if not os.path.isdir(ws_dir):
+        _ctx_core.die("workspace not found: %s" % ws_dir)
+
+    repo = _ctx_compat.expand_user(_ctx_core.workspace_get(paths.ws_root, ws, "path"))
+
+    if do_list:
+        if arch or reason_set or wt:
+            _ctx_core.die("--list takes no other arguments.")
+        return _list_archives(ws_dir, ws, repo)
+
+    if not arch:
+        _ctx_core.die("archive name is required (see --list).")
+    if arch in (".", "..") or "/" in arch or "\\" in arch:
+        _ctx_core.die("provide a single archive name: %s" % arch)
+    if not reason_set or not reason.strip():
+        _ctx_core.die("--reason is required. Record why this context comes back.")
+
+    src = os.path.join(ws_dir, "_archive", arch)
+    if not os.path.isdir(src):
+        _ctx_core.die("archive not found: %s\n  List archives with: %s/ctx-restore -w %s --list" % (src, paths.bin_dir, ws))
+    h = os.path.join(src, "HANDOFF.md")
+    if not os.path.isfile(h):
+        _ctx_core.die("not a context (missing HANDOFF.md): %s" % src)
+
+    topic = _ctx_core.fm_get(h, "topic")
+    name = topic or _ctx_core.fm_get(h, "branch_dir")
+    if not name:
+        _ctx_core.die(
+            "HANDOFF.md has neither topic: nor branch_dir:, so the restored name is unknown.\n"
+            "  Add branch_dir: <name> to %s, commit it with %s/ctx-save --archived %s/%s, then retry."
+            % (h, paths.bin_dir, ws, arch)
+        )
+    if name in (".", "..") or "/" in name or "\\" in name or name.startswith("_"):
+        _ctx_core.die("HANDOFF.md names an invalid context: %s (%s)" % (name, h))
+    if topic:
+        if wt:
+            _ctx_core.die("--worktree is only for worktree contexts. %s is a topic." % arch)
+        _ctx_core.check_topic(name)
+
+    dst = os.path.join(ws_dir, name)
+    if os.path.lexists(dst):
+        _ctx_core.die(
+            "%s/%s already exists, so nothing was restored: %s\n"
+            "  Archive it first if the archived one should replace it (z-ctx-archive), then retry."
+            % (ws, name, dst)
+        )
+    if os.path.isfile(_ctx_core.pending_path(paths.data, ws, name)):
+        _ctx_core.die(
+            "a bootstrap of %s/%s was interrupted, so nothing was restored.\n"
+            "  Run ctx-start in that checkout to finish it, or run %s/ctx-init --prune, then retry."
+            % (ws, name, paths.bin_dir)
+        )
+
+    _ctx_core.require_git_identity(paths.data)
+    today = _ctx_core.today_str()
+    old_status = _ctx_core.fm_get(h, "status")
+
+    tmp = tempfile.mkdtemp()
+    try:
+        try_copy = os.path.join(tmp, "try")
+        shutil.copy2(h, try_copy)
+        try:
+            _ctx_core.fm_set(try_copy, "status", "active", paths.data)
+            _ctx_core.fm_set(try_copy, "updated", today, paths.data)
+        except SystemExit:
+            _ctx_core.die(
+                "HANDOFF.md frontmatter needs status: and updated:. Add the missing key with ctx-save --archived %s/%s, then retry: %s"
+                % (ws, arch, h)
+            )
+
+        src_rel = "workspaces/%s/_archive/%s" % (ws, arch)
+        dst_rel = "workspaces/%s/%s" % (ws, name)
+        _ctx_core.check_big_files(paths.data, src_rel, "restore")
+
+        backup = ""
+        backup_sha = ""
+        kept = ""
+        if not topic and repo and os.path.isdir(repo):
+            p_b = _ctx_core.run_git_repo(repo, ["rev-parse", "-q", "--verify", "refs/z-agent/archived/%s/%s^{commit}" % (ws, arch)])
+            if p_b.returncode == 0 and p_b.stdout.strip():
+                backup_sha = p_b.stdout.strip()
+                backup = "refs/z-agent/archived/%s/%s" % (ws, arch)
+                kept = "refs/z-agent/restored/%s/%s/%s" % (ws, arch, backup_sha)
+                if _ctx_core.run_git(["check-ref-format", kept]).returncode != 0:
+                    kept = "refs/z-agent/restored/%s" % backup_sha
+
+        branch = ""
+        wt_state = ""
+        start = ""
+        start_desc = ""
+        old_link = ""
+        wt_pre_empty = False
+        remote_note = ""
+        wt_base = ""
+
+        if wt:
+            branch = _ctx_core.fm_get(h, "branch")
+            if not branch:
+                _ctx_core.die("HANDOFF.md has no branch:, so the branch to check out is unknown: %s" % h)
+            if _ctx_core.run_git(["check-ref-format", "--branch", branch]).returncode != 0:
+                _ctx_core.die("HANDOFF branch is not a valid branch name: %s" % branch)
+            if not repo or not os.path.isdir(repo):
+                _ctx_core.die("repository for workspace %s is not on this machine (%s)." % (ws, repo or "no path in workspace.json"))
+            wt = os.path.normpath(os.path.abspath(_ctx_compat.expand_user(wt)))
+            wt_base = os.path.basename(wt)
+            if wt_base != name and not _ctx_core.is_kept_name(name, wt_base):
+                _ctx_core.die(
+                    "checkout directory name %s does not match context %s, so a later session would not find it.\n"
+                    "  Use a path ending in /%s, for example %s"
+                    % (wt_base, name, name, os.path.join(os.path.dirname(wt), name))
+                )
+
+            if _ctx_compat.is_link(wt) or (os.path.exists(wt) and not os.path.isdir(wt)):
+                _ctx_core.die("%s is not a directory." % wt)
+            elif not os.path.exists(wt) or not os.listdir(wt):
+                wt_state = "add"
+                wt_pre_empty = os.path.isdir(wt)
+            else:
+                p_top = _ctx_core.run_git(["rev-parse", "--show-toplevel"], cwd=wt)
+                if p_top.returncode == 0 and p_top.stdout.strip():
+                    top = os.path.normpath(p_top.stdout.strip())
+                    wt_main = _ctx_core.main_repo(wt) or ""
+                    if not _ctx_compat.same_path(top, wt):
+                        _ctx_core.die("%s is inside another git work tree (%s)." % (wt, top))
+                    if not wt_main or not _ctx_compat.same_path(wt_main, repo):
+                        _ctx_core.die("%s belongs to another repository (%s), not %s." % (wt, wt_main, repo))
+                    linked, _ = _ctx_core.is_linked_worktree(wt)
+                    if not linked:
+                        _ctx_core.die("%s is the main checkout. Pass a linked worktree path." % wt)
+                    wt_state = "bind"
+                    cur = _ctx_core.run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=wt).stdout.strip()
+                    if cur != branch:
+                        _ctx_core.die(
+                            "%s is on %s, not HANDOFF branch %s.\n  Switch it to %s first, or pass another path."
+                            % (wt, cur or "a detached HEAD", branch, branch)
+                        )
+                elif os.path.exists(os.path.join(wt, ".git")) or _ctx_core.run_git(["rev-parse", "--path-format=absolute", "--git-dir"], cwd=wt).returncode == 0:
+                    _ctx_core.die("%s has git metadata that git cannot use as a work tree. Inspect it and pass another path." % wt)
+                else:
+                    wt_state = "reattach"
+
+            if wt_state != "bind":
+                p_list = _ctx_core.run_git_repo(repo, ["worktree", "list", "--porcelain"])
+                want_line = "branch refs/heads/" + branch
+                used = ""
+                cur_wt = ""
+                for line in p_list.stdout.splitlines():
+                    if line.startswith("worktree "):
+                        cur_wt = os.path.normpath(line[len("worktree "):])
+                    elif line == want_line:
+                        used = cur_wt
+                        break
+                if used and not os.path.isdir(used):
+                    _ctx_core.die(
+                        "branch %s is still registered to the missing checkout %s.\n"
+                        "  After confirming with the user that it is gone, run git -C %s worktree prune, then retry."
+                        % (branch, used, repo)
+                    )
+                elif used and _ctx_compat.same_path(used, repo):
+                    _ctx_core.die("branch %s is checked out in the main checkout %s. Switch the main checkout to another branch first." % (branch, used))
+                elif used:
+                    _ctx_core.die(
+                        "branch %s is checked out at %s.\n"
+                        "  To attach that checkout instead, pass --worktree %s (its directory name must match %s)."
+                        % (branch, used, used, name)
+                    )
+                if _ctx_core.run_git_repo(repo, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch]).returncode == 0:
+                    start_desc = "reused local branch %s" % branch
+                elif wt_state == "reattach" and backup:
+                    start = backup_sha
+                    start_desc = "created %s from backup ref %s" % (branch, backup)
+                else:
+                    main_br = _ctx_core.workspace_get(paths.ws_root, ws, "main_branch")
+                    if not main_br:
+                        _ctx_core.die("workspace.json for %s has no main_branch, so %s cannot be created." % (ws, branch))
+                    if _ctx_core.run_git_repo(repo, ["show-ref", "--verify", "--quiet", "refs/heads/" + main_br]).returncode != 0:
+                        _ctx_core.die("local branch %s does not exist in %s, so %s cannot be created from it." % (main_br, repo, branch))
+                    start = "refs/heads/" + main_br
+                    short_sha = _ctx_core.run_git_repo(repo, ["rev-parse", "--short", start]).stdout.strip()
+                    start_desc = "created %s from %s (%s)" % (branch, main_br, short_sha)
+                    r_refs = _ctx_core.run_git_repo(repo, ["for-each-ref", "--format=%(refname:short)", "refs/remotes/*/" + branch]).stdout.splitlines()
+                    r_str = " ".join(x for x in r_refs if x)
+                    if r_str:
+                        remote_note = "remote branch %s exists but %s starts from %s. Compare before pushing." % (r_str, branch, main_br)
+            else:
+                start_desc = "existing checkout on %s" % branch
+
+            try:
+                _ctx_links._load_strict_registry(_ctx_links.registry_path())
+            except (OSError, ValueError) as e:
+                sys.stderr.write("ctx-links: %s\n" % e)
+                return 1
+            b_old = _ctx_links.get_binding(wt, mode="worktree")
+            old_link = b_old["target"] if b_old else ""
+            if old_link and os.path.isdir(old_link):
+                _ctx_core.die("%s is already bound to %s. Archive that context first, then retry." % (wt, old_link))
+
+        pending = False
+        br_made = False
+        wt_made = ""
+        tmp_wt = ""
+        admin = ""
+        common = ""
+        ref_moved = False
+        kept_made = False
+        hist = ""
+        hist_new = False
+        hist_dir_new = False
+        edited = False
+        moved = False
+        linked_done = False
+
+        def undo():
+            ok = True
+            if linked_done:
+                try:
+                    if old_link:
+                        _ctx_links.set_binding(wt, "worktree", ws, old_link)
+                    else:
+                        _ctx_links.remove_binding(wt, mode="worktree")
+                except Exception:
+                    ok = False
+            if moved:
+                try:
+                    shutil.move(dst, src)
+                except OSError:
+                    ok = False
+            if hist_new:
+                try:
+                    if os.path.exists(hist):
+                        os.unlink(hist)
+                except OSError:
+                    ok = False
+            elif hist:
+                try:
+                    shutil.copy2(os.path.join(tmp, "hist"), hist)
+                except OSError:
+                    ok = False
+            if hist_dir_new:
+                try:
+                    os.rmdir(os.path.join(src, "history"))
+                except OSError:
+                    ok = False
+            if edited:
+                try:
+                    shutil.copy2(os.path.join(tmp, "orig"), h)
+                except OSError:
+                    ok = False
+            if ref_moved:
+                if _ctx_core.run_git_repo(repo, ["update-ref", backup, backup_sha]).returncode != 0:
+                    ok = False
+            if kept_made:
+                if _ctx_core.run_git_repo(repo, ["update-ref", "-d", kept, backup_sha]).returncode != 0:
+                    ok = False
+            if wt_made == "add":
+                if _ctx_core.run_git_repo(repo, ["worktree", "remove", "--force", wt]).returncode != 0:
+                    ok = False
+                if wt_pre_empty:
+                    try:
+                        os.makedirs(wt, exist_ok=True)
+                    except OSError:
+                        ok = False
+            elif wt_made == "reattach":
+                try:
+                    if os.path.exists(os.path.join(wt, ".git")):
+                        os.unlink(os.path.join(wt, ".git"))
+                except OSError:
+                    ok = False
+                wt_admin_parent = os.path.join(common, "worktrees") if common else ""
+                if admin and wt_admin_parent and _ctx_compat.same_path(os.path.dirname(admin), wt_admin_parent):
+                    try:
+                        shutil.rmtree(admin)
+                    except OSError:
+                        ok = False
+                else:
+                    ok = False
+            if tmp_wt and os.path.exists(os.path.join(tmp_wt, ".git")):
+                if _ctx_core.run_git_repo(repo, ["worktree", "remove", "--force", tmp_wt]).returncode != 0:
+                    ok = False
+            if br_made:
+                if _ctx_core.run_git_repo(repo, ["branch", "-q", "-D", branch]).returncode != 0:
+                    ok = False
+            if ok:
+                sys.stderr.write("ctx-restore: restore failed, so every change was undone: %s\n" % src)
+            else:
+                sys.stderr.write("ctx-restore: restore failed and could not be fully undone. Check %s, %s, and %s.\n" % (src, dst, wt or "the checkout"))
+
+        try:
+            pending = True
+            if wt and wt_state != "bind":
+                if start:
+                    _ctx_core.run_git_repo(repo, ["branch", "-q", "--no-track", branch, start], check=True)
+                    br_made = True
+                if wt_state == "add":
+                    _ctx_core.run_git_repo(repo, ["worktree", "add", "-q", wt, branch], check=True)
+                    wt_made = "add"
+                else:
+                    os.mkdir(os.path.join(tmp, "wt"))
+                    tmp_wt = os.path.join(tmp, "wt", wt_base)
+                    _ctx_core.run_git_repo(repo, ["worktree", "add", "-q", "--no-checkout", tmp_wt, branch], check=True)
+                    common = os.path.normpath(_ctx_core.run_git_repo(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], check=True).stdout.strip())
+                    admin = os.path.normpath(_ctx_core.run_git(["rev-parse", "--path-format=absolute", "--git-dir"], cwd=tmp_wt, check=True).stdout.strip())
+                    shutil.move(os.path.join(tmp_wt, ".git"), os.path.join(wt, ".git"))
+                    wt_made = "reattach"
+                    _ctx_core.run_git_repo(repo, ["worktree", "repair", wt])
+                    _ctx_core.run_git(["reset", "-q"], cwd=wt, check=True)
+
+            unapplied = ""
+            backup_note = ""
+            if backup:
+                if wt and _ctx_core.run_git(["merge-base", "--is-ancestor", backup_sha, "HEAD"], cwd=wt).returncode == 0:
+                    backup_note = "deleted %s because %s already contains %s" % (backup, branch, backup_sha[:7])
+                else:
+                    if _ctx_core.run_git_repo(repo, ["show-ref", "--verify", "--quiet", kept]).returncode != 0:
+                        _ctx_core.run_git_repo(repo, ["update-ref", kept, backup_sha, ""], check=True)
+                        kept_made = True
+                    backup_note = "%s keeps the archive-time commit %s (moved from %s)" % (kept, backup_sha[:7], backup)
+                    if wt:
+                        p_cnt = _ctx_core.run_git(["rev-list", "--count", "HEAD.." + kept], cwd=wt)
+                        if p_cnt.returncode != 0:
+                            unapplied = "could not compare %s with %s. Inspect with: git -C %s log HEAD..%s" % (kept, branch, wt, kept)
+                        elif p_cnt.stdout.strip() != "0":
+                            unapplied = "%s has %s commits not in %s. Apply with: git -C %s cherry-pick HEAD..%s" % (kept, p_cnt.stdout.strip(), branch, wt, kept)
+                _ctx_core.run_git_repo(repo, ["update-ref", "-d", backup, backup_sha], check=True)
+                ref_moved = True
+
+            shutil.copy2(h, os.path.join(tmp, "orig"))
+            edited = True
+            _ctx_core.fm_set(h, "status", "active", paths.data)
+            _ctx_core.fm_set(h, "updated", today, paths.data)
+
+            hist_dir = os.path.join(src, "history")
+            if not os.path.isdir(hist_dir):
+                os.mkdir(hist_dir)
+                hist_dir_new = True
+            today_files = sorted(glob.glob(os.path.join(hist_dir, "%s-*.md" % today)))
+            if today_files:
+                hist = today_files[0]
+                shutil.copy2(hist, os.path.join(tmp, "hist"))
+            else:
+                hist = os.path.join(hist_dir, "%s-restore-from-archive.md" % today)
+                hist_new = True
+            _append_restore_history(hist, today, arch, old_status or "?", reason, wt, start_desc, unapplied, backup_note, remote_note)
+
+            lock_path = os.path.join(paths.data, ".git", "ctx-init.lock")
+            try:
+                with _ctx_compat.file_lock(lock_path, timeout=30.0, poll=0.05):
+                    if os.path.lexists(dst) or os.path.isfile(_ctx_core.pending_path(paths.data, ws, name)):
+                        _ctx_core.die("%s/%s was created while restoring, so nothing was restored: %s" % (ws, name, dst))
+                    shutil.move(src, dst)
+                    moved = True
+            except TimeoutError:
+                _ctx_core.die("another ctx command has held %s for over 30s.\n  Another session may be starting. Retry shortly, and report to the user if it persists." % lock_path)
+
+            if wt:
+                _ctx_links.set_binding(wt, "worktree", ws, dst)
+                linked_done = True
+
+            tracked = _ctx_core.run_git(["ls-files", "--", ":(literal)" + src_rel], cwd=paths.data).stdout.strip()
+            extra = [src_rel] if tracked else []
+            _ctx_core.git_commit_scoped(paths, dst_rel, "%s/%s: restore from _archive/%s" % (ws, name, arch), extra)
+            pending = False
+        except BaseException:
+            if pending:
+                undo()
+            raise
+
+        mux_note = ""
+        if wt and os.environ.get("HERDR_ENV") == "1":
+            try:
+                p_hd = subprocess.run(
+                    ["herdr", "worktree", "open", "--cwd", repo, "--path", wt, "--no-focus"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                )
+                if p_hd.returncode == 0:
+                    mux_note = "opened %s in herdr under the %s workspace" % (wt, repo)
+                else:
+                    first_err = (p_hd.stderr.splitlines() or [""])[0]
+                    mux_note = "herdr could not open %s (%s). Run: herdr worktree open --cwd %s --path %s" % (wt, first_err, repo, wt)
+            except OSError as e:
+                mux_note = "herdr could not open %s (%s). Run: herdr worktree open --cwd %s --path %s" % (wt, e, repo, wt)
+
+        print("ctx-restore: _archive/%s -> %s (status active, was %s)" % (arch, name, old_status or "?"))
+        print("ctx-restore: recorded in history/%s" % os.path.basename(hist))
+        if backup_note:
+            print("ctx-restore: %s" % backup_note)
+        if topic:
+            print("Next: in the dir-mode directory, run %s --session <conversation ID> --topic %s." % (_ctx_core.cli_cmd(paths, "ctx-start"), name))
+            print("      If dir mode is off there, /z-ctx-on %s joins this topic." % name)
+            return 0
+        if not wt:
+            print('Next: no checkout was attached. A linked worktree named %s gets the "continue here" prompt from ctx-start.' % name)
+            return 0
+        if wt_state == "add":
+            print("ctx-restore: created worktree %s (%s)" % (wt, start_desc))
+        elif wt_state == "reattach":
+            print("ctx-restore: reattached %s without touching its files (%s)" % (wt, start_desc))
+            changes = [l for l in _ctx_core.run_git(["status", "--porcelain", "--untracked-files=no"], cwd=wt).stdout.splitlines() if l]
+            if changes:
+                print("ctx-restore: files differ from %s (%d tracked paths). Inspect with: git -C %s status" % (branch, len(changes), wt))
+        elif wt_state == "bind":
+            print("ctx-restore: attached existing checkout %s" % wt)
+        print("ctx-restore: binding %s -> %s" % (wt, dst))
+        if old_link:
+            print("ctx-restore: replaced stale binding to %s" % old_link)
+        if unapplied:
+            print("ctx-restore: %s" % unapplied)
+        if remote_note:
+            print("ctx-restore: %s" % remote_note)
+        if mux_note:
+            print("ctx-restore: %s" % mux_note)
+        print("Next: run %s --session <conversation ID> in %s to attach this context." % (_ctx_core.cli_cmd(paths, "ctx-start"), wt))
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

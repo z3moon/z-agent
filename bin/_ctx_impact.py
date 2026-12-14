@@ -344,6 +344,9 @@ def check_archive(ctx_dir, today):
 
 
 def main():
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import _ctx_compat
+    _ctx_compat.ensure_utf8_stdio()
     args = sys.argv[1:]
     if len(args) != 3 or args[0] != "check":
         sys.exit(__doc__.strip())

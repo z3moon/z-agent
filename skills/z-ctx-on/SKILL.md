@@ -10,7 +10,7 @@ disable-model-invocation: true
 # z-ctx-on
 
 The user chose to enable agent-context in this directory. Enabling happens once per directory, and the same command creates a new topic or joins an existing one.
-`~/.config/z-agent/.code` is a symlink to the installed z-agent clone. Run the paths below verbatim.
+`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
 
 ## Topic Name
 
@@ -23,11 +23,11 @@ The user chose to enable agent-context in this directory. Enabling happens once 
 
 1. If this session is already bound to a different topic `<old>` than the requested `<topic>` (`main` if omitted), confirm before creating or switching topics. Ask the user Yes or No using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`), stating `<old>` and `<topic>`.
    - If No, stop without running `ctx-init` or `ctx-start`.
-   - If Yes, save any uncommitted changes in `<old>` first (`~/.config/z-agent/.code/bin/ctx-save --topic <old> "<summary>"`), then continue from step 2 and pass `--rebind` in step 4.
+   - If Yes, save any uncommitted changes in `<old>` first (`~/.config/z-agent/bin/ctx-save --topic <old> "<summary>"`), then continue from step 2 and pass `--rebind` in step 4.
 2. Enable dir mode. Omit `--topic` if no name was given.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-init --on --topic <topic>
+   ~/.config/z-agent/bin/ctx-init --on --topic <topic>
    ```
 
 3. Handle the `ctx-init` output before moving on.
@@ -42,7 +42,7 @@ The user chose to enable agent-context in this directory. Enabling happens once 
 4. Bind this session to the topic (`main` if omitted). Omit `--session` if the conversation ID is unknown.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-start --session <conversation ID> --topic <topic>
+   ~/.config/z-agent/bin/ctx-start --session <conversation ID> --topic <topic>
    ```
 
    If `ctx-start` prints `ctx-start: confirm switching topic`, follow the Choice Prompts section of the agent-context protocol that `ctx-start` lists under `Files to read` (ask Yes or No, commit uncommitted changes in the old topic when dirty, and re-run with `--rebind`; if No, stay on the old topic and note that any newly created topic directory remains unused). Report any error as printed.

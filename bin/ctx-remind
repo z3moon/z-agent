@@ -1,54 +1,33 @@
-#!/usr/bin/env bash
-# Print the short reminder ctx-hook injects on each new user turn, a reply-ending context on/off line
-# followed by the branch goal, strategy focus, TODO state, and language config. Never writes.
-#
-# Usage  ctx-remind   (dir-mode topic binding reads the session ID env var, as ctx-start does)
-set -uo pipefail
-CTX_ALLOW_BROKEN_DATA=1
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Print the short reminder ctx-hook injects on each new user turn.
 
-# Fall back to ctx_resolve_ws in a separate subshell because ctx_resolve_ctx exits via die on failure.
-RES="$( (
-  [ -n "$CTX_DATA" ] || exit 1
-  ctx_resolve_ctx >/dev/null 2>&1 || exit
-  on=""
-  wt_root=""
-  if [ "$CTX_MODE" = worktree ]; then
-    wt_root="$CTX_WORKTREE"
-  else
-    [ "$(ctx_topic pick "$CTX_WS_DIR" "" "$(ctx_session_id)")" = "$CTX_TOPIC" ] && on=1
-  fi
-  printf '%s\n%s\n%s\n%s' "$CTX_DIR" "$on" "$CTX_WS_DIR" "$wt_root"
-) 2>/dev/null || true)"
+Emits a reply-ending context on/off line followed by the branch goal,
+strategy focus, TODO state, and language config. Never writes.
 
-if [ -z "$RES" ] && [ -n "$CTX_DATA" ]; then
-  WS_FALLBACK="$( (ctx_resolve_ws "" >/dev/null 2>&1 && printf '%s' "$CTX_WS_DIR") 2>/dev/null || true)"
-  [ -z "$WS_FALLBACK" ] || RES=$'\n\n'"$WS_FALLBACK"
-fi
-
-exec python3 - "$CTX_BIN" "$RES" "$CTX_STRATEGY" <<'PY'
+Usage  ctx-remind
+"""
+import contextlib
+import io
 import os
 import re
 import sys
 
-bin_dir, res, strategy_dir = sys.argv[1:4]
-ctx_dir, attached, ws_dir, wt_root = (res.split("\n", 3) + ["", "", "", ""])[:4]
-sys.path.insert(0, bin_dir)
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
 import _ctx_lang  # noqa: E402
 import _ctx_links  # noqa: E402
 import _ctx_strategy  # noqa: E402
 import _ctx_todo  # noqa: E402
 
-if wt_root:
-    entry = _ctx_links.get_binding(wt_root, mode="worktree")
-    if entry and os.path.isdir(entry["target"]):
-        attached = "1"
 
-home = os.path.expanduser("~")
-
-
-def short(p):
-    return "~" + p[len(home):] if p.startswith(home + os.sep) else p
+def _quiet_call(fn):
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(buf):
+            return fn()
+    except SystemExit:
+        return None
 
 
 def clip(s, n=100):
@@ -56,57 +35,94 @@ def clip(s, n=100):
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
-strategy = os.path.join(strategy_dir, "STRATEGY.md")
-has_ctx = bool(ctx_dir) and os.path.isfile(os.path.join(ctx_dir, "HANDOFF.md"))
-has_ws = bool(ws_dir) and os.path.isfile(os.path.join(ws_dir, "workspace.json"))
-has_str = os.path.isfile(strategy)
-lang_line = _ctx_lang.turn_line(_ctx_lang.resolve(ws_dir or None), include_context=(has_ctx or has_ws))
-status = "z-agent: " + ("on %s/%s" % (os.path.basename(os.path.dirname(ctx_dir)), os.path.basename(ctx_dir))
-                        if has_ctx and attached == "1" else "off")
-# ctx-hook prints the off-only form itself, so keep its OFF in sync with this line.
-out = ["[z-agent turn] End every reply, even a trivial one, with this exact last line: " + status]
-if not has_ctx and not has_str:
+def main():
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths(allow_broken_data=True)
+    ctx_dir = ""
+    attached = False
+    ws_dir = ""
+
+    if paths.data:
+        res = _quiet_call(lambda: _ctx_core.resolve_ctx(paths))
+        if res is not None:
+            ctx_dir = res.ctx_dir
+            ws_dir = res.ws_dir
+            if res.mode == "worktree":
+                entry = _ctx_links.get_binding(res.worktree, mode="worktree")
+                if entry and os.path.isdir(entry["target"]):
+                    attached = True
+            else:
+                picked = _quiet_call(lambda: _ctx_core.topic_pick(res.ws_dir, "", _ctx_core.session_id()))
+                if picked and picked[0] == res.topic and not picked[1]:
+                    attached = True
+        else:
+            ws_res = _quiet_call(lambda: _ctx_core.resolve_ws(paths, topic_arg=""))
+            if ws_res is not None:
+                ws_dir = ws_res.ws_dir
+
+    strategy = os.path.join(paths.strategy, "STRATEGY.md")
+    has_ctx = bool(ctx_dir) and os.path.isfile(os.path.join(ctx_dir, "HANDOFF.md"))
+    has_ws = bool(ws_dir) and os.path.isfile(os.path.join(ws_dir, "workspace.json"))
+    has_str = os.path.isfile(strategy)
+    lang_line = _ctx_lang.turn_line(_ctx_lang.resolve(ws_dir or None), include_context=(has_ctx or has_ws))
+    status = "z-agent: " + (
+        "on %s/%s" % (os.path.basename(os.path.dirname(ctx_dir)), os.path.basename(ctx_dir))
+        if has_ctx and attached
+        else "off"
+    )
+    # ctx-hook prints the off-only form itself, so keep its OFF in sync with this line.
+    out = ["[z-agent turn] End every reply, even a trivial one, with this exact last line: " + status]
+    if not has_ctx and not has_str:
+        if lang_line:
+            out.append(lang_line)
+        print("\n".join(out))
+        return 0
+
+    out.append("Unless the reply is trivial, check it against these.")
+    if has_str:
+        focus, limits = [], "the Non-Goals and deadlines"
+        try:
+            st = _ctx_strategy.Strategy(strategy)
+            focus = [l for l in (st.section("focus") or []) if re.match(r" {0,2}(\d+[.)]|[-*]) ", l)][:3]
+            on = [n for n, k in (("Non-Goals", "non_goals"), ("deadlines", "deadlines")) if st.layer_on(k)]
+            limits = "the " + " and ".join(on) if on else ""
+        except OSError:
+            pass
+        where = "the focus below and %s in %s" % (limits, _ctx_compat.short_path(strategy)) if limits else "the focus below"
+        if has_ctx:
+            metrics = ""
+            try:
+                metrics = _ctx_strategy.Strategy(os.path.join(ctx_dir, "HANDOFF.md")).get("metrics")
+            except OSError:
+                pass
+            goal = (
+                ("metrics %s" % metrics)
+                if metrics
+                else "metrics is empty in HANDOFF.md, so confirm the goal ID (or hygiene) with the user"
+            )
+            out.append("- Goal: %s. Stay within %s." % (goal, where))
+        else:
+            out.append("- Goal: stay within %s." % where)
+        out += ["  " + clip(l) for l in focus]
+    if has_ctx:
+        todo_label = _ctx_compat.short_path(os.path.join(ctx_dir, "TODO.md"))
+        opened, _ = _ctx_todo.scan(os.path.join(ctx_dir, "TODO.md"))
+        if opened:
+            nxt = re.sub(r"\s*→.*$", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", opened[0]))
+            out.append(
+                '- TODO: %d open in %s, next "%s". Add new work there before its first file edit.'
+                % (len(opened), todo_label, clip(nxt, 80))
+            )
+        else:
+            out.append(
+                "- TODO: no open items in %s. Write the task there before the first file edit (one line is enough)."
+                % todo_label
+            )
     if lang_line:
         out.append(lang_line)
     print("\n".join(out))
-    sys.exit(0)
+    return 0
 
-out.append("Unless the reply is trivial, check it against these.")
-if has_str:
-    focus, limits = [], "the Non-Goals and deadlines"
-    try:
-        st = _ctx_strategy.Strategy(strategy)
-        focus = [l for l in (st.section("focus") or []) if re.match(r" {0,2}(\d+[.)]|[-*]) ", l)][:3]
-        on = [n for n, k in (("Non-Goals", "non_goals"), ("deadlines", "deadlines")) if st.layer_on(k)]
-        limits = "the " + " and ".join(on) if on else ""
-    except OSError:
-        pass
-    where = "the focus below and %s in %s" % (limits, short(strategy)) if limits else "the focus below"
-    if has_ctx:
-        metrics = ""
-        try:
-            # HANDOFF frontmatter uses the same flat YAML subset as STRATEGY.md.
-            metrics = _ctx_strategy.Strategy(os.path.join(ctx_dir, "HANDOFF.md")).get("metrics")
-        except OSError:
-            pass
-        goal = ("metrics %s" % metrics) if metrics else \
-            "metrics is empty in HANDOFF.md, so confirm the goal ID (or hygiene) with the user"
-        out.append("- Goal: %s. Stay within %s." % (goal, where))
-    else:
-        out.append("- Goal: stay within %s." % where)
-    out += ["  " + clip(l) for l in focus]
-if has_ctx:
-    todo_label = short(os.path.join(ctx_dir, "TODO.md"))
-    opened, _ = _ctx_todo.scan(os.path.join(ctx_dir, "TODO.md"))
-    if opened:
-        # Drop the trailing link so only the task text remains.
-        nxt = re.sub(r"\s*→.*$", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", opened[0]))
-        out.append("- TODO: %d open in %s, next \"%s\". Add new work there before its first file edit."
-                   % (len(opened), todo_label, clip(nxt, 80)))
-    else:
-        out.append("- TODO: no open items in %s. Write the task there before the first file edit (one line is enough)."
-                   % todo_label)
-if lang_line:
-    out.append(lang_line)
-print("\n".join(out))
-PY
+
+if __name__ == "__main__":
+    sys.exit(main())

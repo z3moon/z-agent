@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Test skills/z-fix-fanout/scripts/fanout.sh (issue and task parsing, branch
-# validation, fanout.d drop-in hooks, prompt rendering, and mock herdr launch).
+# Test bin/z-fanout (issue and task parsing, branch validation, fanout.d/*.py
+# drop-in hooks, prompt rendering, and mock herdr/orca launch).
 #
 # Usage  tests/test_fanout.sh
 set -u
 BIN="${BIN:-$(cd "$(dirname "$(readlink -f "$0")")/../bin" && pwd)}"
 SRC="$(cd "$BIN/.." && pwd -P)"
-FANOUT="$SRC/skills/z-fix-fanout/scripts/fanout.sh"
+FANOUT="$BIN/z-fanout"
 S=$(mktemp -d /tmp/ctxtest.XXXX)
 S=$(cd "$S" && pwd -P)
 trap 'rm -rf "$S"' EXIT
@@ -63,7 +63,7 @@ run_fanout() {
       ORCA_WORKTREE_ID="${T_ORCA_WT:-}" \
       ORCA_CLI_COMMAND="${T_ORCA_CMD:-}" \
       Z_FANOUT_EXT_DIR="${T_EXT_DIR:-$S/no-ext}" \
-      bash "$FANOUT" "$@"
+      "$FANOUT" "$@"
   )
 }
 
@@ -86,30 +86,23 @@ else
 fi
 
 EXT=$S/ext
-mkdir -p "$EXT" "$EXT/05-dir.sh"
-cat >"$EXT/10-miss.sh" <<'EOF'
-ext_miss_issue() { return 1; }
-ext_miss_agent() { return 1; }
-FANOUT_ISSUE_RESOLVERS+=(ext_miss_issue)
-FANOUT_AGENT_SELECTORS+=(ext_miss_agent)
+mkdir -p "$EXT" "$EXT/05-dir.py"
+cat >"$EXT/10-miss.py" <<'EOF'
+ISSUE_RESOLVERS = [lambda url: None]
+AGENT_SELECTORS = [lambda: None]
 EOF
-cat >"$EXT/20-custom.sh" <<'EOF'
-ext_custom_issue() {
-  if [[ "$1" =~ tracker\.example\.com/T-([0-9]+) ]]; then
-    num="${BASH_REMATCH[1]}"
-    suffix="t"
-    trailer="Closes T-${BASH_REMATCH[1]}"
-    fetch="custom-cli view T-$num"
-    return 0
-  fi
-  return 1
-}
-ext_custom_agent() {
-  agent=(custom-agent --auto)
-  return 0
-}
-FANOUT_ISSUE_RESOLVERS+=(ext_custom_issue)
-FANOUT_AGENT_SELECTORS+=(ext_custom_agent)
+cat >"$EXT/20-custom.py" <<'EOF'
+import re
+
+def ext_custom_issue(url):
+    m = re.search(r"tracker\.example\.com/T-([0-9]+)", url)
+    if not m:
+        return None
+    n = m.group(1)
+    return {"num": n, "suffix": "t", "trailer": "Closes T-" + n, "fetch": "custom-cli view T-" + n}
+
+ISSUE_RESOLVERS = [ext_custom_issue]
+AGENT_SELECTORS = [lambda: ["custom-agent", "--auto"]]
 EOF
 out=$(T_EXT_DIR="$EXT" run_fanout --issue "https://tracker.example.com/T-99" --branch "zw/custom-fix-t99" --title "Custom ticket" --dry-run 2>&1); rc=$?
 if [ $rc -eq 0 ] && has "branch=zw/custom-fix-t99 agent=custom-agent trailer=Closes T-99" "$out"; then
@@ -119,9 +112,9 @@ else
 fi
 
 mkdir -p "$HOME/.config/z-agent/fanout.d"
-cp "$EXT/20-custom.sh" "$HOME/.config/z-agent/fanout.d/20-custom.sh"
+cp "$EXT/20-custom.py" "$HOME/.config/z-agent/fanout.d/20-custom.py"
 out=$(cd "$R" && env -i HOME="$HOME" PATH="$STUBS" HERDR_ENV=1 \
-  bash "$FANOUT" --issue "https://tracker.example.com/T-7" --branch "zw/default-dir-t7" --title "Default dir" --dry-run 2>&1); rc=$?
+  "$FANOUT" --issue "https://tracker.example.com/T-7" --branch "zw/default-dir-t7" --title "Default dir" --dry-run 2>&1); rc=$?
 if [ $rc -eq 0 ] && has "branch=zw/default-dir-t7 agent=custom-agent trailer=Closes T-7" "$out"; then
   ok "loads extensions from ~/.config/z-agent/fanout.d by default"
 else
@@ -298,9 +291,8 @@ fi
 
 EXT_BAD=$S/ext_bad
 mkdir -p "$EXT_BAD"
-cat >"$EXT_BAD/10-nofetch.sh" <<'EOF'
-ext_nofetch() { num="1"; suffix="x"; trailer=""; fetch=""; return 0; }
-FANOUT_ISSUE_RESOLVERS+=(ext_nofetch)
+cat >"$EXT_BAD/10-nofetch.py" <<'EOF'
+ISSUE_RESOLVERS = [lambda url: {"num": "1", "suffix": "x", "trailer": "", "fetch": ""}]
 EOF
 out=$(T_EXT_DIR="$EXT_BAD" run_fanout --issue "custom://1" --branch "zw/no-fetch-x1" --title "No fetch" --dry-run 2>&1); rc=$?
 if [ $rc -ne 0 ] && has "issue resolver did not set fetch" "$out"; then
@@ -346,7 +338,7 @@ else
 fi
 
 out=$(run_fanout --issue 2>&1); rc=$?
-if [ $rc -eq 2 ] && has "usage: fanout.sh" "$out"; then
+if [ $rc -eq 2 ] && has "usage: z-fanout" "$out"; then
   ok "exits 2 cleanly when a flag value is missing"
 else
   bad "missing flag value rc=$rc out=[$out]"

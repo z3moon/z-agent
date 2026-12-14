@@ -13,22 +13,26 @@ import glob
 import json
 import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
 
 BUILTIN_COMMANDS = (
-    r"\bgit(\s+(-[Cc]|--git-dir|--work-tree|--namespace)(\s+|=)(\S*\"[^\"]*\"\S*|\S*'[^']*'\S*|\S+)|\s+-\S+)*"
+    r"\bgit(?i:\.exe)?(\s+(-[Cc]|--git-dir|--work-tree|--namespace)(\s+|=)(\S*\"[^\"]*\"\S*|\S*'[^']*'\S*|\S+)|\s+-\S+)*"
     r"\s+(push|send-email|subtree\s+push)\b",
-    r"\bgh\s+pr\s+(create|merge|comment|review|close|edit|reopen|ready|lock|unlock)\b",
-    r"\bgh\s+issue\s+(create|comment|close|edit|reopen|delete|transfer|lock|unlock|pin|unpin|develop)\b",
-    r"\bgh\s+release\s+(create|edit|delete|upload)\b",
-    r"\bgh\s+(repo\s+(create|edit|delete|rename|archive|fork)|gist\s+(create|edit|delete)"
+    r"\bgh(?i:\.exe)?\s+pr\s+(create|merge|comment|review|close|edit|reopen|ready|lock|unlock)\b",
+    r"\bgh(?i:\.exe)?\s+issue\s+(create|comment|close|edit|reopen|delete|transfer|lock|unlock|pin|unpin|develop)\b",
+    r"\bgh(?i:\.exe)?\s+release\s+(create|edit|delete|upload)\b",
+    r"\bgh(?i:\.exe)?\s+(repo\s+(create|edit|delete|rename|archive|fork)|gist\s+(create|edit|delete)"
     r"|label\s+(create|edit|delete)|workflow\s+run|run\s+(rerun|cancel)|(secret|variable)\s+(set|delete))\b",
     # gh api switches to POST when given fields, so fields count as a write too.
-    r"\bgh\s+api\b[^;&|\n]*(\s(-X|--method)[=\s]*(POST|PUT|PATCH|DELETE)\b|\s(-[fF]|--field|--raw-field|--input)\b)",
+    r"\bgh(?i:\.exe)?\s+api\b[^;&|\n]*(\s(-X|--method)[=\s]*(POST|PUT|PATCH|DELETE)\b|\s(-[fF]|--field|--raw-field|--input)\b)",
 )
 
 
 def dropin_dir():
-    return os.path.join(os.path.expanduser("~"), ".config", "z-agent", "publish.d")
+    return os.path.join(_ctx_compat.home_dir(), ".config", "z-agent", "publish.d")
 
 
 def load_dropins():
@@ -71,7 +75,7 @@ def _call(tool, data):
         return None
     # Claude and Codex share tool_name / tool_input. MCP tools are mcp__<server>__<tool>.
     name, args = data.get("tool_name"), data.get("tool_input") or {}
-    if name == "Bash":
+    if name in ("Bash", "PowerShell"):
         return "shell", args.get("command")
     if isinstance(name, str) and name.startswith("mcp__") and "__" in name[5:]:
         server, tool_name = name[5:].split("__", 1)

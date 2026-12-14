@@ -561,7 +561,7 @@ if [ $rc_nsub -ne 0 ] && grep -q 'not a linked worktree' <<<"$out_nsub" \
 
 every=$(awk '/^## Every Session$/{on=1;next} on&&/^## /{exit} on' "$SRC/rules/agent_context.md")
 missing=""
-for tok in '~/.config/z-agent/.code/bin/' '`ctx-backlog`' '`ctx-backlog --all`' '`ctx-lessons`' '`ctx-workspace`' \
+for tok in '~/.config/z-agent/bin/' '`ctx-backlog`' '`ctx-backlog --all`' '`ctx-lessons`' '`ctx-workspace`' \
            '`ctx-save --backlog' '`ctx-backlog drop' '`ctx-save --lesson'; do
   grep -qF -- "$tok" <<<"$every" || missing="${missing:+$missing, }$tok"
 done

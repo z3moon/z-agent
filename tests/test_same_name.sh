@@ -484,7 +484,7 @@ kk_kill() {
   local d=$1 when=$2
   shift 2
   if [ "$when" = commit ]; then : >"$KK/kill.commit"; else printf 'TERM %s\n' "$when" >"$KK/kill.ln"; fi
-  (cd "$d" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY PATH="$KK/shim:$PATH" \
+  (cd "$d" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY CTX_INIT_KILL_BIND="$KK/kill.ln" PATH="$KK/shim:$PATH" \
     "$REAL_PY" -c 'import subprocess, sys; p = subprocess.Popen(sys.argv[1:], start_new_session=True); sys.exit(p.wait())' \
     "$KK/code/bin/ctx-start" "$@" >/dev/null 2>&1)
   krc=$?

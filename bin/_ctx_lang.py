@@ -11,6 +11,9 @@ import re
 import sys
 import unicodedata
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+
 KEYS = ("reply_language", "context_language")
 PUBLISH_KEY = "publish_confirm"
 PUBLISH_VALUES = ("off", "ask", "force_ask", "deny")
@@ -52,15 +55,12 @@ def global_path():
     """Return the global config file path, honoring Z_AGENT_CONFIG for tests."""
     override = os.environ.get("Z_AGENT_CONFIG")
     if override:
-        return os.path.expanduser(override)
-    return os.path.join(os.path.expanduser("~"), ".config", "z-agent", "config.json")
+        return _ctx_compat.expand_user(override)
+    return os.path.join(_ctx_compat.home_dir(), ".config", "z-agent", "config.json")
 
 
 def short_path(path):
-    home = os.path.expanduser("~")
-    if path == home or path.startswith(home + os.sep):
-        return "~" + path[len(home):]
-    return path
+    return _ctx_compat.short_path(path)
 
 
 def normalize(raw):
@@ -137,11 +137,11 @@ def read_json_strict(path, allow_symlink=False):
     """Read a JSON object from path, returning {} if absent and raising ValueError on links or bad JSON."""
     if not os.path.lexists(path):
         return {}
-    if os.path.islink(path):
+    if _ctx_compat.is_link(path):
         if not allow_symlink:
             raise ValueError("config path is a symlink (%s); leaving untouched" % short_path(path))
         if not os.path.exists(path):
-            raise ValueError("config path is a broken symlink (%s -> %s)" % (short_path(path), os.readlink(path)))
+            raise ValueError("config path is a broken symlink (%s -> %s)" % (short_path(path), _ctx_compat.read_link(path)))
     if not os.path.isfile(path):
         raise ValueError("config path is not a regular file (%s)" % short_path(path))
     with open(path, encoding="utf-8-sig") as f:
@@ -193,12 +193,12 @@ def write_json_atomic(path, data, sweep=False):
         mode = os.stat(path).st_mode & 0o7777
     tmp = "%s.%d.tmp" % (path, os.getpid())
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
             f.write("\n")
-        if mode is not None:
+        if mode is not None and not _ctx_compat.IS_WINDOWS:
             os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        _ctx_compat.atomic_replace(tmp, path)
     except BaseException:
         try:
             if os.path.exists(tmp):

@@ -23,7 +23,7 @@ mkrepo() { git init -q -b main "$1" && git -C "$1" commit -q --allow-empty -m in
 data_status() { git -C "$Z_AGENT_CONTEXT" status --porcelain; }
 last_msg() { git -C "$Z_AGENT_CONTEXT" log -1 --format=%s; }
 
-name_of() { bash -c 'source "$1/_ctx-lib.sh" && ctx_path_workspace "$2"' _ "$BIN" "$1" 2>"$S/name.err"; }
+name_of() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import _ctx_core; p = _ctx_core.load_paths(quiet_overrides=True); print(_ctx_core.path_workspace(sys.argv[2], p.ws_root))' "$BIN" "$1" 2>"$S/name.err"; }
 check_name() {
   local got
   got=$(name_of "$1")

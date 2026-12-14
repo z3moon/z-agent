@@ -369,7 +369,7 @@ else bad "save -- dash msg rc=$rc msg=$msg $out"; fi
 # HANDOFF frontmatter writers keep CRLF and reject unclosed frontmatter.
 CRLF_H="$S1_DIR/HANDOFF.md"
 printf -- '---\r\nbranch: s1\r\nstatus: active\r\nupdated: 2000-01-01\r\n---\r\nbody line\r\n' > "$CRLF_H"
-out=$(bash -c 'source "$1/_ctx-lib.sh" && ctx_fm_set "$2" updated 2026-11-23' _ "$BIN" "$CRLF_H" 2>&1); rc=$?
+out=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import _ctx_core; p = _ctx_core.load_paths(quiet_overrides=True); _ctx_core.fm_set(sys.argv[2], "updated", "2026-11-23", p.data)' "$BIN" "$CRLF_H" 2>&1); rc=$?
 cr_lines=$(grep -c $'\r' "$CRLF_H" || true)
 tot_lines=$(wc -l < "$CRLF_H" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$cr_lines" = "$tot_lines" ] && [ "$tot_lines" = 6 ] \
@@ -387,7 +387,7 @@ else bad "ctx-session CRLF rc=$rc cr=$cr_lines/$tot_lines $out"; fi
 
 UNCLOSED="$S/unclosed.md"
 printf -- '---\nbranch: x\nstatus: active\n' > "$UNCLOSED"
-out=$(bash -c 'source "$1/_ctx-lib.sh" && ctx_fm_set "$2" updated 2026-11-23' _ "$BIN" "$UNCLOSED" 2>&1); rc=$?
+out=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import _ctx_core; p = _ctx_core.load_paths(quiet_overrides=True); _ctx_core.fm_set(sys.argv[2], "updated", "2026-11-23", p.data)' "$BIN" "$UNCLOSED" 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -q 'unclosed frontmatter' <<<"$out"; then
   ok "ctx_fm_set rejects unclosed frontmatter"
 else bad "ctx_fm_set unclosed rc=$rc $out"; fi

@@ -10,7 +10,7 @@ description: >-
 
 Archiving moves the context into `_archive/` and, for a linked worktree, detaches the checkout from git and cleans up the local branch.
 Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because archiving is hard to undo, run it only when the user asks.
-`~/.config/z-agent/.code` is a symlink to the installed z-agent clone. Run the paths below verbatim.
+`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
 
 ## Target
 
@@ -33,7 +33,7 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
 1. Save any context edits made in this session. In dir mode, pass `--topic <topic>`.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-save "<summary>"
+   ~/.config/z-agent/bin/ctx-save "<summary>"
    ```
 
 2. When archiving as `--merged`, the context's `history/` must contain a valid `## ★ Impact:` entry (colon required, with valid `KR`, `Change`, and `Evidence` fields); otherwise `ctx-archive` stops before moving anything.
@@ -42,8 +42,8 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
 3. Run `ctx-archive`. Pass `--keep-worktree` (worktree only) if there is a reason to keep the checkout attached.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-archive <branch_dir> --merged|--abandoned     # worktree
-   ~/.config/z-agent/.code/bin/ctx-archive --topic <topic> --merged|--abandoned  # dir-mode topic
+   ~/.config/z-agent/bin/ctx-archive <branch_dir> --merged|--abandoned     # worktree
+   ~/.config/z-agent/bin/ctx-archive --topic <topic> --merged|--abandoned  # dir-mode topic
    ```
 
 4. The script handles branch and tracking-ref cleanup, uncommitted-change guards, and protection of the main checkout and main branches. If it stops, it has changed nothing (a failed commit is undone too). Relay the reason to the user, rerun once it is fixed, and never bypass it.
@@ -54,7 +54,7 @@ Detaching is `ctx-archive`'s default behavior and needs no extra flag. Because a
 
 - **Never delete the worktree directory.** A session running inside it would break immediately. Archiving is done once it disappears from `git worktree list` and the branch is cleaned up.
   Reclaiming disk space is the user's decision outside the session; do not suggest it proactively.
-- If you later need to edit the archived context, commit it with `~/.config/z-agent/.code/bin/ctx-save --archived <workspace>/<name>`, where `<name>` is from `_archive/<name>` in `ctx-archive` output.
+- If you later need to edit the archived context, commit it with `~/.config/z-agent/bin/ctx-save --archived <workspace>/<name>`, where `<name>` is from `_archive/<name>` in `ctx-archive` output.
 - With `--keep-worktree`, the next session in that checkout asks before starting a fresh context (`ctx-start: confirm starting fresh`).
 - To continue the work later, restore the context with `/z-ctx-restore` rather than starting fresh.
 - Once this session's context is archived, the session has no active context (end the rest of this turn's replies with `z-agent: off` if a `[z-agent turn]` reminder is active). Only `ctx-save --archived` applies until, in dir mode, the user binds a new topic with `/z-ctx-on <topic>` (other `ctx-*` commands would auto-pick a sole remaining topic if one exists).

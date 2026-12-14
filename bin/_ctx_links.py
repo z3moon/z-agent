@@ -4,18 +4,15 @@ Shared by _ctx-lib.sh, ctx-init, ctx-hook, ctx-remind, ctx-start, ctx-status, ct
 Bindings live in ~/.local/state/z-agent/links.json (machine-local state, never committed).
 Linked worktrees also get a .z-context shortcut symlink, listed in info/exclude, that nothing reads back.
 """
-import errno
-import fcntl
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
-import time
 import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
 import _ctx_lang  # noqa: E402
 import _ctx_strategy  # noqa: E402
 
@@ -25,7 +22,7 @@ SHORTCUT = ".z-context"
 
 
 def state_dir():
-    return os.path.join(os.path.expanduser("~"), ".local", "state", "z-agent")
+    return os.path.join(_ctx_compat.home_dir(), ".local", "state", "z-agent")
 
 
 def registry_path():
@@ -38,26 +35,19 @@ def lock_path():
 
 def canon(path):
     """Return NFC-normalized realpath after expanding ~."""
-    return unicodedata.normalize("NFC", os.path.realpath(os.path.expanduser(path)))
+    return _ctx_compat.canon_path(path)
+
+
+def _key(path):
+    return _ctx_compat.path_key(path)
 
 
 def _lock_file(path=None):
     lp = os.path.join(os.path.dirname(path), "links.lock") if path else lock_path()
-    os.makedirs(os.path.dirname(lp), exist_ok=True)
-    fh = open(lp, "w", encoding="utf-8")
-    deadline = time.time() + 10.0
-    while True:
-        try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fh
-        except OSError as e:
-            if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
-                fh.close()
-                raise
-            if time.time() > deadline:
-                fh.close()
-                raise RuntimeError("timed out waiting for %s" % _ctx_lang.short_path(lp))
-            time.sleep(0.05)
+    try:
+        return _ctx_compat.acquire_lock(lp, timeout=10.0, poll=0.05)
+    except TimeoutError as e:
+        raise RuntimeError(str(e)) from e
 
 
 def _worktree_git_dir(root):
@@ -149,6 +139,12 @@ def lookup_binding(links, root, mode=None):
         return None
     root_c = canon(root)
     entry = links.get(root_c)
+    if entry is None and _ctx_compat.IS_WINDOWS:
+        root_k = _key(root_c)
+        for k, val in links.items():
+            if _key(k) == root_k:
+                entry = val
+                break
     if entry is not None and (mode is None or entry.get("mode") == mode) and is_live(root_c, entry):
         return entry
     if mode in (None, "worktree"):
@@ -171,13 +167,14 @@ def has_ancestor_binding(start_dir, mode=None, path=None):
     links = load_links_quiet(mode=mode, path=path)
     if not links:
         return False
+    by_key = {_key(k): v for k, v in links.items()} if _ctx_compat.IS_WINDOWS else links
     p = canon(start_dir)
     while True:
         parent = os.path.dirname(p)
         if parent == p:
             return False
         p = parent
-        entry = links.get(p)
+        entry = by_key.get(_key(p) if _ctx_compat.IS_WINDOWS else p)
         if entry and is_live(p, entry) and os.path.isdir(entry["target"]):
             return True
 
@@ -213,9 +210,10 @@ def set_binding(root, mode, workspace, target, path=None):
     try:
         data = _load_strict_registry(p)
         links = data["links"]
+        root_k = _key(root_c)
         stale_keys = [
             k for k, v in links.items()
-            if (k != root_c and unicodedata.normalize("NFC", k) == root_c)
+            if (k != root_c and _key(k) == root_k)
             or (mode == "worktree" and "git_id" in entry and k != root_c
                 and isinstance(v, dict) and v.get("mode") == "worktree"
                 and v.get("git_id") == entry["git_id"] and not os.path.isdir(k))
@@ -228,7 +226,7 @@ def set_binding(root, mode, workspace, target, path=None):
         _ctx_lang.write_json_atomic(p, data, sweep=True)
         return True
     finally:
-        lk.close()
+        _ctx_compat.release_lock(lk)
 
 
 def rekey_moved(root, workspace, target, path=None):
@@ -238,10 +236,14 @@ def rekey_moved(root, workspace, target, path=None):
     if not links:
         return False
     root_c = canon(root)
-    if root_c in links and is_live(root_c, links[root_c]):
+    existing = links.get(root_c)
+    if existing is None and _ctx_compat.IS_WINDOWS:
+        root_k = _key(root_c)
+        existing = next((v for k, v in links.items() if _key(k) == root_k), None)
+    if existing is not None and is_live(root_c, existing):
         return False
     entry = lookup_binding(links, root_c, mode="worktree")
-    if not entry or canon(entry["target"]) != canon(target):
+    if not entry or not _ctx_compat.same_path(entry["target"], target):
         return False
     return set_binding(root_c, "worktree", workspace or entry.get("workspace", ""), target, path=p)
 
@@ -250,6 +252,7 @@ def remove_binding(root, mode=None, path=None):
     """Remove a binding (optionally matching mode) and return its previous target, or ''."""
     p = path or registry_path()
     root_c = canon(root)
+    root_k = _key(root_c)
     lk = _lock_file(path=p)
     try:
         if not os.path.lexists(p):
@@ -258,7 +261,7 @@ def remove_binding(root, mode=None, path=None):
         links = data["links"]
         removed = None
         for k in list(links.keys()):
-            if unicodedata.normalize("NFC", k) != root_c:
+            if _key(k) != root_k:
                 continue
             val = links[k]
             if mode is not None and (not isinstance(val, dict) or val.get("mode") != mode):
@@ -286,7 +289,7 @@ def remove_binding(root, mode=None, path=None):
             return removed["target"]
         return ""
     finally:
-        lk.close()
+        _ctx_compat.release_lock(lk)
 
 
 def inspect_registry(path=None):
@@ -336,10 +339,11 @@ def _match_targets(only):
     for p in only:
         if not p:
             continue
-        wanted.add(unicodedata.normalize("NFC", p))
-        exp = os.path.expanduser(p)
-        wanted.add(unicodedata.normalize("NFC", os.path.abspath(exp)))
-        wanted.add(canon(p))
+        norm = lambda s: os.path.normcase(s) if _ctx_compat.IS_WINDOWS else s
+        wanted.add(norm(unicodedata.normalize("NFC", p)))
+        exp = _ctx_compat.expand_user(p)
+        wanted.add(norm(unicodedata.normalize("NFC", os.path.abspath(exp))))
+        wanted.add(_key(p))
     return wanted
 
 
@@ -355,7 +359,8 @@ def prune_bindings(path=None, only=None):
         links = data["links"]
         pruned = []
         for key in sorted(list(links.keys())):
-            if wanted is not None and unicodedata.normalize("NFC", key) not in wanted:
+            cmp_key = os.path.normcase(unicodedata.normalize("NFC", key)) if _ctx_compat.IS_WINDOWS else unicodedata.normalize("NFC", key)
+            if wanted is not None and cmp_key not in wanted:
                 continue
             val = links[key]
             raw_m = val.get("mode", "") if isinstance(val, dict) else ""
@@ -388,7 +393,7 @@ def prune_bindings(path=None, only=None):
                     _ctx_lang.write_json_atomic(p, data, sweep=True)
         return pruned
     finally:
-        lk.close()
+        _ctx_compat.release_lock(lk)
 
 
 def _read_handoff_meta(handoff_path, local_host):
@@ -451,7 +456,7 @@ def _branch_state(ws_dir, branch):
         return ""
     if not isinstance(repo, str) or not repo:
         return ""
-    repo_exp = os.path.expanduser(repo)
+    repo_exp = _ctx_compat.expand_user(repo)
     if not os.path.isdir(repo_exp):
         return ""
     cmd = (["git", "-C", repo_exp] if os.path.exists(os.path.join(repo_exp, ".git"))
@@ -467,7 +472,7 @@ def stale_report(path=None):
     if os.path.lexists(p):
         _load_strict_registry(p)
     links, stale, warns = inspect_registry(path=p)
-    local_host = socket.gethostname()
+    local_host = _ctx_compat.host_name()
     out = ["WARN: %s" % w for w in warns]
     for key, m, target, reason in stale:
         ws = links.get(key, {}).get("workspace", "") or os.path.basename(
@@ -557,22 +562,22 @@ def find_legacy_symlinks(ws_root):
             continue
         if not isinstance(owner, str) or not owner:
             continue
-        owner_exp = os.path.expanduser(owner)
+        owner_exp = _ctx_compat.expand_user(owner)
         if not os.path.isdir(owner_exp):
             continue
         ws_real = canon(ws_dir)
         dir_link = os.path.join(owner_exp, ".agent-context")
-        if os.path.islink(dir_link) and os.path.isdir(dir_link) and canon(dir_link) == ws_real:
+        if _ctx_compat.is_link(dir_link) and os.path.isdir(dir_link) and _ctx_compat.same_path(dir_link, ws_real):
             root_c = canon(owner_exp)
             if root_c not in seen:
                 seen.add(root_c)
                 found.append((root_c, "dir", ws, ws_real, dir_link))
         for wt in _list_repo_worktrees(owner_exp):
             wt_link = os.path.join(wt, ".agent-context")
-            if not (os.path.islink(wt_link) and os.path.isdir(wt_link)):
+            if not (_ctx_compat.is_link(wt_link) and os.path.isdir(wt_link)):
                 continue
             target_c = canon(wt_link)
-            if os.path.dirname(target_c) == ws_real and os.path.isfile(os.path.join(target_c, "HANDOFF.md")):
+            if _ctx_compat.same_path(os.path.dirname(target_c), ws_real) and os.path.isfile(os.path.join(target_c, "HANDOFF.md")):
                 root_c = canon(wt)
                 if root_c not in seen:
                     seen.add(root_c)
@@ -588,21 +593,22 @@ def migrate_legacy(ws_root, path=None):
     results = []
     for root_c, mode, ws, target_c, link_path in items:
         existing = lookup_binding(existing_links, root_c, mode=mode)
-        if existing and os.path.isdir(existing["target"]) and canon(existing["target"]) != target_c:
+        if existing and os.path.isdir(existing["target"]) and not _ctx_compat.same_path(existing["target"], target_c):
             results.append(("SKIP", root_c, mode, ws, target_c, existing["target"]))
             continue
         set_binding(root_c, mode, ws, target_c, path=p)
-        os.unlink(link_path)
+        _ctx_compat.remove_link(link_path)
         results.append(("OK", root_c, mode, ws, target_c, ""))
     return results
 
 
 def _is_our_shortcut(link, ws_root):
-    if not os.path.islink(link):
+    if not _ctx_compat.is_link(link):
         return False
-    t = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
-    roots = (os.path.normpath(ws_root), canon(ws_root))
-    if any(p.startswith(r + os.sep) for p in (t, canon(t)) for r in roots):
+    t = os.path.normpath(os.path.join(os.path.dirname(link), _ctx_compat.read_link(link)))
+    norm = lambda s: os.path.normcase(s) if _ctx_compat.IS_WINDOWS else s
+    roots = (norm(os.path.normpath(ws_root)), _key(ws_root))
+    if any(p.startswith(r + os.sep) for p in (norm(t), _key(t)) for r in roots):
         return True
     # A dangling .../workspaces/<ws>/<name> link is ours from before the context repo moved.
     parts = t.split(os.sep)
@@ -623,14 +629,14 @@ def _exclude_shortcut(root):
     if "/" + SHORTCUT in lines or SHORTCUT in lines:
         return
     os.makedirs(os.path.dirname(ex), exist_ok=True)
-    with open(ex, "a", encoding="utf-8") as f:
+    with open(ex, "a", encoding="utf-8", newline="\n") as f:
         f.write(("\n" if content and not content.endswith("\n") else "") + "/" + SHORTCUT + "\n")
 
 
 def ensure_shortcut(root, target, ws_root):
     """Point root/.z-context at target unless the path belongs to the user. Returns a warning or ''."""
     link = os.path.join(root, SHORTCUT)
-    if os.path.islink(link) and os.readlink(link) == target:
+    if _ctx_compat.is_link(link) and _ctx_compat.read_link(link) == target:
         _exclude_shortcut(root)
         return ""
     if os.path.lexists(link) and not _is_our_shortcut(link, ws_root):
@@ -641,15 +647,7 @@ def ensure_shortcut(root, target, ws_root):
         return "%s is tracked by git, so no shortcut was created." % _ctx_lang.short_path(link)
     # Exclude first so the link never shows up as untracked.
     _exclude_shortcut(root)
-    tmp = "%s.%d.tmp" % (link, os.getpid())
-    if os.path.lexists(tmp):
-        os.unlink(tmp)
-    os.symlink(target, tmp)
-    try:
-        os.replace(tmp, link)
-    except OSError:
-        os.unlink(tmp)
-        raise
+    _ctx_compat.replace_symlink(target, link, is_dir=True)
     return ""
 
 
@@ -658,12 +656,13 @@ def remove_shortcut(root, ws_root):
     link = os.path.join(root, SHORTCUT)
     if not _is_our_shortcut(link, ws_root):
         return ""
-    old = os.readlink(link)
-    os.unlink(link)
+    old = _ctx_compat.read_link(link)
+    _ctx_compat.remove_link(link)
     return old
 
 
 def _cli(argv):
+    _ctx_compat.ensure_utf8_stdio()
     cmd = argv[0] if argv else ""
     args = argv[1:]
     if cmd == "check" and not args:

@@ -1,16 +1,40 @@
-#!/usr/bin/env bash
-# Evaluate and print workspace lessons for the current worktree or directory without modifying files.
-#
-# Usage  ctx-lessons [--ref REV] [--topic <topic>]   (default ref is HEAD)
-set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Evaluate and print workspace lessons for the current worktree or directory without modifying files.
 
-ctx_take_topic "$@"
-set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"}
-ctx_resolve_ws "$CTX_TOPIC_ARG"
-out="$(python3 "$CTX_BIN/_ctx_lessons.py" render "$CTX_WS_DIR/_lessons" "$CTX_CHECKOUT" "$@")"
-if [ -n "$out" ]; then
-  printf '%s\n' "$out"
-else
-  echo "(no lessons: $CTX_WS_DIR/_lessons)"
-fi
+Usage  ctx-lessons [--ref REV] [--topic <topic>]   (default ref is HEAD)
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+import _ctx_lessons  # noqa: E402
+
+
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths()
+    topic, rest = _ctx_core.take_topic(argv)
+    ref = "HEAD"
+    if "--ref" in rest:
+        i = rest.index("--ref")
+        if i + 1 >= len(rest):
+            sys.exit(_ctx_lessons.__doc__.strip())
+        ref = rest[i + 1]
+        del rest[i:i + 2]
+    if rest:
+        sys.exit(_ctx_lessons.__doc__.strip())
+    res = _ctx_core.resolve_ws(paths, topic_arg=topic)
+    lessons_dir = os.path.join(res.ws_dir, "_lessons")
+    label = "/".join(os.path.normpath(lessons_dir).split(os.sep)[-3:])
+    out = _ctx_lessons.render(_ctx_lessons.load(lessons_dir, res.checkout, ref), label, ref, res.checkout)
+    if out:
+        sys.stdout.write(out)
+    else:
+        print("(no lessons: %s)" % lessons_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

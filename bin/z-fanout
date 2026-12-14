@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Create one child worktree workspace for an issue and launch a coding agent in it.
+
+Run from the parent workspace checkout.
+
+Usage
+  z-fanout --issue <url> --branch <zw/slug-iN> --title <text> [--task <text>] [--dry-run]
+  z-fanout --task <text> --branch <zw/slug> --title <text> [--dry-run]
+
+Drop-in Python modules in ~/.config/z-agent/fanout.d/*.py (or Z_FANOUT_EXT_DIR) can
+define ISSUE_RESOLVERS (list of fn(issue_url) -> dict | None with keys num, suffix,
+trailer, fetch) and AGENT_SELECTORS (list of fn() -> list[str] | None).
+"""
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+
+_GH_ISSUE_RE = re.compile(
+    r"(^|//)github\.com/[^/\s]+/[^/\s]+/issues/([0-9]+)(/|[?#][^\s]*)?$"
+)
+_BRANCH_HEAD_RE = re.compile(r"^zw/[a-z0-9]+(-[a-z0-9]+)*$")
+
+
+def die(msg):
+    sys.stderr.write("fix-fanout: %s\n" % msg)
+    sys.exit(1)
+
+
+def usage():
+    sys.stderr.write(
+        "usage: z-fanout (--issue <url> [--task <text>] | --task <text>) "
+        "--branch <name> --title <text> [--dry-run]\n"
+    )
+    sys.exit(2)
+
+
+def quote_for_shell(words):
+    """Format an argv list for the interactive shell the mux backend types into."""
+    if not _ctx_compat.IS_WINDOWS:
+        return " ".join("'" + w.replace("'", "'\\''") + "'" for w in words)
+    parts = []
+    for idx, w in enumerate(words):
+        if idx == 0 and re.fullmatch(r"[A-Za-z0-9._-]+", w):
+            parts.append(w)
+        elif idx == 0:
+            parts.append("& '" + w.replace("'", "''") + "'")
+        else:
+            parts.append("'" + w.replace("'", "''") + "'")
+    return " ".join(parts)
+
+
+def load_extensions():
+    ext_dir = os.environ.get("Z_FANOUT_EXT_DIR") or os.path.join(
+        _ctx_compat.home_dir(), ".config", "z-agent", "fanout.d"
+    )
+    resolvers = []
+    selectors = []
+    if not os.path.isdir(ext_dir):
+        return resolvers, selectors
+    for name in sorted(os.listdir(ext_dir)):
+        if not name.endswith(".py"):
+            continue
+        path = os.path.join(ext_dir, name)
+        if not os.path.isfile(path):
+            continue
+        spec = importlib.util.spec_from_file_location("z_fanout_ext_" + name[:-3], path)
+        if not spec or not spec.loader:
+            continue
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        resolvers.extend(getattr(mod, "ISSUE_RESOLVERS", ()))
+        selectors.extend(getattr(mod, "AGENT_SELECTORS", ()))
+    return resolvers, selectors
+
+
+def _run_json_cmd(cmd, label):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        die("%s failed (error above)" % label)
+    try:
+        return json.loads(p.stdout)
+    except ValueError as e:
+        die("%s returned invalid JSON (%s): %s" % (label, e, p.stdout.strip()))
+
+
+def _herdr_create(branch, base):
+    ws_id = os.environ.get("HERDR_WORKSPACE_ID", "")
+    if not ws_id:
+        die("HERDR_WORKSPACE_ID is not set")
+    data = _run_json_cmd(["herdr", "worktree", "list", "--workspace", ws_id], "herdr worktree list")
+    src = (data.get("result") or {}).get("source") or {}
+    ws = src.get("source_workspace_id") or ""
+    if not ws:
+        path = src.get("source_checkout_path") or ""
+        if not path:
+            die("herdr reported no primary checkout: %s" % json.dumps(data))
+        sys.stderr.write("fix-fanout: opening %s in herdr to hold the child\n" % path)
+        created = _run_json_cmd(
+            ["herdr", "workspace", "create", "--cwd", path, "--no-focus"],
+            "herdr workspace create",
+        )
+        ws = ((created.get("result") or {}).get("workspace") or {}).get("workspace_id") or ""
+        if not ws:
+            die("herdr returned no workspace: %s" % json.dumps(created))
+    res = _run_json_cmd(
+        ["herdr", "worktree", "create", "--workspace", ws, "--branch", branch, "--base", base, "--no-focus"],
+        "herdr worktree create",
+    )
+    wt = ((res.get("result") or {}).get("worktree") or {}).get("path") or ""
+    pane = ((res.get("result") or {}).get("root_pane") or {}).get("pane_id") or ""
+    if not pane:
+        die("herdr returned no root pane: %s" % json.dumps(res))
+    return wt, lambda cmd_line: _herdr_launch(pane, cmd_line)
+
+
+def _herdr_launch(pane, cmd_line):
+    p = subprocess.run(["herdr", "pane", "run", pane, cmd_line], stdout=subprocess.DEVNULL)
+    if p.returncode != 0:
+        die("herdr pane run failed (error above)")
+
+
+def _orca_bin():
+    override = os.environ.get("ORCA_CLI_COMMAND", "")
+    if override:
+        return override
+    if not _ctx_compat.IS_WINDOWS and shutil.which("orca") == "/usr/bin/orca" and shutil.which("orca-ide"):
+        return "orca-ide"
+    return "orca"
+
+
+def _orca_create(branch, base):
+    orca = _orca_bin()
+    res = _run_json_cmd(
+        [
+            orca, "worktree", "create",
+            "--name", branch.replace("/", "-"),
+            "--branch", branch,
+            "--base-branch", base,
+            "--parent-worktree", "current",
+            "--setup", "inherit",
+            "--json",
+        ],
+        "orca worktree create",
+    )
+    wt_info = (res.get("result") or {}).get("worktree") or {}
+    wt = wt_info.get("path") or ""
+    if not wt_info.get("parentWorktreeId"):
+        sys.stderr.write("fix-fanout: warning, orca did not record a parent worktree\n")
+    return wt, lambda cmd_line: _orca_launch(orca, wt, cmd_line)
+
+
+def _orca_launch(orca, wt, cmd_line):
+    p = subprocess.run(
+        [orca, "terminal", "create", "--worktree", "path:" + wt, "--title", "fix-fanout", "--command", cmd_line, "--json"],
+        stdout=subprocess.DEVNULL,
+    )
+    if p.returncode != 0:
+        die("orca terminal create failed (error above)")
+
+
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    issue = ""
+    task = ""
+    branch = ""
+    title = ""
+    dry_run = False
+
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--issue":
+            if i + 1 >= len(argv):
+                usage()
+            issue = argv[i + 1]
+            i += 2
+        elif a == "--task":
+            if i + 1 >= len(argv):
+                usage()
+            task = argv[i + 1]
+            i += 2
+        elif a == "--branch":
+            if i + 1 >= len(argv):
+                usage()
+            branch = argv[i + 1]
+            i += 2
+        elif a == "--title":
+            if i + 1 >= len(argv):
+                usage()
+            title = argv[i + 1]
+            i += 2
+        elif a == "--dry-run":
+            dry_run = True
+            i += 1
+        else:
+            sys.stderr.write("unknown argument: %s\n" % a)
+            return 2
+
+    if not ((issue or task) and branch and title):
+        usage()
+
+    resolvers, selectors = load_extensions()
+
+    num, suffix, trailer, fetch = "", "", "", ""
+    if not issue:
+        fetch = (
+            "This task was provided as plain text without an issue link. "
+            "The `Original Task` section at the end of this file is the source text, "
+            'and "issue" below refers to this task.'
+        )
+    else:
+        m = _GH_ISSUE_RE.search(issue)
+        if m:
+            num = m.group(2)
+            suffix = "i"
+            trailer = "Fixes #" + num
+            fetch = "`gh issue view %s --comments`" % issue
+        else:
+            resolved = None
+            for fn in resolvers:
+                r = fn(issue)
+                if r:
+                    resolved = r
+                    break
+            if not resolved:
+                die("unsupported issue link: %s" % issue)
+            num = str(resolved.get("num", ""))
+            suffix = str(resolved.get("suffix", ""))
+            trailer = str(resolved.get("trailer", ""))
+            fetch = str(resolved.get("fetch", ""))
+            if not fetch:
+                die("issue resolver did not set fetch for: %s" % issue)
+
+    tail = "-%s%s" % (suffix, num) if (suffix or num) else ""
+    task_header = "Original Task"
+    if issue and task:
+        task_header = "Additional User Instructions"
+        fetch = "%s. Also follow the `%s` section at the end of this file, which takes precedence over the issue body." % (
+            fetch, task_header
+        )
+
+    if tail:
+        if not branch.endswith(tail):
+            die("branch must look like zw/<kebab-slug>%s, got %s" % (tail, branch))
+        branch_head = branch[:-len(tail)]
+    else:
+        branch_head = branch
+    if not _BRANCH_HEAD_RE.match(branch_head):
+        die("branch must look like zw/<kebab-slug>%s, got %s" % (tail, branch))
+
+    if trailer:
+        trailer_rule = "Use `%s` as the commit trailer." % trailer
+    elif issue:
+        trailer_rule = "No commit trailer is required for this issue."
+    else:
+        trailer_rule = "No linked issue, so do not add a bug trailer."
+
+    code_dir = _ctx_compat.canon_path(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    core_path = os.path.join(code_dir, "prompts", "task-core.md")
+    child_tpl = os.path.join(code_dir, "skills", "z-fix-fanout", "child_prompt.md")
+    if not os.path.isfile(core_path):
+        die("missing %s" % core_path)
+    if not os.path.isfile(child_tpl):
+        die("missing %s" % child_tpl)
+
+    if _ctx_core.run_git(["rev-parse", "--show-toplevel"]).returncode != 0:
+        die("not inside a git checkout")
+    if _ctx_core.run_git(["show-ref", "--verify", "--quiet", "refs/heads/" + branch]).returncode == 0:
+        die("branch already exists: %s" % branch)
+    p_oh = _ctx_core.run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    base = p_oh.stdout.strip() if p_oh.returncode == 0 and p_oh.stdout.strip() else "origin/main"
+    if base.startswith("origin/"):
+        base = base[len("origin/"):]
+    if _ctx_core.run_git(["show-ref", "--verify", "--quiet", "refs/heads/" + base]).returncode != 0:
+        die("local base branch missing: %s" % base)
+
+    agent = []
+    for fn in selectors:
+        picked = fn()
+        if picked:
+            agent = list(picked)
+            break
+    if not agent:
+        if shutil.which("claude"):
+            agent = ["claude", "--dangerously-skip-permissions"]
+        elif shutil.which("codex"):
+            agent = ["codex", "--dangerously-bypass-approvals-and-sandbox"]
+        else:
+            die("no agent found (claude, codex)")
+
+    if os.environ.get("HERDR_ENV") == "1":
+        mux = "herdr"
+    elif any(os.environ.get(k) for k in ("ORCA_WORKTREE_ID", "ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY")):
+        mux = "orca"
+    else:
+        die("not running inside herdr or orca")
+
+    agent_name = os.path.basename(agent[0])
+    print("mux=%s base=%s branch=%s agent=%s trailer=%s" % (mux, base, branch, agent_name, trailer or "none"))
+    if dry_run:
+        print("dry-run, nothing created")
+        return 0
+
+    wt, launch = _herdr_create(branch, base) if mux == "herdr" else _orca_create(branch, base)
+    if not wt or not os.path.isdir(wt):
+        die("backend did not report a worktree path")
+    wt = os.path.normpath(wt)
+    cur_br = _ctx_core.run_git(["branch", "--show-current"], cwd=wt).stdout.strip()
+    if cur_br != branch:
+        die("worktree %s is not on %s (the backend may have renamed it)" % (wt, branch))
+    if _ctx_core.run_git(["rev-parse", "--abbrev-ref", "@{upstream}"], cwd=wt).returncode == 0:
+        die("%s unexpectedly has an upstream" % branch)
+
+    git_dir = os.path.normpath(_ctx_core.run_git(["rev-parse", "--absolute-git-dir"], cwd=wt, check=True).stdout.strip())
+    prompt_file = os.path.join(git_dir, "fix-fanout-prompt.md")
+
+    mapping = {
+        "ISSUE_URL": issue or "Text task",
+        "TITLE": title,
+        "WT": wt,
+        "BRANCH": branch,
+        "BASE": base,
+        "FETCH": fetch,
+        "TRAILER_RULE": trailer_rule,
+    }
+    with open(child_tpl, encoding="utf-8") as f:
+        tpl_text = f.read()
+    # Single-pass replacement so braces in one value are not expanded by later fields.
+    rendered = re.sub(r"\{([A-Z_]+)\}", lambda m: mapping.get(m.group(1), m.group(0)), tpl_text)
+    with open(core_path, encoding="utf-8") as f:
+        core_text = f.read()
+    rendered += "\n" + core_text
+    if task:
+        rendered += "\n## %s\n\n%s\n" % (task_header, task)
+    _ctx_compat.write_text_lf(prompt_file, rendered)
+
+    instruction = (
+        "Instructions from the fix-fanout parent session. "
+        "Read this file first and follow it from start to finish: %s" % prompt_file
+    )
+    launch(quote_for_shell(agent + [instruction]))
+    print("launched: %s" % wt)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

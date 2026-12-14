@@ -29,7 +29,7 @@ Three input modes are supported:
 1. **Read issues**
    - Link mode: read the title and body of each link.
      - GitHub (`github.com/<owner>/<repo>/issues/N`): `gh issue view <url>`.
-     - Custom trackers enabled through `~/.config/z-agent/fanout.d/*.sh`: follow the companion rule or tool for that tracker.
+     - Custom trackers enabled through `~/.config/z-agent/fanout.d/*.py`: follow the companion rule or tool for that tracker.
    - Text mode: split the text into tasks and give each a one-line title. Do not investigate the codebase (that is the child's job). Copy the relevant user text verbatim for each task, including any shared context (target module, reproduction steps, constraints) in every task that needs it.
    - Mixed: read links in link mode, and split text into per-link extra instructions and standalone tasks using the rules above. Copy extra instructions verbatim.
 2. **Choose branch names**: summarize the cause (not the symptom) in 2 to 4 kebab-case words. For text tasks whose cause is not yet known, summarize the target.
@@ -38,15 +38,15 @@ Three input modes are supported:
    - Custom trackers: use the branch suffix expected by the tracker's extension in `~/.config/z-agent/fanout.d/`.
 3. **Launch children**: run once per issue from the current workspace checkout (repository root):
    ```bash
-   ~/.config/z-agent/.code/skills/z-fix-fanout/scripts/fanout.sh --issue <url> --branch <branch> --title "<issue title>"
-   ~/.config/z-agent/.code/skills/z-fix-fanout/scripts/fanout.sh --issue <url> --task "<extra instructions>" --branch <branch> --title "<issue title>"
-   ~/.config/z-agent/.code/skills/z-fix-fanout/scripts/fanout.sh --task "<task text>" --branch <branch> --title "<task title>"
+   ~/.config/z-agent/bin/z-fanout --issue <url> --branch <branch> --title "<issue title>"
+   ~/.config/z-agent/bin/z-fanout --issue <url> --task "<extra instructions>" --branch <branch> --title "<issue title>"
+   ~/.config/z-agent/bin/z-fanout --task "<task text>" --branch <branch> --title "<task title>"
    ```
    The script handles the steps below. Do not reimplement them by hand:
-   - Detects herdr or Orca (`HERDR_ENV` / `ORCA_*`) and loads the matching backend from `scripts/backends/`.
-   - Sources any readable `~/.config/z-agent/fanout.d/*.sh` extensions (override via `Z_FANOUT_EXT_DIR`), letting local or companion hooks register custom issue resolvers (`FANOUT_ISSUE_RESOLVERS`) and custom agent selectors (`FANOUT_AGENT_SELECTORS`).
+   - Detects herdr or Orca (`HERDR_ENV` / `ORCA_*`) and uses the matching backend.
+   - Loads any `~/.config/z-agent/fanout.d/*.py` extensions (override via `Z_FANOUT_EXT_DIR`), letting local or companion hooks register custom issue resolvers (`ISSUE_RESOLVERS`) and custom agent selectors (`AGENT_SELECTORS`).
    - Creates a child worktree workspace off the local default branch (`main`) with no upstream. Because herdr cannot nest under a linked worktree, it nests under the repository's primary checkout workspace, opening it if closed.
-   - Picks an agent: the first matching selector in `FANOUT_AGENT_SELECTORS`, otherwise the first available of `claude` -> `codex` with its yolo flag. Model and effort follow each tool's own settings.
+   - Picks an agent: the first matching selector in `AGENT_SELECTORS`, otherwise the first available of `claude` -> `codex` with its yolo flag. Model and effort follow each tool's own settings.
    - Renders [child_prompt.md](child_prompt.md), appends the shared `~/.config/z-agent/.code/prompts/task-core.md`, writes the result into the worktree's git dir, and passes that path to the child. Text mode appends the task text under `## Original Task` and omits any bug trailer; passing `--task` with `--issue` appends `## Additional User Instructions` and keeps the issue trailer.
 
    If the script fails for an issue, skip that issue and report the error verbatim without workarounds.

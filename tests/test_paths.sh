@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test _ctx-lib.sh path resolution and extension contract, ctx-setup (--context, --strategy, --install, --test), and rev-parse absolute paths.
+# Test _ctx_core.py path resolution and ctx-resolve contract, ctx-setup (--context, --strategy, --install, --test), and rev-parse absolute paths.
 #
 # Usage  tests/test_paths.sh
 set -u
@@ -20,7 +20,7 @@ mkcode() {
   mkdir -p "$1"
   cp -R "$SRC/bin" "$SRC/rules" "$SRC/skills" "$SRC/.githooks" "$SRC"/_template_* "$1/"
 }
-where() { bash -c 'source "$1/bin/_ctx-lib.sh" && printf "%s\n%s\n" "$CTX_DATA" "$CTX_STRATEGY"' _ "$1"; }
+where() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/bin"); import _ctx_core; p = _ctx_core.load_paths(); print(p.data); print(p.strategy)' "$1"; }
 context_of() { awk '$1 == "context" { print $2; exit }' <<<"$1"; }
 
 # Path resolution
@@ -47,7 +47,7 @@ out=$(where "$C2" 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -q 'broken symlink' <<<"$out"; then
   ok "stops on broken .context symlink"; else bad "broken .context rc=$rc [$out]"; fi
 out=$("$C2/bin/ctx-setup" 2>&1); rc=$?
-if [ $rc -ne 0 ] && grep -q '^FAIL .*\.context' <<<"$out" && grep -q '^OK   bash' <<<"$out"; then
+if [ $rc -ne 0 ] && grep -q '^FAIL .*\.context' <<<"$out" && grep -q '^OK   python3' <<<"$out"; then
   ok "ctx-setup reports broken .context as FAIL"; else bad "setup broken .context rc=$rc $out"; fi
 
 REPO="${CTX_TEST_REPO:-$SRC}"
@@ -299,7 +299,7 @@ fi
 out_rst=$(cd "$W_R2" && HOME=$H "$C_REM/bin/ctx-status" 2>"$S/rst.err"); rc_rst=$?
 out_rsu=$(HOME=$H "$C_REM/bin/ctx-setup" 2>&1); rc_rsu=$?
 out_rskip=$(cd "$H/proj" && HOME=$H "$C_REM/bin/ctx-start" --session rem-skip 2>"$S/rskip.err"); rc_rskip=$?
-out_rlib=$(cd "$W_R2" && HOME=$H bash -c 'source "$1" && ctx_resolve_ctx "" && printf "%s\n%s\n" "$CTX_DIR" "$CTX_DATA"' _ "$C_REM/bin/_ctx-lib.sh" 2>"$S/rlib.err"); rc_rlib=$?
+out_rlib=$(cd "$W_R2" && HOME=$H "$C_REM/bin/ctx-resolve" 2>"$S/rlib.err"); rc_rlib=$?
 if [ $rc_rst -eq 0 ] && [ ! -s "$S/rst.err" ] \
    && grep -q '⚠ Context is stored in the code repo.*git remote origin (https://example\.com/org/z-agent\.git)' <<<"$out_rst" \
    && [ $rc_rsu -eq 0 ] \
@@ -362,30 +362,34 @@ out=$(cd "$W" && HOME=$H "$X/ctx-status" 2>&1); rc=$?
 if [ $rc -eq 0 ] && grep -q 'KR7 via symlink' <<<"$out"; then
   ok "ctx-status reads strategy via .strategy symlink"; else bad "ctx-status strategy rc=$rc $out"; fi
 
-# External extension contract for bin/_ctx-lib.sh (ctx_resolve_ctx, CTX_DIR, CTX_DATA, empty stdout)
+# External extension contract for bin/ctx-resolve (CTX_DIR, CTX_DATA, empty stdout on error)
 lib_resolve() {
-  bash -c 'source "$1" && ctx_resolve_ctx "$2" && printf "%s\n%s\n" "$CTX_DIR" "$CTX_DATA"' _ "$1" "$2"
+  if [ -n "$2" ]; then
+    "$1" --topic "$2"
+  else
+    "$1"
+  fi
 }
 mkdir -p "$S/decoy"
 ln -sfn "$S/decoy" "$W/.agent-context"
-out=$(cd "$W" && HOME=$H lib_resolve "$X/_ctx-lib.sh" "" 2>"$S/err"); rc=$?
+out=$(cd "$W" && HOME=$H lib_resolve "$X/ctx-resolve" "" 2>"$S/err"); rc=$?
 rm -f "$W/.agent-context"
 if [ $rc -eq 0 ] && [ "$out" = "$D"$'\n'"$S/data" ] && [ ! -s "$S/err" ]; then
-  ok "ctx_resolve_ctx contract sets CTX_DIR and CTX_DATA with empty stdout in worktree"
+  ok "ctx-resolve contract prints CTX_DIR and CTX_DATA with clean stderr in worktree"
 else
   bad "lib contract worktree rc=$rc out=[$out] err=[$(cat "$S/err")]"
 fi
 
-out=$(cd "$W" && HOME=$H lib_resolve "$X/_ctx-lib.sh" main 2>"$S/err"); rc=$?
+out=$(cd "$W" && HOME=$H lib_resolve "$X/ctx-resolve" main 2>"$S/err"); rc=$?
 if [ $rc -ne 0 ] && [ -z "$out" ] && grep -q 'worktrees do not use topics' "$S/err"; then
-  ok "ctx_resolve_ctx contract rejects topic in worktree on stderr with empty stdout"
+  ok "ctx-resolve contract rejects topic in worktree on stderr with empty stdout"
 else
   bad "lib contract worktree topic rc=$rc out=[$out] err=[$(cat "$S/err")]"
 fi
 
-out=$(cd "$W" && HOME=$H Z_AGENT_CONTEXT=$S/data lib_resolve "$X/_ctx-lib.sh" "" 2>"$S/err"); rc=$?
+out=$(cd "$W" && HOME=$H Z_AGENT_CONTEXT=$S/data lib_resolve "$X/ctx-resolve" "" 2>"$S/err"); rc=$?
 if [ $rc -eq 0 ] && [ "$out" = "$D"$'\n'"$S/data" ] && grep -q 'Z_AGENT_CONTEXT' "$S/err"; then
-  ok "ctx_resolve_ctx contract keeps override notices on stderr"
+  ok "ctx-resolve contract keeps override notices on stderr"
 else
   bad "lib contract override rc=$rc out=[$out] err=[$(cat "$S/err")]"
 fi
@@ -393,35 +397,35 @@ fi
 E=$H/ext-dir; mkdir -p "$E"
 (cd "$E" && HOME=$H "$X/ctx-init" --on --topic alpha >/dev/null 2>&1) || bad "ext-dir alpha init failed"
 ED=$S/data/workspaces/ext-dir
-out=$(cd "$E" && HOME=$H lib_resolve "$X/_ctx-lib.sh" "" 2>"$S/err"); rc=$?
+out=$(cd "$E" && HOME=$H lib_resolve "$X/ctx-resolve" "" 2>"$S/err"); rc=$?
 if [ $rc -eq 0 ] && [ "$out" = "$ED/alpha"$'\n'"$S/data" ] && [ ! -s "$S/err" ]; then
-  ok "ctx_resolve_ctx contract resolves sole dir-mode topic with empty stdout"
+  ok "ctx-resolve contract resolves sole dir-mode topic with clean stderr"
 else
   bad "lib contract dir sole rc=$rc out=[$out] err=[$(cat "$S/err")]"
 fi
 
 (cd "$E" && HOME=$H "$X/ctx-init" --on --topic beta >/dev/null 2>&1) || bad "ext-dir beta init failed"
 (cd "$E" && HOME=$H "$X/ctx-session" --topic beta sid-beta >/dev/null 2>&1) || bad "ext-dir beta session failed"
-out=$(cd "$E" && HOME=$H ANTIGRAVITY_CONVERSATION_ID=sid-beta lib_resolve "$X/_ctx-lib.sh" "" 2>"$S/err"); rc=$?
-out2=$(cd "$E" && HOME=$H lib_resolve "$X/_ctx-lib.sh" alpha 2>"$S/err2"); rc2=$?
+out=$(cd "$E" && HOME=$H ANTIGRAVITY_CONVERSATION_ID=sid-beta lib_resolve "$X/ctx-resolve" "" 2>"$S/err"); rc=$?
+out2=$(cd "$E" && HOME=$H lib_resolve "$X/ctx-resolve" alpha 2>"$S/err2"); rc2=$?
 if [ $rc -eq 0 ] && [ "$out" = "$ED/beta"$'\n'"$S/data" ] && [ ! -s "$S/err" ] \
    && [ $rc2 -eq 0 ] && [ "$out2" = "$ED/alpha"$'\n'"$S/data" ] && [ ! -s "$S/err2" ]; then
-  ok "ctx_resolve_ctx contract resolves dir-mode topics by session ID and explicit topic"
+  ok "ctx-resolve contract resolves dir-mode topics by session ID and explicit topic"
 else
   bad "lib contract dir multi rc=$rc/$rc2 out=[$out] err=[$(cat "$S/err")] out2=[$out2] err2=[$(cat "$S/err2")]"
 fi
 
-out=$(cd "$E" && HOME=$H lib_resolve "$X/_ctx-lib.sh" "" 2>"$S/err"); rc=$?
+out=$(cd "$E" && HOME=$H lib_resolve "$X/ctx-resolve" "" 2>"$S/err"); rc=$?
 if [ $rc -ne 0 ] && [ -z "$out" ] && grep -q 'cannot determine topic' "$S/err"; then
-  ok "ctx_resolve_ctx contract fails on stderr with empty stdout when topic is ambiguous"
+  ok "ctx-resolve contract fails on stderr with empty stdout when topic is ambiguous"
 else
   bad "lib contract dir ambiguous rc=$rc out=[$out] err=[$(cat "$S/err")]"
 fi
 
 P=$H/plain-dir; mkdir -p "$P"
-out=$(cd "$P" && HOME=$H lib_resolve "$X/_ctx-lib.sh" "" 2>"$S/err"); rc=$?
+out=$(cd "$P" && HOME=$H lib_resolve "$X/ctx-resolve" "" 2>"$S/err"); rc=$?
 if [ $rc -ne 0 ] && [ -z "$out" ] && grep -q 'not a linked worktree' "$S/err"; then
-  ok "ctx_resolve_ctx contract fails on stderr with empty stdout outside context"
+  ok "ctx-resolve contract fails on stderr with empty stdout outside context"
 else
   bad "lib contract plain rc=$rc out=[$out] err=[$(cat "$S/err")]"
 fi

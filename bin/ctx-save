@@ -1,171 +1,203 @@
-#!/usr/bin/env bash
-# Stage and commit only the current context directory so changes outside its scope stay untouched (P7).
-# Runs decision and empty-TODO checks after commit as non-blocking warnings (skipped for --archived, --lesson, and --backlog).
-#
-# Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file> | --backlog <file>] [--] [message]
-#   default      Commit only the current branch or topic directory.
-#   --workspace  Also commit the workspace's top-level files, for user-approved AGENTS.md edits.
-#                The subject names only the workspace when the context directory has no changes.
-#   --topic      Topic name in dir mode (checked against session ID; disallowed in worktrees).
-#   --archived   Commit a single archived context after its worktree has been detached.
-#   --lesson     Commit a single file inside workspace _lessons/ after user approval.
-#   --backlog    Commit a single file inside workspace _backlog/. Refuses to commit the deletion of a
-#                B<n>-*.md item whose number no other file holds (use ctx-backlog drop instead).
-set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Stage and commit only the current context directory so changes outside its scope stay untouched (P7).
 
-CTX_TOPIC_ARG=""
-MODE=""
-ARCHIVED=""
-LESSON=""
-BACKLOG=""
-MSG=""
-HAS_MSG=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --topic)
-      [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."
-      [ -z "$CTX_TOPIC_ARG" ] || die "duplicate option: --topic"
-      CTX_TOPIC_ARG="$2"
-      shift 2 ;;
-    --workspace)
-      [ -z "$MODE" ] || { [ "$MODE" = workspace ] && die "duplicate option: --workspace" || die "cannot combine --workspace with --$MODE."; }
-      MODE=workspace
-      shift ;;
-    --archived)
-      [ $# -ge 2 ] && [ -n "$2" ] || die "--archived requires <workspace>/<name-in-_archive>."
-      [ -z "$MODE" ] || { [ "$MODE" = archived ] && die "duplicate option: --archived" || die "cannot combine --archived with --$MODE."; }
-      MODE=archived
-      ARCHIVED="$2"
-      shift 2 ;;
-    --lesson)
-      [ $# -ge 2 ] && [ -n "$2" ] || die "--lesson requires a filename inside _lessons/."
-      [ -z "$MODE" ] || { [ "$MODE" = lesson ] && die "duplicate option: --lesson" || die "cannot combine --lesson with --$MODE."; }
-      MODE=lesson
-      LESSON="$2"
-      shift 2 ;;
-    --backlog)
-      [ $# -ge 2 ] && [ -n "$2" ] || die "--backlog requires a filename inside _backlog/."
-      [ -z "$MODE" ] || { [ "$MODE" = backlog ] && die "duplicate option: --backlog" || die "cannot combine --backlog with --$MODE."; }
-      MODE=backlog
-      BACKLOG="$2"
-      shift 2 ;;
-    --)
-      shift
-      break ;;
-    -*)
-      die "unknown option: $1" ;;
-    *)
-      [ -z "$HAS_MSG" ] || die "unexpected argument: $1"
-      MSG="$1"
-      HAS_MSG=1
-      shift ;;
-  esac
-done
-if [ $# -gt 0 ]; then
-  [ -z "$HAS_MSG" ] || die "unexpected argument: $1"
-  MSG="$1"
-  HAS_MSG=1
-  shift
-  [ $# -eq 0 ] || die "unexpected argument: $1"
-fi
-if [ "$MODE" = archived ] && [ -n "$CTX_TOPIC_ARG" ]; then
-  die "--topic cannot be combined with --archived."
-fi
-MSG="${MSG:-update}"
+Runs decision and empty-TODO checks after commit as non-blocking warnings (skipped for --archived, --lesson, and --backlog).
 
-if [ "$MODE" = lesson ]; then
-  case "$LESSON" in
-    ""|.*|*/*|*..*) die "--lesson must be a single filename inside _lessons/: $LESSON" ;;
-    *\**|*\?*|*\[*|*\\*) die "--lesson takes one file name, so glob characters (* ? [ \\) are not allowed: $LESSON" ;;
-  esac
-  ctx_resolve_ws "$CTX_TOPIC_ARG"
-  SCOPE="workspaces/$CTX_WS/_lessons/$LESSON"
-  [ -f "$CTX_DATA/$SCOPE" ] || git -C "$CTX_DATA" ls-files --error-unmatch -- "$SCOPE" >/dev/null 2>&1 \
-    || die "lesson file not found: $CTX_DATA/$SCOPE"
-  ctx_git_commit_scoped "$SCOPE" "$CTX_WS/lessons: $MSG"
-  exit 0
-fi
+Usage  ctx-save [--topic <topic>] [--workspace | --archived <ws>/<name> | --lesson <file> | --backlog <file>] [--] [message]
+"""
+import os
+import re
+import sys
 
-if [ "$MODE" = backlog ]; then
-  case "$BACKLOG" in
-    ""|.*|*/*|*..*) die "--backlog must be a single filename inside _backlog/: $BACKLOG" ;;
-    *\**|*\?*|*\[*|*\\*) die "--backlog takes one file name, so glob characters (* ? [ \\) are not allowed: $BACKLOG" ;;
-  esac
-  ctx_resolve_ws "$CTX_TOPIC_ARG"
-  SCOPE="workspaces/$CTX_WS/_backlog/$BACKLOG"
-  [ -f "$CTX_DATA/$SCOPE" ] || git -C "$CTX_DATA" ls-files --error-unmatch -- "$SCOPE" >/dev/null 2>&1 \
-    || die "backlog file not found: $CTX_DATA/$SCOPE"
-  if [ ! -f "$CTX_DATA/$SCOPE" ]; then
-    # A deleted item would free its number for reuse when no other file keeps it.
-    ID="${BACKLOG%%-*}"
-    case "$BACKLOG" in
-      *-?*.md)
-        case "$ID" in
-          B|B*[!0-9]*) ;;
-          B*)
-            [ -n "$(python3 "$CTX_BIN/_ctx_backlog.py" find "$CTX_WS_DIR" "$ID")" ] \
-              || die "refusing to commit the deletion of $BACKLOG because its number could be reused.
-  Restore it with: git -C \"$CTX_DATA\" checkout HEAD -- \"$SCOPE\"
-  Then drop it with: ctx-backlog drop $ID \"<reason>\"" ;;
-        esac ;;
-    esac
-  fi
-  ctx_git_commit_scoped "$SCOPE" "$CTX_WS/backlog: $MSG"
-  exit 0
-fi
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_backlog  # noqa: E402
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+import _ctx_decisions  # noqa: E402
+import _ctx_todo  # noqa: E402
 
-if [ "$MODE" = archived ]; then
-  case "$ARCHIVED" in */*) ;; *) die "--archived format is <workspace>/<name-in-_archive>: $ARCHIVED" ;; esac
-  A_WS="${ARCHIVED%%/*}"
-  A_BRANCH_DIR="${ARCHIVED#*/}"
-  # Reject path traversal so scope cannot escape _archive/ (P7).
-  for part in "$A_WS" "$A_BRANCH_DIR"; do
-    case "$part" in
-      ""|.|..|*/*) die "--archived format is <workspace>/<name-in-_archive>: $ARCHIVED" ;;
-    esac
-  done
-  A_WS="$(ctx_ws_real "$A_WS")"
-  SCOPE="workspaces/$A_WS/_archive/$A_BRANCH_DIR"
-  [ -d "$CTX_DATA/$SCOPE" ] || die "archive not found: $CTX_DATA/$SCOPE"
-  ctx_git_commit_scoped "$SCOPE" "$A_WS/$A_BRANCH_DIR: $MSG"
-  exit 0
-fi
 
-ctx_resolve_ctx "$CTX_TOPIC_ARG"
+def _check_single_file(flag, folder, name):
+    if not name or name.startswith(".") or "/" in name or ".." in name:
+        _ctx_core.die("%s must be a single filename inside %s/: %s" % (flag, folder, name))
+    if any(ch in name for ch in ("*", "?", "[", "\\")):
+        _ctx_core.die("%s takes one file name, so glob characters (* ? [ \\) are not allowed: %s" % (flag, name))
 
-# Stamp updated automatically when HANDOFF changed (P5).
-# Use --no-optional-locks outside ctx.lock so status never blocks another session's git add.
-if [ -n "$(git -C "$CTX_DATA" --no-optional-locks status --porcelain -- \
-    ":(literal)workspaces/$CTX_WS/$CTX_BRANCH_DIR/HANDOFF.md" 2>/dev/null)" ]; then
-  ctx_fm_set "$CTX_DIR/HANDOFF.md" updated "$(date +%F)" || true
-fi
 
-SCOPE="workspaces/$CTX_WS/$CTX_BRANCH_DIR"
-# Top-level files only, so sibling contexts and _lessons/ (approved one at a time) stay out.
-CTX_WS_FILES=()
-[ "$MODE" != workspace ] || ctx_ws_files "$CTX_WS"
-PREFIX="$CTX_WS/$CTX_BRANCH_DIR"
-if [ "$MODE" = workspace ] && [ -z "$(git -C "$CTX_DATA" --no-optional-locks status --porcelain -- \
-    ":(literal)$SCOPE" 2>/dev/null)" ]; then
-  PREFIX="$CTX_WS"
-fi
-ctx_git_commit_scoped "$SCOPE" "$PREFIX: $MSG" ${CTX_WS_FILES[@]+"${CTX_WS_FILES[@]}"}
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths()
 
-# Warn without failing so urgent saves still land.
-python3 "$CTX_BIN/_ctx_decisions.py" warn "$CTX_DIR" "$(date +%F)" || true
-python3 "$CTX_BIN/_ctx_todo.py" warn "$CTX_DIR" || true
+    topic = ""
+    mode = ""
+    archived = ""
+    lesson = ""
+    backlog = ""
+    msg = ""
+    has_msg = False
 
-# Surface dirty files in sibling topics to catch misdirected edits without blocking concurrent sessions.
-if [ "$CTX_MODE" = dir ]; then
-  set --
-  while IFS= read -r t; do
-    [ -z "$t" ] || [ "$t" = "$CTX_TOPIC" ] || set -- "$@" "workspaces/$CTX_WS/$t"
-  done <<<"$(ctx_topic list "$CTX_WS_DIR")"
-  OTHERS=""
-  [ $# -eq 0 ] || OTHERS="$(git -C "$CTX_DATA" --no-optional-locks status --porcelain -- "$@" 2>/dev/null || true)"
-  if [ -n "$OTHERS" ]; then
-    echo "ctx-save: other topics have unsaved changes. Ignore if this session did not edit them; if it did, notify the user of the wrong path."
-    printf '%s\n' "$OTHERS" | sed "s#workspaces/$CTX_WS/##; s#^#  #"
-  fi
-fi
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--topic":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--topic requires a topic name.")
+            if topic:
+                _ctx_core.die("duplicate option: --topic")
+            topic = argv[i + 1]
+            i += 2
+        elif a == "--workspace":
+            if mode:
+                _ctx_core.die("duplicate option: --workspace" if mode == "workspace" else "cannot combine --workspace with --%s." % mode)
+            mode = "workspace"
+            i += 1
+        elif a == "--archived":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--archived requires <workspace>/<name-in-_archive>.")
+            if mode:
+                _ctx_core.die("duplicate option: --archived" if mode == "archived" else "cannot combine --archived with --%s." % mode)
+            mode = "archived"
+            archived = argv[i + 1]
+            i += 2
+        elif a == "--lesson":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--lesson requires a filename inside _lessons/.")
+            if mode:
+                _ctx_core.die("duplicate option: --lesson" if mode == "lesson" else "cannot combine --lesson with --%s." % mode)
+            mode = "lesson"
+            lesson = argv[i + 1]
+            i += 2
+        elif a == "--backlog":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--backlog requires a filename inside _backlog/.")
+            if mode:
+                _ctx_core.die("duplicate option: --backlog" if mode == "backlog" else "cannot combine --backlog with --%s." % mode)
+            mode = "backlog"
+            backlog = argv[i + 1]
+            i += 2
+        elif a == "--":
+            i += 1
+            break
+        elif a.startswith("-"):
+            _ctx_core.die("unknown option: %s" % a)
+        else:
+            if has_msg:
+                _ctx_core.die("unexpected argument: %s" % a)
+            msg = a
+            has_msg = True
+            i += 1
+
+    if i < len(argv):
+        if has_msg:
+            _ctx_core.die("unexpected argument: %s" % argv[i])
+        msg = argv[i]
+        has_msg = True
+        i += 1
+        if i < len(argv):
+            _ctx_core.die("unexpected argument: %s" % argv[i])
+
+    if mode == "archived" and topic:
+        _ctx_core.die("--topic cannot be combined with --archived.")
+    msg = msg or "update"
+
+    if mode == "lesson":
+        _check_single_file("--lesson", "_lessons", lesson)
+        res = _ctx_core.resolve_ws(paths, topic_arg=topic)
+        scope = "workspaces/%s/_lessons/%s" % (res.ws, lesson)
+        full = os.path.join(paths.data, scope)
+        if not os.path.isfile(full) and _ctx_core.run_git(["ls-files", "--error-unmatch", "--", scope], cwd=paths.data).returncode != 0:
+            _ctx_core.die("lesson file not found: %s" % full)
+        _ctx_core.git_commit_scoped(paths, scope, "%s/lessons: %s" % (res.ws, msg))
+        return 0
+
+    if mode == "backlog":
+        _check_single_file("--backlog", "_backlog", backlog)
+        res = _ctx_core.resolve_ws(paths, topic_arg=topic)
+        scope = "workspaces/%s/_backlog/%s" % (res.ws, backlog)
+        full = os.path.join(paths.data, scope)
+        if not os.path.isfile(full) and _ctx_core.run_git(["ls-files", "--error-unmatch", "--", scope], cwd=paths.data).returncode != 0:
+            _ctx_core.die("backlog file not found: %s" % full)
+        if not os.path.isfile(full):
+            m = re.match(r"^(B[0-9]+)-.+\.md$", backlog)
+            if m:
+                item_id = m.group(1)
+                if not _ctx_backlog.find(res.ws_dir, item_id):
+                    _ctx_core.die(
+                        'refusing to commit the deletion of %s because its number could be reused.\n'
+                        '  Restore it with: git -C "%s" checkout HEAD -- "%s"\n'
+                        '  Then drop it with: ctx-backlog drop %s "<reason>"'
+                        % (backlog, paths.data, scope, item_id)
+                    )
+        _ctx_core.git_commit_scoped(paths, scope, "%s/backlog: %s" % (res.ws, msg))
+        return 0
+
+    if mode == "archived":
+        if "/" not in archived:
+            _ctx_core.die("--archived format is <workspace>/<name-in-_archive>: %s" % archived)
+        a_ws, a_bdir = archived.split("/", 1)
+        for part in (a_ws, a_bdir):
+            if not part or part in (".", "..") or "/" in part or "\\" in part:
+                _ctx_core.die("--archived format is <workspace>/<name-in-_archive>: %s" % archived)
+        a_ws = _ctx_core.ws_real(paths.ws_root, a_ws)
+        scope = "workspaces/%s/_archive/%s" % (a_ws, a_bdir)
+        full = os.path.join(paths.data, scope)
+        if not os.path.isdir(full):
+            _ctx_core.die("archive not found: %s" % full)
+        _ctx_core.git_commit_scoped(paths, scope, "%s/%s: %s" % (a_ws, a_bdir, msg))
+        return 0
+
+    res = _ctx_core.resolve_ctx(paths, topic_arg=topic)
+    today = _ctx_core.today_str()
+
+    # Stamp updated automatically when HANDOFF changed (P5).
+    hp_rel = "workspaces/%s/%s/HANDOFF.md" % (res.ws, res.branch_dir)
+    st_h = _ctx_core.run_git(["--no-optional-locks", "status", "--porcelain", "--", ":(literal)" + hp_rel], cwd=paths.data)
+    if st_h.stdout.strip():
+        try:
+            _ctx_core.fm_set(os.path.join(res.ctx_dir, "HANDOFF.md"), "updated", today, paths.data)
+        except SystemExit:
+            pass
+
+    scope = "workspaces/%s/%s" % (res.ws, res.branch_dir)
+    extra = _ctx_core.ws_files(paths.data, res.ws) if mode == "workspace" else []
+    prefix = "%s/%s" % (res.ws, res.branch_dir)
+    if mode == "workspace":
+        st_s = _ctx_core.run_git(["--no-optional-locks", "status", "--porcelain", "--", ":(literal)" + scope], cwd=paths.data)
+        if not st_s.stdout.strip():
+            prefix = res.ws
+    _ctx_core.git_commit_scoped(paths, scope, "%s: %s" % (prefix, msg), extra)
+
+    # Warn without failing so urgent saves still land.
+    try:
+        _, problems = _ctx_decisions.analyze(res.ctx_dir, today)
+        if problems:
+            print("ctx-save: decision check found %d issue(s). Save was not blocked; fix and save again." % len(problems))
+            for p in problems:
+                print("  " + p)
+    except Exception:
+        pass
+    try:
+        todo_path = os.path.join(res.ctx_dir, "TODO.md")
+        if not _ctx_todo.scan(todo_path)[1]:
+            print(
+                "ctx-save: %s has no items. Write the current task there before the next file edit "
+                "(one line is enough)." % todo_path
+            )
+    except Exception:
+        pass
+
+    if res.mode == "dir":
+        other_scopes = ["workspaces/%s/%s" % (res.ws, t) for t in _ctx_core.topic_list(res.ws_dir) if t and t != res.topic]
+        if other_scopes:
+            st_o = _ctx_core.run_git(["--no-optional-locks", "status", "--porcelain", "--"] + other_scopes, cwd=paths.data)
+            others_out = st_o.stdout.rstrip("\r\n")
+            if others_out:
+                print("ctx-save: other topics have unsaved changes. Ignore if this session did not edit them; if it did, notify the user of the wrong path.")
+                ws_prefix = "workspaces/%s/" % res.ws
+                for line in others_out.splitlines():
+                    print("  " + line.replace(ws_prefix, "", 1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

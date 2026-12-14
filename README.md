@@ -4,7 +4,7 @@
 
 Persistent, git-backed memory for AI coding sessions in **Antigravity**, **Claude Code**, and **Codex**.
 
-`z-agent` attaches structured Markdown memory (`HANDOFF.md`, `TODO.md`, and append-only `history/`) to any project directory or git worktree, loads it automatically on session start, and stores everything in a separate git repository so your code tree stays clean. It runs on macOS 12.3+ and Linux with only `bash` 3.2+, `git` 2.31+, and `python3` 3.7+ (standard library only).
+`z-agent` attaches structured Markdown memory (`HANDOFF.md`, `TODO.md`, and append-only `history/`) to any project directory or git worktree, loads it automatically on session start, and stores everything in a separate git repository so your code tree stays clean. It runs on macOS, Linux, and Windows 11 with only `git` 2.31+ and Python 3.8+ (standard library only).
 
 ## Why z-agent
 
@@ -16,7 +16,7 @@ Multi-day tasks break down between sessions. Every fresh chat asks for the same 
 | Built-in auto-memory | Limited (tool-managed) | Tool-specific | Mixes tasks; no topic lifecycle | One tool | Yes |
 | Hand-edited `CLAUDE.md` / `AGENTS.md` | Yes | Yes (if committed to repo) | Manual | Partial | Yes |
 | Vector / SQLite memory plugins | Limited | Requires DB sync | Automatic heuristic | Usually one tool | No (Node / DB runtime) |
-| **`z-agent`** | **Plain git + Markdown** | **Central git repo** | **`HANDOFF.md` + append-only `history/`** | **One installer for all three** | **Bash + Python stdlib** |
+| **`z-agent`** | **Plain git + Markdown** | **Central git repo** | **`HANDOFF.md` + append-only `history/`** | **One installer for all three** | **Python stdlib only** |
 
 ## Two ways to use it
 
@@ -90,13 +90,13 @@ flowchart LR
 
 Deterministic scripts handle the repetitive parts so agents do not drift:
 
-- `ctx-save` commits only the active topic or worktree under `fcntl.flock` and literal git pathspecs, so parallel tabs or worktrees never corrupt the shared git index.
+- `ctx-save` commits only the active topic or worktree under file locking (`fcntl.flock` / `LockFileEx`) and literal git pathspecs, so parallel tabs or worktrees never corrupt the shared git index.
 - Workspace lessons in `_lessons/` carry declarative conditions (`tree_has`, `tree_grep`, `os`, `host_has`). `ctx-start` evaluates them against HEAD, injects full text for matching lessons, and flags lessons whose conditions no longer hold on the main branch.
 - Project-wide backlog items live in `_backlog/` (`ctx-backlog take` moves an item into a branch or topic), and `/z-ctx-archive` preserves history in `_archive/` while detaching linked worktrees safely. `/z-ctx-restore` brings an archived context back with a fresh or existing worktree.
 
 ## Install
 
-Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+ (no external packages, shell rc edits, `PATH` changes, or dotfiles required).
+Requirements: macOS, Linux, or Windows 11 (with Developer Mode enabled for symlinks), `git` 2.31+, and Python 3.8+ (no external packages, shell rc edits, `PATH` changes, or dotfiles required).
 
 ```bash
 # 1. Clone z-agent anywhere
@@ -157,7 +157,7 @@ rm -rf ~/z-agent-data
 |---|---|
 | [SETUP.md](SETUP.md) | Full setup steps, prerequisites, per-tool install paths, and `ctx-setup` diagnostics |
 | [AGENTS.md](AGENTS.md) | Complete operating protocol, file formats, conditional lessons, tiers, and concurrency model |
-| [bin/README.md](bin/README.md) | All `ctx-*` and `str-status` CLI commands, internal helpers, and the `_ctx-lib.sh` extension contract |
+| [bin/README.md](bin/README.md) | All `ctx-*`, `str-status`, and `z-fanout` CLI commands, internal helpers, and the `ctx-resolve` extension contract |
 | [rules/README.md](rules/README.md) | Core and optional rule modules (`agent_context`, `agent_strategy`, `publishing_approval`) |
 | [skills/README.md](skills/README.md) | Context, strategy, and task workflow slash skills (`/z-*`) and invocation policies |
 | [tests/README.md](tests/README.md) | Test runner, bash 3.2 compatibility matrix, and per-suite coverage |

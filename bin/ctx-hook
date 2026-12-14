@@ -38,13 +38,12 @@ import hashlib
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
-import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
 import _ctx_lang  # noqa: E402
 import _ctx_links  # noqa: E402
 import _ctx_publish  # noqa: E402
@@ -60,14 +59,14 @@ MARK = "[z-agent hook]"
 # Keep LIMIT + 2 * GRACE below ctx-install's HOOK_TIMEOUT so ctx-hook exits cleanly first.
 LIMIT = 4.0
 GRACE = 0.5
-LOG = os.path.expanduser("~/.local/state/z-agent/hook.log")
+LOG = os.path.join(_ctx_compat.home_dir(), ".local", "state", "z-agent", "hook.log")
 LOG_MAX = 32 * 1024
 SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 START = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ctx-start")
 REMIND = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ctx-remind")
-TURNS = os.path.expanduser("~/.local/state/z-agent/turn")
+TURNS = os.path.join(_ctx_compat.home_dir(), ".local", "state", "z-agent", "turn")
 TURN_TTL = 7 * 86400
-# Mirrors CTX_STRATEGY in _ctx-lib.sh so the pre-check skips spawning when no strategy exists.
+# Mirrors paths.strategy in _ctx_core.py so the pre-check skips spawning when no strategy exists.
 STRATEGY = os.path.join(os.environ.get("Z_AGENT_STRATEGY") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.realpath(__file__))), ".strategy"), "STRATEGY.md")
 # ctx-remind output when neither a context nor STRATEGY.md applies, emitted here without spawning.
@@ -83,8 +82,7 @@ class Skip(Exception):
 
 
 def short(p):
-    home = os.path.expanduser("~")
-    return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
+    return _ctx_compat.short_path(p)
 
 
 def location(tool, data):
@@ -107,35 +105,24 @@ def surely_skip(d):
     if any(os.environ.get(k) for k in GIT_ENV):
         return False
     bindings = _ctx_links.load_links_quiet()
-    p = os.path.realpath(d)
-    p_nfc = unicodedata.normalize("NFC", p) if bindings else ""
+    by_key = {_ctx_compat.path_key(k): v for k, v in bindings.items()} if (_ctx_compat.IS_WINDOWS and bindings) else bindings
+    p = _ctx_compat.canon_path(d)
     while True:
         if os.path.lexists(os.path.join(p, ".git")):
             return False
-        if bindings:
-            entry = bindings.get(p_nfc)
-            if entry and _ctx_links.is_live(p_nfc, entry):
+        if by_key:
+            key = _ctx_compat.path_key(p) if _ctx_compat.IS_WINDOWS else p
+            entry = by_key.get(key)
+            if entry and _ctx_links.is_live(p, entry):
                 return False
         parent = os.path.dirname(p)
         if parent == p:
             return True
         p = parent
-        if bindings:
-            p_nfc = os.path.dirname(p_nfc)
 
 
 def stop(p):
-    # Send SIGTERM before SIGKILL so git can remove its lock files.
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(p.pid, sig)
-        except OSError:
-            return
-        try:
-            p.communicate(timeout=GRACE)
-            return
-        except subprocess.TimeoutExpired:
-            pass
+    _ctx_compat.terminate_tree(p, grace=GRACE)
 
 
 def spawn(cmd, d, sid, env_name):
@@ -150,8 +137,11 @@ def spawn(cmd, d, sid, env_name):
         limit = float(os.environ.get("CTX_HOOK_LIMIT", LIMIT))
     except ValueError:
         limit = LIMIT
-    p = subprocess.Popen(cmd, cwd=d, env=env, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    p = subprocess.Popen(
+        cmd, cwd=d, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        **_ctx_compat.popen_group_kwargs(),
+    )
     try:
         out, err = p.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
@@ -163,14 +153,14 @@ def spawn(cmd, d, sid, env_name):
 
 
 def run_start(d, sid, env_name):
-    out, err = spawn([START, "--session", sid], d, sid, env_name)
+    out, err = spawn(_ctx_compat.script_cmd(START, "--session", sid), d, sid, env_name)
     if not out.strip():
         raise Skip("fail rc=0")
     action = ("skip" if out.startswith("ctx-start: skip")
               else "warn" if out.startswith("ctx-start: warning") else "start")
     head = ("%s SessionStart hook already ran ctx-start for this session (--session %s). "
             "Output follows. Do not run ctx-start again.\n" % (MARK, sid))
-    return head + out.rstrip("\n") + "\n" + (err.rstrip("\n") + "\n" if err.strip() else ""), action
+    return head + out.rstrip("\r\n") + "\n" + (err.rstrip("\r\n") + "\n" if err.strip() else ""), action
 
 
 def new_turn(sid, data):
@@ -194,7 +184,7 @@ def new_turn(sid, data):
     fresh = not os.path.exists(path)
     try:
         os.makedirs(TURNS, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(key)
     except OSError:
         pass
@@ -211,10 +201,10 @@ def new_turn(sid, data):
 
 
 def run_remind(d, sid, env_name):
-    out, _ = spawn([REMIND], d, sid, env_name)
+    out, _ = spawn(_ctx_compat.script_cmd(REMIND), d, sid, env_name)
     if not out.strip():
         raise Skip("turn-none")
-    return out.rstrip("\n") + "\n", "turn"
+    return out.rstrip("\r\n") + "\n", "turn"
 
 
 def decide(tool, f, turn):
@@ -280,7 +270,7 @@ def log(tool, action, f, t0):
         f["parent"], f["sid"], f["src"], time.time() - t0, f["dir"])
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
-        with open(LOG, "a", encoding="utf-8") as fh:
+        with open(LOG, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(line)
         if os.path.getsize(LOG) > LOG_MAX:
             with open(LOG, "rb") as fh:

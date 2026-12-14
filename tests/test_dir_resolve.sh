@@ -270,10 +270,7 @@ PY
 out=$(ag sid-bom-1 "$P" ctx-status); rc=$?
 sess_out=$(ag sid-bom-1 "$P" ctx-session --topic bom-topic sid-bom-2); sess_rc=$?
 out2=$(ag sid-bom-2 "$P" ctx-status); rc2=$?
-same_kind=$(
-  source "$BIN/_ctx-lib.sh" 2>/dev/null
-  ctx_same_name "$W/dev-proj/bom-topic" "$P"
-)
+same_kind=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import _ctx_core; p = _ctx_core.load_paths(quiet_overrides=True); print(_ctx_core.same_name_kind(sys.argv[2], p.data, sys.argv[3]))' "$BIN" "$W/dev-proj/bom-topic" "$P" 2>/dev/null)
 if [ $rc -eq 0 ] && [ "$(topic_of "$out")" = bom-topic ] && grep -qx 'tier      : lite' <<<"$out" \
    && grep -qxF '[ ] sessions >= 3       : 1' <<<"$out" \
    && [ $sess_rc -eq 0 ] && [ $rc2 -eq 0 ] && grep -qxF '[ ] sessions >= 3       : 2' <<<"$out2" \

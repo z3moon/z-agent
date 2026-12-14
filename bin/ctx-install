@@ -57,17 +57,21 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
 import _ctx_jsonspan as jsonspan  # noqa: E402
 import _ctx_lang  # noqa: E402
 import _ctx_publish  # noqa: E402
 
-ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+ROOT = _ctx_compat.canon_path(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+BIN_DIR = os.path.join(ROOT, "bin")
 RULES = os.path.join(ROOT, "rules")
 SKILLS = os.path.join(ROOT, "skills")
-HOME = os.path.expanduser("~")
+HOME = _ctx_compat.home_dir()
 CODE_LINK = os.path.join(HOME, ".config", "z-agent", ".code")
+BIN_LINK = os.path.join(HOME, ".config", "z-agent", "bin")
 # Track hook files created by install so uninstall never deletes pre-existing empty files.
 CREATED_HOOKS = os.path.join(HOME, ".config", "z-agent", "created-hooks")
+SHIM_TAG = "rem z-agent shim"
 CORE = "agent_context.md"
 MODULES = {
     "strategy": "agent_strategy.md",
@@ -88,8 +92,13 @@ END = "<!-- z-agent:end -->"
 BLOCK = re.compile(r"<!-- z-agent:begin[^\n]*-->.*?<!-- z-agent:end -->\n?", re.S)
 # Must exceed ctx-hook's LIMIT + 2 * GRACE so ctx-hook exits cleanly before the tool kills it.
 HOOK_TIMEOUT = 6
-# Use ~ so hook config stays identical across machines with different HOME paths.
-HOOK_CMD = "~/.config/z-agent/.code/bin/ctx-hook"
+# Use ~ on POSIX so hook config stays identical across machines; Windows needs an explicit interpreter and path.
+if _ctx_compat.IS_WINDOWS:
+    HOOK_PATH_WIN = os.path.normpath(os.path.join(CODE_LINK, "bin", "ctx-hook"))
+    HOOK_CMD = '"%s" "%s"' % (os.path.normpath(sys.executable), HOOK_PATH_WIN)
+else:
+    HOOK_PATH_WIN = ""
+    HOOK_CMD = "~/.config/z-agent/.code/bin/ctx-hook"
 HOOK_FILES = {"antigravity": "~/.gemini/config/hooks.json", "claude": "~/.claude/settings.json", "codex": "~/.codex/hooks.json"}
 # The second event per tool injects the per-turn reminder (ctx-hook <tool> turn).
 HOOK_EVENTS = {"antigravity": ("SessionStart", "PreInvocation"), "claude": ("SessionStart", "UserPromptSubmit"),
@@ -100,7 +109,7 @@ ANTIGRAVITY_GROUPS = {"SessionStart": "z-agent", "PreInvocation": "z-agent-turn"
 # The publish guard (ctx-hook <tool> publish) is installed only with publishing_approval.
 # Codex is left out because its PreToolUse has no ask decision.
 PUBLISH_EVENT = "PreToolUse"
-PUBLISH_MATCHERS = {"antigravity": "run_command|call_mcp_tool", "claude": "Bash|mcp__.*"}
+PUBLISH_MATCHERS = {"antigravity": "run_command|call_mcp_tool", "claude": "Bash|PowerShell|mcp__.*"}
 
 check = False
 dirty = False
@@ -118,7 +127,30 @@ def report(kind, msg):
 
 
 def short(p):
-    return "~" + p[len(HOME):] if p.startswith(HOME + os.sep) else p
+    return _ctx_compat.short_path(p)
+
+
+def cli_names():
+    return sorted(
+        n for n in os.listdir(BIN_DIR)
+        if not n.startswith("_") and not n.startswith(".") and n.lower() != "readme.md"
+        and os.path.isfile(os.path.join(BIN_DIR, n))
+    )
+
+
+def shim_content(name):
+    target = os.path.normpath(os.path.join(CODE_LINK, "bin", name))
+    py = os.path.normpath(sys.executable)
+    return "@echo off\r\n%s\r\n\"%s\" \"%s\" %%*\r\n" % (SHIM_TAG, py, target)
+
+
+def is_our_shim(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            head = f.read(256)
+        return SHIM_TAG in head
+    except OSError:
+        return False
 
 
 def rule_names(modules):
@@ -170,7 +202,7 @@ def parse_args(args):
 
 
 def detect():
-    return [t for t in ORDER if any(os.path.isdir(os.path.expanduser(p)) for p in TOOLS[t][1])]
+    return [t for t in ORDER if any(os.path.isdir(_ctx_compat.expand_user(p)) for p in TOOLS[t][1])]
 
 
 def report_tools(tools, chosen):
@@ -187,11 +219,11 @@ def report_tools(tools, chosen):
 
 def modules_for(tool, on, off):
     """Return (enabled_modules, is_first_install) for tool."""
-    d = os.path.expanduser(TOOLS[tool][2])
+    d = _ctx_compat.expand_user(TOOLS[tool][2])
 
     def linked(name):
         p = os.path.join(d, name)
-        return os.path.islink(p) and ours(p, "rules")
+        return _ctx_compat.is_link(p) and ours(p, "rules")
 
     # Installed symlinks are the only module state, so apply defaults only when agent_context.md is absent.
     have = {m for m, f in MODULES.items() if linked(f)}
@@ -218,20 +250,21 @@ def inspect_symlink_dir(d, kind, names, drop=()):
         want = os.path.join(CODE_LINK, kind, name)
         src = os.path.join(src_dir, name)
         link = os.path.join(d, name)
-        if os.path.islink(link):
-            if os.readlink(link) == want:
+        if _ctx_compat.is_link(link):
+            raw_t = _ctx_compat.read_link(link)
+            if _ctx_compat.same_path(raw_t, want) if _ctx_compat.IS_WINDOWS else raw_t == want:
                 ok_names.append(name)
-            elif os.path.realpath(link) == os.path.realpath(src):
+            elif _ctx_compat.same_path(link, src):
                 bad_items.append((name, "should point through .code"))
             else:
-                bad_items.append((name, "points elsewhere: %s" % os.readlink(link)))
+                bad_items.append((name, "points elsewhere: %s" % raw_t))
         elif os.path.exists(link):
             bad_items.append((name, "regular file or directory"))
         else:
             bad_items.append((name, "missing"))
     for name in drop:
         link = os.path.join(d, name)
-        if os.path.islink(link) and ours(link, kind):
+        if _ctx_compat.is_link(link) and ours(link, kind):
             still_drop.append(name)
     return False, ok_names, bad_items, still_drop
 
@@ -266,44 +299,148 @@ def report_symlink_modules(tool, want, first, ok_names, bad_items, still_drop):
 def install_code_link():
     """Point ~/.config/z-agent/.code to this clone. Returns True when rule/skill install can proceed."""
     shown = "code: ~/.config/z-agent/.code"
-    if os.path.islink(CODE_LINK) and os.path.exists(CODE_LINK):
-        if os.path.realpath(CODE_LINK) == ROOT:
+    if _ctx_compat.is_link(CODE_LINK) and os.path.exists(CODE_LINK):
+        if _ctx_compat.same_path(CODE_LINK, ROOT):
             report("OK", "%s -> %s" % (shown, short(ROOT)))
             return True
         # Only one active clone is allowed per user; switching clones requires explicit confirmation.
         report("TODO", "%s points to another clone (%s). Left rules untouched. To switch to this clone, "
-               "confirm with the user, remove that symlink, and run again" % (shown, os.readlink(CODE_LINK)))
+               "confirm with the user, remove that symlink, and run again" % (shown, _ctx_compat.read_link(CODE_LINK)))
         return False
     if os.path.exists(CODE_LINK):
         report("TODO", "%s exists as a regular file or directory. Left rules untouched" % shown)
         return False
     if check:
-        if os.path.islink(CODE_LINK):
-            report("TODO", "%s points to a missing path (%s). Re-run install if the clone moved" % (shown, os.readlink(CODE_LINK)))
+        if _ctx_compat.is_link(CODE_LINK):
+            report("TODO", "%s points to a missing path (%s). Re-run install if the clone moved" % (shown, _ctx_compat.read_link(CODE_LINK)))
         else:
             report("TODO", "%s not installed" % shown)
         return True
-    if os.path.islink(CODE_LINK):
-        os.remove(CODE_LINK)
+    if _ctx_compat.is_link(CODE_LINK):
+        _ctx_compat.remove_link(CODE_LINK)
     os.makedirs(os.path.dirname(CODE_LINK), exist_ok=True)
-    os.symlink(ROOT, CODE_LINK)
+    _ctx_compat.create_symlink(ROOT, CODE_LINK, is_dir=True)
     report("FIX", "%s -> %s" % (shown, short(ROOT)))
     return True
 
 
+def install_bin_entry():
+    """Expose ~/.config/z-agent/bin as a .code/bin symlink on POSIX or .cmd shims on Windows."""
+    shown = "bin: ~/.config/z-agent/bin"
+    if not _ctx_compat.IS_WINDOWS:
+        want = os.path.join(".code", "bin")
+        if _ctx_compat.is_link(BIN_LINK):
+            raw = _ctx_compat.read_link(BIN_LINK)
+            if raw == want:
+                report("OK", "%s -> %s" % (shown, want))
+                return
+            if os.path.exists(BIN_LINK) and _ctx_compat.same_path(BIN_LINK, BIN_DIR):
+                if check:
+                    report("TODO", "%s should point to %s" % (shown, want))
+                else:
+                    _ctx_compat.remove_link(BIN_LINK)
+                    _ctx_compat.create_symlink(want, BIN_LINK, is_dir=True)
+                    report("FIX", "%s -> %s" % (shown, want))
+                return
+            report("TODO", "%s points elsewhere (%s). Leaving untouched" % (shown, raw))
+            return
+        if os.path.exists(BIN_LINK):
+            report("TODO", "%s exists as a regular file or directory. Leaving untouched" % shown)
+            return
+        if check:
+            report("TODO", "%s not installed" % shown)
+            return
+        os.makedirs(os.path.dirname(BIN_LINK), exist_ok=True)
+        _ctx_compat.create_symlink(want, BIN_LINK, is_dir=True)
+        report("FIX", "%s -> %s" % (shown, want))
+        return
+
+    if _ctx_compat.is_link(BIN_LINK) or (os.path.exists(BIN_LINK) and not os.path.isdir(BIN_LINK)):
+        report("TODO", "%s is not a directory. Leaving untouched" % shown)
+        return
+    names = cli_names()
+    wanted_files = {n + ".cmd": shim_content(n) for n in names}
+    if not os.path.isdir(BIN_LINK):
+        if check:
+            report("TODO", "%s not installed" % shown)
+            return
+        os.makedirs(BIN_LINK, exist_ok=True)
+    updated, removed, shadowed = 0, 0, []
+    for fname, body in sorted(wanted_files.items()):
+        fpath = os.path.join(BIN_LINK, fname)
+        if os.path.lexists(fpath):
+            if os.path.isdir(fpath) or not is_our_shim(fpath):
+                shadowed.append(fname)
+                continue
+            try:
+                with open(fpath, encoding="utf-8", newline="") as f:
+                    cur = f.read()
+            except OSError:
+                cur = ""
+            if cur == body:
+                continue
+        if not check:
+            write_text(fpath, body)
+        updated += 1
+    if os.path.isdir(BIN_LINK):
+        for fname in sorted(os.listdir(BIN_LINK)):
+            if fname in wanted_files or not fname.lower().endswith(".cmd"):
+                continue
+            fpath = os.path.join(BIN_LINK, fname)
+            if os.path.isfile(fpath) and is_our_shim(fpath):
+                if not check:
+                    os.remove(fpath)
+                removed += 1
+    for fname in shadowed:
+        report("TODO", "%s/%s exists and is not a z-agent shim. Leaving untouched" % (shown, fname))
+    if updated or removed:
+        if check:
+            report("TODO", "%s shims out of date (%d to update, %d to remove)" % (shown, updated, removed))
+        else:
+            report("FIX", "%s (%d shims updated, %d removed)" % (shown, updated, removed))
+    elif not shadowed:
+        report("OK", "%s (%d shims)" % (shown, len(wanted_files)))
+
+
+def uninstall_bin_entry():
+    shown = "bin: ~/.config/z-agent/bin"
+    if not _ctx_compat.IS_WINDOWS:
+        if _ctx_compat.is_link(BIN_LINK):
+            raw = _ctx_compat.read_link(BIN_LINK)
+            if raw == os.path.join(".code", "bin") or (os.path.exists(BIN_LINK) and _ctx_compat.same_path(BIN_LINK, BIN_DIR)):
+                _ctx_compat.remove_link(BIN_LINK)
+                report("FIX", "removed %s" % shown)
+        return
+    if not os.path.isdir(BIN_LINK) or _ctx_compat.is_link(BIN_LINK):
+        return
+    removed = 0
+    for fname in sorted(os.listdir(BIN_LINK)):
+        fpath = os.path.join(BIN_LINK, fname)
+        if fname.lower().endswith(".cmd") and os.path.isfile(fpath) and is_our_shim(fpath):
+            os.remove(fpath)
+            removed += 1
+    if removed:
+        report("FIX", "removed %d shims from %s" % (removed, shown))
+    try:
+        if not os.listdir(BIN_LINK):
+            os.rmdir(BIN_LINK)
+    except OSError:
+        pass
+
+
 def is_other_clone_link(link, kind):
     """Return True if a symlink points into another z-agent clone."""
-    raw = os.readlink(link)
+    raw = _ctx_compat.read_link(link)
     target = os.path.normpath(os.path.join(os.path.dirname(link), raw))
     if os.path.basename(os.path.dirname(target)) != kind:
         return False
     parent = os.path.dirname(os.path.dirname(target))
-    code_parent = os.path.join(os.path.realpath(os.path.dirname(CODE_LINK)), ".code")
-    if parent in (CODE_LINK, code_parent):
+    code_parent = os.path.join(_ctx_compat.canon_path(os.path.dirname(CODE_LINK)), ".code")
+    if any(_ctx_compat.same_path(parent, c) for c in (CODE_LINK, code_parent)):
         return False
-    real = os.path.realpath(link)
+    real = _ctx_compat.canon_path(link)
     real_parent = os.path.dirname(os.path.dirname(real)) if os.path.basename(os.path.dirname(real)) == kind else ""
-    if real_parent == ROOT:
+    if real_parent and _ctx_compat.same_path(real_parent, ROOT):
         return False
     for p in (parent, real_parent):
         if not p:
@@ -328,32 +465,33 @@ def check_extra_links(tool, target, d, kind, names, drop, readonly):
     # Remove links to deleted entries in owned dirs and flag links into other clones.
     for name in sorted(os.listdir(d)):
         link = os.path.join(d, name)
-        if not os.path.islink(link) or name in names or (name in drop and ours(link, kind)):
+        if not _ctx_compat.is_link(link) or name in names or (name in drop and ours(link, kind)):
             continue
-        real = os.path.realpath(link)
-        if os.path.dirname(real) == os.path.realpath(src_dir) and not os.path.exists(real):
+        real = _ctx_compat.canon_path(link)
+        if _ctx_compat.same_path(os.path.dirname(real), src_dir) and not os.path.exists(real):
             if readonly:
                 report("WARN", "%s: %s/%s points to a deleted %s (in symlink target; leaving untouched)"
                        % (tool, target, name, what))
             elif check:
                 report("TODO", "%s: %s/%s points to a deleted %s" % (tool, target, name, what))
             else:
-                os.remove(link)
+                _ctx_compat.remove_link(link)
                 report("FIX", "%s: removed %s/%s (deleted %s)" % (tool, target, name, what))
         elif is_other_clone_link(link, kind):
             report("TODO", "%s: %s/%s points to another clone (%s). Leaving untouched"
-                   % (tool, target, name, os.readlink(link)))
+                   % (tool, target, name, _ctx_compat.read_link(link)))
         elif kind == "rules" and name in MODULES.values() and not os.path.exists(link):
             report("TODO", "%s: %s/%s points to a missing path (%s). Leaving untouched"
-                   % (tool, target, name, os.readlink(link)))
+                   % (tool, target, name, _ctx_compat.read_link(link)))
 
 
 def install_dir(tool, target, kind, names, drop=()):
     """Install links in target dir. Return True when a symlink target needs manual updates."""
     src_dir, what = (RULES, "rule") if kind == "rules" else (SKILLS, "skill")
-    d = os.path.expanduser(target)
-    if os.path.islink(d):
-        raw = os.readlink(d)
+    is_dir_link = kind == "skills"
+    d = _ctx_compat.expand_user(target)
+    if _ctx_compat.is_link(d):
+        raw = _ctx_compat.read_link(d)
         broken, ok_names, bad_items, still_drop = inspect_symlink_dir(d, kind, names, drop)
         if broken:
             why = "points to a non-directory (%s)" % raw if os.path.exists(d) else "is a broken symlink to %s" % raw
@@ -393,36 +531,37 @@ def install_dir(tool, target, kind, names, drop=()):
         want = os.path.join(CODE_LINK, kind, name)
         link = os.path.join(d, name)
         shown = "%s: %s/%s" % (tool, target, name)
-        if os.path.islink(link):
-            if os.readlink(link) == want:
+        if _ctx_compat.is_link(link):
+            raw_t = _ctx_compat.read_link(link)
+            if _ctx_compat.same_path(raw_t, want) if _ctx_compat.IS_WINDOWS else raw_t == want:
                 report("OK", shown)
                 continue
-            if os.path.realpath(link) != os.path.realpath(src):
-                report("TODO", "%s points elsewhere (%s). Leaving untouched" % (shown, os.readlink(link)))
+            if not _ctx_compat.same_path(link, src):
+                report("TODO", "%s points elsewhere (%s). Leaving untouched" % (shown, raw_t))
                 continue
             # Relink direct clone symlinks through .code so moving the clone only updates one symlink.
             if check:
                 report("TODO", "%s should point through .code" % shown)
             else:
-                os.remove(link)
-                os.symlink(want, link)
+                _ctx_compat.remove_link(link)
+                _ctx_compat.create_symlink(want, link, is_dir=is_dir_link)
                 report("FIX", "%s -> relinked through .code" % shown)
         elif os.path.exists(link):
             report("TODO", "%s already exists as a regular file or directory. Leaving untouched" % shown)
         elif check:
             report("TODO", "%s not installed" % shown)
         else:
-            os.symlink(want, link)
+            _ctx_compat.create_symlink(want, link, is_dir=is_dir_link)
             report("FIX", "%s -> %s" % (shown, short(want)))
 
     for name in drop:
         link = os.path.join(d, name)
-        if not (os.path.islink(link) and ours(link, kind)):
+        if not (_ctx_compat.is_link(link) and ours(link, kind)):
             continue
         if check:
             report("TODO", "%s: %s/%s should be removed (disabled module)" % (tool, target, name))
         else:
-            os.remove(link)
+            _ctx_compat.remove_link(link)
             report("FIX", "%s: removed %s/%s (disabled module)" % (tool, target, name))
 
     check_extra_links(tool, target, d, kind, names, drop, readonly=False)
@@ -438,32 +577,39 @@ def codex_block(names):
             "%s\n%s\n" % (BEGIN, files, END))
 
 
+def _read_md(path):
+    if not os.path.exists(path):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
 def codex_rules_unloaded():
     """Return True if ~/.codex/AGENTS.md is a symlink whose target has no z-agent block."""
-    path = os.path.expanduser(CODEX_MD)
-    if not os.path.islink(path):
+    path = _ctx_compat.expand_user(CODEX_MD)
+    if not _ctx_compat.is_link(path):
         return False
-    return not BLOCK.search(open(path).read() if os.path.exists(path) else "")
+    return not BLOCK.search(_read_md(path))
 
 
 def install_codex_md(names):
-    path = os.path.expanduser(CODEX_MD)
+    path = _ctx_compat.expand_user(CODEX_MD)
     block = codex_block(names)
-    if os.path.islink(path):
+    if _ctx_compat.is_link(path):
         # Do not modify symlink targets owned by dotfiles or another manager.
-        text = open(path).read() if os.path.exists(path) else ""
+        text = _read_md(path)
         if block in text:
             report("OK", "Codex: %s block" % CODEX_MD)
         elif not BLOCK.search(text):
             report("WARN", "Codex: rules NOT loaded. %s is a symlink to %s without a z-agent block, the only "
                    "path Codex has to these rules. Leaving the link target untouched. To load them, confirm with "
-                   "the user and add the block below to the link target.\n%s" % (CODEX_MD, os.readlink(path), block))
+                   "the user and add the block below to the link target.\n%s" % (CODEX_MD, _ctx_compat.read_link(path), block))
         else:
             report("WARN", "Codex: %s is a symlink to %s whose z-agent block is out of date; leaving untouched. "
                    "To update it, confirm with the user and replace that block in the link target with the block below.\n%s"
-                   % (CODEX_MD, os.readlink(path), block))
+                   % (CODEX_MD, _ctx_compat.read_link(path), block))
         return
-    text = open(path).read() if os.path.exists(path) else ""
+    text = _read_md(path)
     if BLOCK.search(text):
         new = BLOCK.sub(lambda m: block, text, count=1)
     else:
@@ -474,7 +620,7 @@ def install_codex_md(names):
         report("TODO", "Codex: %s block %s" % (CODEX_MD, "needs update" if BLOCK.search(text) else "missing"))
     else:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(new)
         report("FIX", "Codex: %s block %s" % (CODEX_MD, "updated" if BLOCK.search(text) else "added"))
 
@@ -490,18 +636,21 @@ def write_text(path, text):
     """Write atomically via a temp file while preserving existing file permissions."""
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
-    if os.path.exists(path):
-        mode = os.stat(path).st_mode & 0o7777
-    else:
-        umask = os.umask(0)
-        os.umask(umask)
-        mode = 0o666 & ~umask
+    mode = None
+    if not _ctx_compat.IS_WINDOWS:
+        if os.path.exists(path):
+            mode = os.stat(path).st_mode & 0o7777
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
     fd, tmp = tempfile.mkstemp(dir=d, prefix="." + os.path.basename(path) + ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        _ctx_compat.atomic_replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -509,7 +658,7 @@ def write_text(path, text):
 
 
 def load_created():
-    if os.path.islink(CREATED_HOOKS) or not os.path.isfile(CREATED_HOOKS):
+    if _ctx_compat.is_link(CREATED_HOOKS) or not os.path.isfile(CREATED_HOOKS):
         return set()
     try:
         with open(CREATED_HOOKS, encoding="utf-8") as f:
@@ -519,7 +668,7 @@ def load_created():
 
 
 def mark_created(tool, created):
-    if os.path.islink(CREATED_HOOKS):
+    if _ctx_compat.is_link(CREATED_HOOKS):
         return
     cur = load_created()
     nxt = (cur | {tool}) if created else (cur - {tool})
@@ -531,14 +680,26 @@ def mark_created(tool, created):
         os.remove(CREATED_HOOKS)
 
 
+def _is_our_cmd_str(c):
+    if c == HOOK_CMD or c.startswith(HOOK_CMD + " "):
+        return True
+    if _ctx_compat.IS_WINDOWS and HOOK_PATH_WIN:
+        return HOOK_PATH_WIN.lower() in c.lower() or HOOK_PATH_WIN.replace("\\", "/").lower() in c.lower()
+    return False
+
+
 def is_our_handler(h):
     c = h.get("command") if isinstance(h, dict) else None
-    return isinstance(c, str) and (c == HOOK_CMD or c.startswith(HOOK_CMD + " "))
+    return isinstance(c, str) and _is_our_cmd_str(c)
 
 
 def contains_hook_cmd(v):
     if isinstance(v, str):
-        return HOOK_CMD in v
+        if HOOK_CMD in v:
+            return True
+        if _ctx_compat.IS_WINDOWS and HOOK_PATH_WIN:
+            return HOOK_PATH_WIN.lower() in v.lower() or HOOK_PATH_WIN.replace("\\", "/").lower() in v.lower()
+        return False
     if isinstance(v, list):
         return any(contains_hook_cmd(x) for x in v)
     if isinstance(v, dict):
@@ -650,9 +811,9 @@ def hook_events(tool, publish):
 
 def install_hook(tool, publish):
     """Install our hooks for tool. The publish guard is added when publish is set and removed otherwise."""
-    path = os.path.expanduser(HOOK_FILES[tool])
+    path = _ctx_compat.expand_user(HOOK_FILES[tool])
     events = hook_events(tool, publish)
-    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
+    if _ctx_compat.is_link(path) or (os.path.lexists(path) and not os.path.isfile(path)):
         for event in events:
             report("WARN", "skipping %s. Config path is a symlink or not a regular file. Confirm with the user "
                    "and add the hook manually" % hook_shown(tool, event))
@@ -708,37 +869,43 @@ def install_hook(tool, publish):
 def ours(link, kind):
     """Return True if link goes through .code or directly into this clone."""
     src_dir = RULES if kind == "rules" else SKILLS
-    return (os.readlink(link).startswith(os.path.join(CODE_LINK, kind) + os.sep)
-            or os.path.dirname(os.path.realpath(link)) == os.path.realpath(src_dir))
+    raw = _ctx_compat.read_link(link)
+    code_prefix = os.path.join(CODE_LINK, kind) + os.sep
+    if _ctx_compat.IS_WINDOWS:
+        if os.path.normcase(raw).startswith(os.path.normcase(code_prefix)):
+            return True
+    elif raw.startswith(code_prefix):
+        return True
+    return _ctx_compat.same_path(os.path.dirname(_ctx_compat.canon_path(link)), src_dir)
 
 
 def uninstall_dir(tool, target, kind):
-    d = os.path.expanduser(target)
-    if os.path.islink(d) or not os.path.isdir(d):
+    d = _ctx_compat.expand_user(target)
+    if _ctx_compat.is_link(d) or not os.path.isdir(d):
         return
     for name in sorted(os.listdir(d)):
         link = os.path.join(d, name)
-        if os.path.islink(link) and ours(link, kind):
-            os.remove(link)
+        if _ctx_compat.is_link(link) and ours(link, kind):
+            _ctx_compat.remove_link(link)
             report("FIX", "%s: removed %s/%s" % (tool, target, name))
 
 
 def uninstall_codex_md():
-    path = os.path.expanduser(CODEX_MD)
-    text = open(path).read() if os.path.isfile(path) else ""
+    path = _ctx_compat.expand_user(CODEX_MD)
+    text = _read_md(path) if os.path.isfile(path) else ""
     m = BLOCK.search(text)
     if not m:
         return
-    if os.path.islink(path):
+    if _ctx_compat.is_link(path):
         report("WARN", "Codex: %s is a symlink to %s; leaving untouched. Confirm with the user "
-               "and remove the z-agent block from the link target" % (CODEX_MD, os.readlink(path)))
+               "and remove the z-agent block from the link target" % (CODEX_MD, _ctx_compat.read_link(path)))
         return
     pre, post = text[:m.start()], text[m.end():]
     # Also drop the blank line that install_codex_md inserted before the block.
     if not post and pre.endswith("\n\n"):
         pre = pre[:-1]
     if (pre + post).strip():
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(pre + post)
         report("FIX", "Codex: removed %s block" % CODEX_MD)
     else:
@@ -816,7 +983,7 @@ def hook_without(tool, event, text):
 
 def uninstall_hook(tool):
     """Remove our hook handlers for tool. Returns True if a ctx-hook reference remains."""
-    path = os.path.expanduser(HOOK_FILES[tool])
+    path = _ctx_compat.expand_user(HOOK_FILES[tool])
     shown = "%s: %s hooks" % (TOOLS[tool][0], HOOK_FILES[tool])
     removed = []
     if not os.path.lexists(path):
@@ -825,7 +992,7 @@ def uninstall_hook(tool):
     text = ""
     try:
         text = read_text(path) if os.path.isfile(path) else ""
-        if os.path.islink(path) or not os.path.isfile(path):
+        if _ctx_compat.is_link(path) or not os.path.isfile(path):
             raise ValueError("config path is a symlink or not a regular file")
         new = text
         for event in hook_events(tool, True):
@@ -834,11 +1001,14 @@ def uninstall_hook(tool):
                 removed.append(hook_shown(tool, event))
             new = nxt
     except ValueError as e:
-        has_ref = HOOK_CMD in text
+        has_ref = contains_hook_cmd(text)
         if not has_ref and os.path.isfile(path):
             try:
                 with open(path, "rb") as f:
-                    has_ref = HOOK_CMD.encode("ascii") in f.read()
+                    raw = f.read()
+                has_ref = HOOK_CMD.encode("utf-8") in raw or (
+                    bool(HOOK_PATH_WIN) and HOOK_PATH_WIN.encode("utf-8").lower() in raw.lower()
+                )
             except OSError:
                 pass
         if has_ref:
@@ -846,7 +1016,7 @@ def uninstall_hook(tool):
             return True
         return False
     doc = json.loads(new)
-    still = HOOK_CMD in new or contains_hook_cmd(doc)
+    still = contains_hook_cmd(new) or contains_hook_cmd(doc)
     if new != text:
         if tool in load_created() and doc == {} and not still:
             os.remove(path)
@@ -871,11 +1041,11 @@ def uninstall(chosen):
     """Remove items installed by this clone and return the exit code."""
     shown = "code: ~/.config/z-agent/.code"
     # Refuse to uninstall another clone's active installation so its sessions keep working.
-    if os.path.islink(CODE_LINK) and os.path.exists(CODE_LINK) and os.path.realpath(CODE_LINK) != ROOT:
+    if _ctx_compat.is_link(CODE_LINK) and os.path.exists(CODE_LINK) and not _ctx_compat.same_path(CODE_LINK, ROOT):
         report("WARN", "%s points to another clone (%s). Nothing was removed. Run ctx-install --uninstall "
-               "from that clone instead" % (shown, os.readlink(CODE_LINK)))
+               "from that clone instead" % (shown, _ctx_compat.read_link(CODE_LINK)))
         return 1
-    if os.path.lexists(CODE_LINK) and not os.path.islink(CODE_LINK):
+    if os.path.lexists(CODE_LINK) and not _ctx_compat.is_link(CODE_LINK):
         report("WARN", "%s exists as a regular file or directory. Nothing was removed" % shown)
         return 1
     tools = chosen or list(ORDER)
@@ -895,10 +1065,11 @@ def uninstall(chosen):
             report("WARN", "kept %s (hook config still references ctx-hook: %s). Remove the remaining hook "
                    "manually and run --uninstall again" % (shown, names))
     else:
-        if os.path.isfile(CREATED_HOOKS) and not os.path.islink(CREATED_HOOKS):
+        if os.path.isfile(CREATED_HOOKS) and not _ctx_compat.is_link(CREATED_HOOKS):
             os.remove(CREATED_HOOKS)
-        if os.path.islink(CODE_LINK):
-            os.remove(CODE_LINK)
+        uninstall_bin_entry()
+        if _ctx_compat.is_link(CODE_LINK):
+            _ctx_compat.remove_link(CODE_LINK)
             report("FIX", "removed %s" % shown)
     if not changed and not kept_hooks:
         report("OK", "no installed z-agent items to remove")
@@ -938,12 +1109,14 @@ def install_config():
 
 def main():
     global check
+    _ctx_compat.ensure_utf8_stdio()
     mode, chosen, on, off = parse_args(sys.argv[1:])
     if mode == "uninstall":
         sys.exit(uninstall(chosen))
     check = mode == "check"
     if not install_code_link():
         sys.exit(1 if check else 0)
+    install_bin_entry()
     tools = chosen or detect()
     report_tools(tools, bool(chosen))
     drop = [MODULES[m] for m in sorted(off)]
@@ -957,15 +1130,15 @@ def main():
     for t in tools:
         # Inspect existing links before writing so first-install defaults apply accurately.
         want, first = modules_for(t, on, off)
-        d = os.path.expanduser(TOOLS[t][2])
+        d = _ctx_compat.expand_user(TOOLS[t][2])
         # A rule still linked in a read-only symlink target stays loaded, so its guard stays too.
         pa = os.path.join(d, MODULES["publishing_approval"])
         publish[t] = "publishing_approval" in want or (
-            os.path.islink(d) and os.path.islink(pa) and ours(pa, "rules"))
+            _ctx_compat.is_link(d) and _ctx_compat.is_link(pa) and ours(pa, "rules"))
         rules[t] = rule_names(want)
         if t == "codex" and codex_md_unloaded:
             report_modules(t, want, first, loaded=False)
-        elif os.path.islink(d):
+        elif _ctx_compat.is_link(d):
             _, ok_names, bad_items, still_drop = inspect_symlink_dir(d, "rules", rules[t], drop)
             report_symlink_modules(t, want, first, ok_names, bad_items, still_drop)
         else:

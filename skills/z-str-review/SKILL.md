@@ -12,14 +12,14 @@ Generate an honest, evidence-based progress and gap review from strategy data an
 
 ## Steps
 
-1. Run `~/.config/z-agent/.code/bin/str-status`.
+1. Run `~/.config/z-agent/bin/str-status`.
    - If strategy is not initialized, tell the user to run `/z-str-init` and stop.
 2. If context workspaces exist (`~/.config/z-agent/.code/.context/workspaces`, or `~/.config/z-agent/.code/workspaces` in standalone mode), run:
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-impact --by kr
-   ~/.config/z-agent/.code/bin/ctx-impact --by rp
-   ~/.config/z-agent/.code/bin/ctx-impact --gaps
+   ~/.config/z-agent/bin/ctx-impact --by kr
+   ~/.config/z-agent/bin/ctx-impact --by rp
+   ~/.config/z-agent/bin/ctx-impact --gaps
    ```
 
    If the user gave a date range (`--since YYYY-MM-DD`), pass it through. If `agent-context` is not in use, review directly against `STRATEGY.md`, `okr_file`, and `promo_file`.

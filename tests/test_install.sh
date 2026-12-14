@@ -790,6 +790,11 @@ good=1
 for r in $srefs; do [ -f "$root/${r#*/.code/}" ] || good=0; done
 if [ -n "$srefs" ] && [ $good -eq 1 ]; then ok "code paths referenced in skills exist"; else bad "skill code paths [$srefs]"; fi
 
+brefs=$(grep -hoE '~/.config/z-agent/bin/[a-z0-9_-]+' "$RULES"/*.md "$RULES"/attached/*.md "$SKILLS"/*/SKILL.md | sort -u)
+good=1
+for r in $brefs; do [ -f "$root/bin/${r##*/}" ] || good=0; done
+if [ -n "$brefs" ] && [ $good -eq 1 ]; then ok "bin command paths referenced in rules and skills exist"; else bad "bin command paths [$brefs]"; fi
+
 # Standalone strategy rule is always_on and does not depend on ctx-start: skip.
 if [ "$(head -1 "$RULES/agent_strategy.md" 2>/dev/null)" = "---" ] \
    && sed -n '2,3p' "$RULES/agent_strategy.md" | grep -qx 'trigger: always_on' \
@@ -825,13 +830,16 @@ H=$S/attached; tools3 "$H"
 out=$(HOME=$H "$BIN/ctx-install" 2>&1); rc1=$?
 good=1
 [ -f "$RULES/attached/agent_context.md" ] || good=0
+[ -L "$H/.config/z-agent/bin" ] && [ "$(readlink "$H/.config/z-agent/bin")" = ".code/bin" ] || good=0
 for d in .gemini/config/rules .claude/rules .codex/rules; do
   [ ! -e "$H/$d/attached" ] && [ ! -L "$H/$d/attached" ] && [ -L "$H/$d/agent_context.md" ] || good=0
 done
 ! grep -q 'attached' "$H/.codex/AGENTS.md" || good=0
 grep -qF '`~/.config/z-agent/.code/rules/attached/agent_context.md`' "$RULES/agent_context.md" || good=0
-if [ $rc1 -eq 0 ] && [ $good -eq 1 ]; then
-  ok "rules/attached/ is never linked and the core rule names its path"; else bad "attached rc=$rc1 $out"; fi
+out_u=$(HOME=$H "$BIN/ctx-install" --uninstall 2>&1); rc_u=$?
+[ ! -e "$H/.config/z-agent/bin" ] && [ ! -L "$H/.config/z-agent/bin" ] || good=0
+if [ $rc1 -eq 0 ] && [ $rc_u -eq 0 ] && [ $good -eq 1 ]; then
+  ok "rules/attached/ is never linked, ~/.config/z-agent/bin links to .code/bin and uninstalls cleanly"; else bad "attached/bin rc=$rc1/$rc_u $out $out_u"; fi
 
 echo "pass=$pass fail=$fail"
 [ $fail -eq 0 ]

@@ -1,454 +1,569 @@
-#!/usr/bin/env bash
-# Bootstrap a context directory and register its local binding in ~/.local/state/z-agent/links.json. Idempotent.
-#
-# Usage
-#   ctx-init [--main-branch <branch>] [--existing continue|keep|fresh]
-#   ctx-init --on [--topic <topic>] [--main-branch <branch>] [--nested]
-#   ctx-init --off
-#   ctx-init --prune [--dry-run | <path> ...]
-#
-#   In a linked worktree, creates a context named after the worktree directory; outside one, skips.
-#   --existing  User choice when an unbound worktree meets a same-name context (continue or keep)
-#               or an archived context of this checkout (fresh).
-#   --on        Enable dir mode outside a worktree and create or join a topic (default main).
-#               If no binding exists here yet and an ancestor has dir mode enabled, prints
-#               "ctx-init: confirm nested workspace ..." and exits 0 without writing unless --nested is set.
-#   --nested    Confirm creating an independent dir-mode workspace under an enabled ancestor.
-#   --off       Remove the dir-mode local binding while keeping all topics intact.
-#   --prune     Remove stale entries from ~/.local/state/z-agent/links.json (or only the given paths).
-#               Pass --dry-run to inspect stale bindings and their active contexts or topics without writing.
-#   A new context keeps a marker under .git/ctx-pending/ until its bootstrap commit lands.
-#   A later run from that checkout or directory finishes the binding, hook wiring, and commit.
-#   CTX_INIT_BARRIER  Test hook that holds concurrent runs before mv so tests can force a race.
-set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Bootstrap a context directory and register its local binding in ~/.local/state/z-agent/links.json. Idempotent.
 
-MAIN=""
-MODE=""
-TOPIC=""
-EXISTING=""
-NESTED=0
-DRY_RUN=0
-PRUNE_PATHS=()
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --main-branch) [ $# -ge 2 ] || die "--main-branch requires a branch name."; MAIN="$2"; shift 2 ;;
-    --on|--off|--prune) [ -z "$MODE" ] || die "pass only one of --on, --off, or --prune."; MODE="${1#--}"; shift ;;
-    --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
-    --existing) [ $# -ge 2 ] || die "--existing requires continue, keep, or fresh."; EXISTING="$2"; shift 2 ;;
-    --nested) NESTED=1; shift ;;
-    --dry-run) DRY_RUN=1; shift ;;
-    -*) die "unknown argument: $1 (see usage in $0 header)" ;;
-    *) PRUNE_PATHS+=("$1"); shift ;;
-  esac
-done
-[ -z "$TOPIC" ] || [ "$MODE" = on ] || die "--topic requires --on."
-[ "$NESTED" -eq 0 ] || [ "$MODE" = on ] || die "--nested requires --on."
-[ "$DRY_RUN" -eq 0 ] || [ "$MODE" = prune ] || die "--dry-run requires --prune."
-[ -z "${PRUNE_PATHS[0]+x}" ] || [ "$MODE" = prune ] || die "unknown argument: ${PRUNE_PATHS[0]} (see usage in $0 header)"
-[ "$DRY_RUN" -eq 0 ] || [ -z "${PRUNE_PATHS[0]+x}" ] || die "--dry-run cannot be combined with explicit paths."
-[ -z "$MAIN" ] || [ "$MODE" != off ] || die "--off does not accept other arguments."
-[ -z "$MAIN" ] || [ "$MODE" != prune ] || die "--prune does not accept other arguments."
-case "$EXISTING" in ""|continue|keep|fresh) ;; *) die "--existing must be continue, keep, or fresh: $EXISTING" ;; esac
-[ -z "$EXISTING" ] || [ -z "$MODE" ] || die "--existing cannot be combined with --on, --off, or --prune."
+Usage
+  ctx-init [--main-branch <branch>] [--existing continue|keep|fresh]
+  ctx-init --on [--topic <topic>] [--main-branch <branch>] [--nested]
+  ctx-init --off
+  ctx-init --prune [--dry-run | <path> ...]
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import tempfile
+import time
 
-if [ "$MODE" = prune ]; then
-  if [ "$DRY_RUN" -eq 1 ]; then
-    REPORT="$(python3 "$CTX_BIN/_ctx_links.py" stale-report)" || exit 1
-    if [ -z "$REPORT" ]; then
-      printf 'ctx-init: no stale bindings\n'
-    else
-      printf '%s\n' "$REPORT"
-    fi
-    exit 0
-  fi
-  PRUNED="$(python3 "$CTX_BIN/_ctx_links.py" prune ${PRUNE_PATHS[@]+"${PRUNE_PATHS[@]}"})" || exit 1
-  if [ -z "$PRUNED" ]; then
-    printf 'ctx-init: no stale bindings\n'
-  else
-    while IFS=$'\t' read -r p_root p_mode p_target p_reason; do
-      [ -n "$p_root" ] || continue
-      printf 'ctx-init: pruned %s (%s) -> %s (%s)\n' "$p_root" "$p_mode" "$p_target" "$p_reason"
-    done <<<"$PRUNED"
-  fi
-  exit 0
-fi
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+import _ctx_links  # noqa: E402
 
-if ctx_is_linked_worktree; then
-  [ -z "$MODE" ] || die "worktrees are always enabled and do not use --$MODE: $PWD"
-elif [ -n "$CTX_GIT_DUBIOUS" ]; then
-  die "git refused repository due to dubious ownership: $PWD
-$CTX_GIT_DUBIOUS"
-elif [ -z "$MODE" ]; then
-  printf 'ctx-init: skip (not a linked worktree) %s\n' "$PWD"
-  exit 0
-elif [ "$MODE" = off ]; then
-  ROOT="$(ctx_dir_root)" || exit 1
-  TARGET="$(python3 "$CTX_BIN/_ctx_links.py" remove "$ROOT" dir)" || exit 1
-  if [ -n "$TARGET" ]; then
-    printf 'ctx-init: disabled %s\n          topics remain in %s\n' "$ROOT" "$TARGET"
-    printf 'Status line: z-agent: off (supersedes any earlier [z-agent turn] line for this turn)\n'
-  else
-    printf 'ctx-init: already disabled %s\n' "$ROOT"
-  fi
-  exit 0
-else
-  TOPIC="${TOPIC:-main}"
-  ctx_check_topic "$TOPIC"
-fi
 
-# Verify git identity and local registry before writing any files so failures never leave partial state.
-ctx_require_git_identity
-python3 "$CTX_BIN/_ctx_links.py" check || exit 1
+def _barrier_wait():
+    barrier = os.environ.get("CTX_INIT_BARRIER", "")
+    if not barrier:
+        return
+    n_str, bd = barrier.split(":", 1)
+    n = int(n_str)
+    for _ in range(600):
+        try:
+            if len(os.listdir(bd)) >= n:
+                return
+        except OSError:
+            return
+        time.sleep(0.05)
 
-FINISH=""
-STATE=""
-if [ -z "$MODE" ]; then
-  ctx_resolve
-  ROOT="$CTX_WORKTREE"
-  BASE_NAME="$(basename "$CTX_WORKTREE")"
-  NAME="$CTX_BRANCH_DIR"
-  IS_GIT=1
-  RERUN="$CTX_BIN/ctx-init"
-  EXISTING_USED=""
-  WT_BINDING="$(ctx_link_get "$CTX_WORKTREE" worktree)"
-  # Refuse to attach silently when an unbound worktree meets a same-name context (B5).
-  if [ -z "$WT_BINDING" ]; then
-    case "$(ctx_same_name "$CTX_DIR" "$CTX_WORKTREE")" in
-      topic) die "$CTX_DIR is a dir-mode topic. Cannot use the same name for a worktree context.
-  Notify the user (rename the worktree or archive the topic)." ;;
-      other) die "$CTX_DIR is not a context (missing HANDOFF.md). Cannot use the same name for a worktree context. Notify the user." ;;
-      resume)
-        STATE="finishing an interrupted bootstrap" FINISH=1
-        if [ "$EXISTING" = keep ]; then
-          if ctx_is_kept_name "$NAME" "$BASE_NAME"; then
-            EXISTING_USED=1
-          else
-            for _d in "$CTX_WS_DIR/$BASE_NAME"-*; do
-              if [ -f "$_d/HANDOFF.md" ] && ctx_is_kept_name "${_d##*/}" "$BASE_NAME"; then
-                EXISTING_USED=1
+
+def _sweep_old_temps(git_dir):
+    cutoff = time.time() - 3600.0
+    try:
+        for entry in os.listdir(git_dir):
+            if not entry.startswith("ctx-init."):
+                continue
+            full = os.path.join(git_dir, entry)
+            try:
+                if os.path.isdir(full) and not _ctx_compat.is_link(full) and os.path.getmtime(full) < cutoff:
+                    shutil.rmtree(full, ignore_errors=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _write_workspace_json(out_path, repo_path, main_branch):
+    repo_short = _ctx_compat.short_path(_ctx_compat.canon_path(repo_path))
+    with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"path": repo_short, "main_branch": main_branch}, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+
+def _substitute_templates(root, ws, bdir, branch, bug, issue, created, host, worktree):
+    wt_short = _ctx_compat.short_path(_ctx_compat.canon_path(worktree))
+    repl = {
+        "{{WORKSPACE}}": ws,
+        "{{BRANCH_DIR}}": bdir,
+        "{{BRANCH}}": branch,
+        "{{BUG}}": bug,
+        "{{ISSUE}}": issue,
+        "{{CREATED}}": created,
+        "{{HOST}}": host,
+        "{{WORKTREE}}": wt_short,
+    }
+    for d, _, names in os.walk(root):
+        for name in names:
+            if not name.endswith(".md"):
+                continue
+            path = os.path.join(d, name)
+            with open(path, encoding="utf-8") as f:
+                s = f.read()
+            if "{{" not in s:
+                continue
+            for k, v in repl.items():
+                s = s.replace(k, v)
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(s)
+
+
+def _convert_handoff_to_topic(path, topic):
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    out, skip = [lines[0]], False
+    for line in lines[1:end]:
+        if skip and line[:1].isspace():
+            continue
+        key = line.split(":", 1)[0]
+        skip = key == "worktrees"
+        if key == "branch_dir":
+            out.append("topic: " + topic)
+        elif key not in ("branch", "worktrees"):
+            out.append(line)
+    if "topic: " + topic not in out:
+        out.insert(1, "topic: " + topic)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out + lines[end:]) + "\n")
+
+
+def _maybe_kill_bind(stage):
+    """Test hook (CTX_INIT_KILL_BIND=<trigger_file>) that kills the process group around set_binding."""
+    trig = os.environ.get("CTX_INIT_KILL_BIND", "")
+    if not trig or not os.path.isfile(trig):
+        return
+    try:
+        with open(trig, encoding="utf-8") as f:
+            parts = f.read().split()
+    except OSError:
+        return
+    sig_name = parts[0] if parts else "TERM"
+    when = parts[1] if len(parts) > 1 else "before"
+    if when != stage:
+        return
+    try:
+        os.unlink(trig)
+    except OSError:
+        return
+    if not _ctx_compat.IS_WINDOWS:
+        sig = getattr(signal, "SIG" + sig_name, signal.SIGTERM)
+        os.kill(0, sig)
+    else:
+        os._exit(143)
+
+
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    if not _ctx_compat.IS_WINDOWS:
+        signal.signal(signal.SIGTERM, lambda s, _f: sys.exit(128 + s))
+    paths = _ctx_core.load_paths()
+
+    main_branch = ""
+    mode = ""
+    topic = ""
+    existing = ""
+    nested = False
+    dry_run = False
+    prune_paths = []
+
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--main-branch":
+            if i + 1 >= len(argv):
+                _ctx_core.die("--main-branch requires a branch name.")
+            main_branch = argv[i + 1]
+            i += 2
+        elif a in ("--on", "--off", "--prune"):
+            if mode:
+                _ctx_core.die("pass only one of --on, --off, or --prune.")
+            mode = a[2:]
+            i += 1
+        elif a == "--topic":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--topic requires a topic name.")
+            topic = argv[i + 1]
+            i += 2
+        elif a == "--existing":
+            if i + 1 >= len(argv):
+                _ctx_core.die("--existing requires continue, keep, or fresh.")
+            existing = argv[i + 1]
+            i += 2
+        elif a == "--nested":
+            nested = True
+            i += 1
+        elif a == "--dry-run":
+            dry_run = True
+            i += 1
+        elif a.startswith("-"):
+            _ctx_core.die("unknown argument: %s (see usage in %s header)" % (a, sys.argv[0]))
+        else:
+            prune_paths.append(a)
+            i += 1
+
+    if topic and mode != "on":
+        _ctx_core.die("--topic requires --on.")
+    if nested and mode != "on":
+        _ctx_core.die("--nested requires --on.")
+    if dry_run and mode != "prune":
+        _ctx_core.die("--dry-run requires --prune.")
+    if prune_paths and mode != "prune":
+        _ctx_core.die("unknown argument: %s (see usage in %s header)" % (prune_paths[0], sys.argv[0]))
+    if dry_run and prune_paths:
+        _ctx_core.die("--dry-run cannot be combined with explicit paths.")
+    if main_branch and mode == "off":
+        _ctx_core.die("--off does not accept other arguments.")
+    if main_branch and mode == "prune":
+        _ctx_core.die("--prune does not accept other arguments.")
+    if existing not in ("", "continue", "keep", "fresh"):
+        _ctx_core.die("--existing must be continue, keep, or fresh: %s" % existing)
+    if existing and mode:
+        _ctx_core.die("--existing cannot be combined with --on, --off, or --prune.")
+
+    if mode == "prune":
+        try:
+            if dry_run:
+                lines = _ctx_links.stale_report()
+                if not lines:
+                    print("ctx-init: no stale bindings")
+                else:
+                    for line in lines:
+                        print(line)
+                return 0
+            pruned = _ctx_links.prune_bindings(only=prune_paths or None)
+            if not pruned:
+                print("ctx-init: no stale bindings")
+            else:
+                for p_root, p_mode, p_target, p_reason in pruned:
+                    print("ctx-init: pruned %s (%s) -> %s (%s)" % (p_root, p_mode, p_target, p_reason))
+            return 0
+        except (OSError, RuntimeError, ValueError) as e:
+            sys.stderr.write("ctx-links: %s\n" % e)
+            return 1
+
+    cwd = os.getcwd()
+    linked, dubious = _ctx_core.is_linked_worktree(cwd)
+    if linked:
+        if mode:
+            _ctx_core.die("worktrees are always enabled and do not use --%s: %s" % (mode, cwd))
+    elif dubious:
+        _ctx_core.die("git refused repository due to dubious ownership: %s\n%s" % (cwd, dubious))
+    elif not mode:
+        print("ctx-init: skip (not a linked worktree) %s" % cwd)
+        return 0
+    elif mode == "off":
+        root = _ctx_core.dir_root(cwd)
+        try:
+            target = _ctx_links.remove_binding(root, mode="dir")
+        except (OSError, RuntimeError, ValueError) as e:
+            sys.stderr.write("ctx-links: %s\n" % e)
+            return 1
+        if target:
+            print("ctx-init: disabled %s\n          topics remain in %s" % (root, target))
+            print("Status line: z-agent: off (supersedes any earlier [z-agent turn] line for this turn)")
+        else:
+            print("ctx-init: already disabled %s" % root)
+        return 0
+    else:
+        topic = topic or "main"
+        _ctx_core.check_topic(topic)
+
+    _ctx_core.require_git_identity(paths.data)
+    try:
+        _ctx_links._load_strict_registry(_ctx_links.registry_path())
+    except (OSError, ValueError) as e:
+        sys.stderr.write("ctx-links: %s\n" % e)
+        return 1
+
+    finish = False
+    state = ""
+    if not mode:
+        res = _ctx_core.resolve_worktree(paths, cwd=cwd)
+        root = res.worktree
+        ws = res.ws
+        ws_dir = res.ws_dir
+        ctx_dir = res.ctx_dir
+        base_name = os.path.basename(root)
+        name = res.branch_dir
+        is_git = True
+        rerun = _ctx_core.cli_cmd(paths, "ctx-init")
+        existing_used = False
+        b_wt = _ctx_links.get_binding(root, mode="worktree")
+        wt_binding = b_wt["target"] if b_wt else ""
+
+        if not wt_binding:
+            kind = _ctx_core.same_name_kind(ctx_dir, paths.data, root)
+            if kind == "topic":
+                _ctx_core.die(
+                    "%s is a dir-mode topic. Cannot use the same name for a worktree context.\n"
+                    "  Notify the user (rename the worktree or archive the topic)." % ctx_dir
+                )
+            elif kind == "other":
+                _ctx_core.die("%s is not a context (missing HANDOFF.md). Cannot use the same name for a worktree context. Notify the user." % ctx_dir)
+            elif kind == "resume":
+                state = "finishing an interrupted bootstrap"
+                finish = True
+                if existing == "keep":
+                    if _ctx_core.is_kept_name(name, base_name):
+                        existing_used = True
+                    elif os.path.isdir(ws_dir):
+                        for dn in os.listdir(ws_dir):
+                            if _ctx_core.is_kept_name(dn, base_name) and os.path.isfile(os.path.join(ws_dir, dn, "HANDOFF.md")):
+                                existing_used = True
+                                break
+            elif kind == "worktree":
+                keep_name = _ctx_core.free_name(ws_dir, base_name)
+                if existing == "continue":
+                    state = "continuing existing context"
+                    existing_used = True
+                elif existing == "keep":
+                    state = "new context, keeping %s" % name
+                    ctx_dir = os.path.join(ws_dir, keep_name)
+                    existing_used = True
+                else:
+                    ex_br = _ctx_core.fm_get(os.path.join(ctx_dir, "HANDOFF.md"), "branch")
+                    cur_br = _ctx_core.run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root).stdout.strip()
+                    _ctx_core.die(
+                        "context %s/%s already exists (branch %s). This worktree (branch %s) has no binding, so nothing was written.\n"
+                        "  Ask the user how to proceed and run the chosen command.\n"
+                        "    continue here              : %s --existing continue\n"
+                        "    archive and fresh          : %s -w %s %s --merged|--abandoned, then %s --existing fresh\n"
+                        "    keep and fresh (%s): %s --existing keep"
+                        % (
+                            ws, name, ex_br, cur_br,
+                            _ctx_core.cli_cmd(paths, "ctx-init"),
+                            _ctx_core.cli_cmd(paths, "ctx-archive"), ws, name,
+                            _ctx_core.cli_cmd(paths, "ctx-init"),
+                            keep_name, _ctx_core.cli_cmd(paths, "ctx-init"),
+                        )
+                    )
+            else:
+                arch = _ctx_core.matching_archives(ws_dir, name, root)
+                if arch:
+                    if existing != "fresh":
+                        _ctx_core.die(
+                            "an archived context matches this worktree (same path or branch), so nothing was written.\n"
+                            "%s\n"
+                            "  Ask the user whether to start a fresh context here or restore an archived one.\n"
+                            "    Yes    : %s --existing fresh\n"
+                            '    Restore: %s -w %s <archive-name> --worktree %s --reason "<why>" (only when the archive is on this branch and its branch_dir matches this directory name)\n'
+                            "    No     : run nothing. The archived context stays where it is."
+                            % ("\n".join("  " + d for d in arch), _ctx_core.cli_cmd(paths, "ctx-init"), _ctx_core.cli_cmd(paths, "ctx-restore"), ws, root)
+                        )
+                    kept_str = ", ".join("_archive/" + os.path.basename(d) for d in arch)
+                    state = "new context, keeping %s" % kept_str
+        elif not os.path.isdir(wt_binding):
+            if _ctx_core.is_kept_name(name, base_name):
+                h = os.path.join(ctx_dir, "HANDOFF.md")
+                if not os.path.isfile(h) or _ctx_core.fm_get(h, "topic"):
+                    _ctx_core.die(
+                        "broken binding for %s points to %s (%s), which is not an active worktree context in %s.\n"
+                        "  Leaving it untouched instead of redirecting to %s or creating an empty context.\n"
+                        "  Check %s/_archive/ or run ctx-init --prune and ctx-start again."
+                        % (root, wt_binding, name, ws_dir, base_name, ws_dir)
+                    )
+                if os.path.isfile(_ctx_core.pending_path(paths.data, ws, os.path.basename(ctx_dir))):
+                    state = "finishing an interrupted bootstrap"
+                    finish = True
+                else:
+                    state = "relinked"
+            elif os.path.isfile(_ctx_core.pending_path(paths.data, ws, os.path.basename(ctx_dir))):
+                state = "finishing an interrupted bootstrap"
+                finish = True
+        elif os.path.isfile(_ctx_core.pending_path(paths.data, ws, os.path.basename(ctx_dir))):
+            state = "finishing an interrupted bootstrap"
+            finish = True
+
+        if existing not in ("", "fresh") and not existing_used:
+            _ctx_core.die("--existing is only used when an unbound worktree meets an existing context of the same name. Retry without --existing.")
+    else:
+        res = _ctx_core.resolve_dir(paths, cwd=cwd)
+        root = res.root
+        ws = res.ws
+        ws_dir = res.ws_dir
+        base_name = topic
+        name = topic
+        is_git = res.is_git
+        rerun = "%s --on --topic %s%s" % (_ctx_core.cli_cmd(paths, "ctx-init"), topic, " --nested" if nested else "")
+        ctx_dir = os.path.join(ws_dir, topic)
+        b_dir = _ctx_links.get_binding(root, mode="dir")
+        reg_target = b_dir["target"] if b_dir else ""
+        if reg_target:
+            if not _ctx_compat.same_path(reg_target, ws_dir):
+                _ctx_core.die(
+                    "%s is already bound to %s (expected %s). To change it, confirm with the user, run --off, and enable again."
+                    % (root, reg_target, ws_dir)
+                )
+        if os.path.lexists(ctx_dir):
+            h = os.path.join(ctx_dir, "HANDOFF.md")
+            if not os.path.isfile(h):
+                _ctx_core.die("%s is not a context (missing HANDOFF.md). Choose another topic name." % ctx_dir)
+            if not _ctx_core.fm_get(h, "topic"):
+                _ctx_core.die("%s is a worktree context name. Choose another topic name." % topic)
+            if os.path.isfile(_ctx_core.pending_path(paths.data, ws, topic)):
+                state = "finishing an interrupted bootstrap"
+                finish = True
+        if not nested and not reg_target and not finish and _ctx_links.has_ancestor_binding(root):
+            if _ctx_core.find_ancestors(paths, "on", root, root, ws=ws, bin_arg=paths.bin_dir, topic=topic, main_branch=main_branch):
+                return 0
+
+    newws = False
+    ws_path = root
+    if not os.path.isdir(ws_dir):
+        if is_git:
+            if not main_branch:
+                p_oh = _ctx_core.run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=cwd)
+                if p_oh.returncode == 0:
+                    oh = p_oh.stdout.strip()
+                    main_branch = oh[len("origin/"):] if oh.startswith("origin/") else oh
+            for cand in ("main", "master"):
+                if main_branch:
+                    break
+                if _ctx_core.run_git(["rev-parse", "-q", "--verify", "refs/heads/" + cand], cwd=cwd).returncode == 0:
+                    main_branch = cand
+            if not main_branch:
+                _ctx_core.die(
+                    "could not detect main branch for new workspace %s (no origin/HEAD, main, or master).\n"
+                    "  Ask the user for the main branch name and retry.\n"
+                    "    %s --main-branch <main-branch>" % (ws, rerun)
+                )
+            ws_path = _ctx_core.main_repo(root) or root
+        newws = True
+
+    branch = "" if mode else _ctx_core.run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root).stdout.strip()
+    m_bug = re.search(r"[0-9]{6,}", base_name)
+    bug = m_bug.group(0) if m_bug else ""
+    issue = ""
+    if not bug:
+        for seg in base_name.split("-"):
+            if re.fullmatch(r"[0-9]{1,5}", seg):
+                issue = seg
                 break
-              fi
-            done
-          fi
-        fi ;;
-      worktree)
-        KEEP_NAME="$(ctx_free_name "$CTX_WS_DIR" "$BASE_NAME")"
-        case "$EXISTING" in
-          continue) STATE="continuing existing context" EXISTING_USED=1 ;;
-          keep) STATE="new context, keeping $NAME" CTX_DIR="$CTX_WS_DIR/$KEEP_NAME" EXISTING_USED=1 ;;
-          *) die "context $CTX_WS/$NAME already exists (branch $(ctx_fm_get "$CTX_DIR/HANDOFF.md" branch)). This worktree (branch $(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD)) has no binding, so nothing was written.
-  Ask the user how to proceed and run the chosen command.
-    continue here              : $CTX_BIN/ctx-init --existing continue
-    archive and fresh          : $CTX_BIN/ctx-archive -w $CTX_WS $NAME --merged|--abandoned, then $CTX_BIN/ctx-init --existing fresh
-    keep and fresh ($KEEP_NAME): $CTX_BIN/ctx-init --existing keep" ;;
-        esac ;;
-      *)
-        # Ask before a fresh start would leave this checkout's archived history unnoticed.
-        ARCH="$(ctx_archived "$CTX_WS_DIR" "$NAME" "$CTX_WORKTREE")"
-        if [ -n "$ARCH" ]; then
-          [ "$EXISTING" = fresh ] || die "an archived context matches this worktree (same path or branch), so nothing was written.
-$(sed 's/^/  /' <<<"$ARCH")
-  Ask the user whether to start a fresh context here or restore an archived one.
-    Yes    : $CTX_BIN/ctx-init --existing fresh
-    Restore: $CTX_BIN/ctx-restore -w $CTX_WS <archive-name> --worktree $CTX_WORKTREE --reason \"<why>\" (only when the archive is on this branch and its branch_dir matches this directory name)
-    No     : run nothing. The archived context stays where it is."
-          KEPT=""
-          while IFS= read -r d; do KEPT="${KEPT:+$KEPT, }_archive/${d##*/}"; done <<<"$ARCH"
-          STATE="new context, keeping $KEPT"
-        fi ;;
-    esac
-  elif [ ! -d "$WT_BINDING" ]; then
-    if ctx_is_kept_name "$NAME" "$BASE_NAME"; then
-      if [ ! -f "$CTX_DIR/HANDOFF.md" ] || [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic)" ]; then
-        die "broken binding for $CTX_WORKTREE points to $WT_BINDING ($NAME), which is not an active worktree context in $CTX_WS_DIR.
-  Leaving it untouched instead of redirecting to $BASE_NAME or creating an empty context.
-  Check $CTX_WS_DIR/_archive/ or run ctx-init --prune and ctx-start again."
-      fi
-      if [ -f "$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")" ]; then
-        STATE="finishing an interrupted bootstrap" FINISH=1
-      else
-        STATE="relinked"
-      fi
-    elif [ -f "$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")" ]; then
-      STATE="finishing an interrupted bootstrap" FINISH=1
-    fi
-  elif [ -f "$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")" ]; then
-    STATE="finishing an interrupted bootstrap" FINISH=1
-  fi
-  case "$EXISTING" in
-    ""|fresh) ;;
-    *) [ -n "$EXISTING_USED" ] || die "--existing is only used when an unbound worktree meets an existing context of the same name. Retry without --existing." ;;
-  esac
-else
-  ctx_resolve_dir
-  ROOT="$CTX_ROOT"
-  BASE_NAME="$TOPIC"
-  NAME="$TOPIC"
-  IS_GIT="$CTX_GIT"
-  RERUN="$CTX_BIN/ctx-init --on --topic $TOPIC"
-  [ "$NESTED" -eq 0 ] || RERUN="$RERUN --nested"
-  CTX_DIR="$CTX_WS_DIR/$TOPIC"
-  REG_TARGET="$(ctx_link_get "$ROOT" dir)"
-  # Stop if this directory is already bound to another workspace so an active session is not redirected.
-  if [ -n "$REG_TARGET" ]; then
-    if [ -d "$CTX_WS_DIR" ]; then
-      REG_REAL="$(cd "$REG_TARGET" 2>/dev/null && pwd -P || true)"
-      WS_REAL="$(cd "$CTX_WS_DIR" && pwd -P)"
-      [ "$REG_REAL" = "$WS_REAL" ] \
-        || die "$ROOT is already bound to $REG_TARGET (expected $CTX_WS_DIR). To change it, confirm with the user, run --off, and enable again."
-    else
-      python3 - "$CTX_BIN" "$REG_TARGET" "$CTX_WS_DIR" <<'PY' \
-        || die "$ROOT is already bound to $REG_TARGET (expected $CTX_WS_DIR). To change it, confirm with the user, run --off, and enable again."
-import sys
-sys.path.insert(0, sys.argv[1])
-import _ctx_links
-sys.exit(0 if _ctx_links.canon(sys.argv[2]) == _ctx_links.canon(sys.argv[3]) else 1)
-PY
-    fi
-  fi
-  if [ -e "$CTX_DIR" ] || [ -L "$CTX_DIR" ]; then
-    [ -f "$CTX_DIR/HANDOFF.md" ] || die "$CTX_DIR is not a context (missing HANDOFF.md). Choose another topic name."
-    [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic)" ] || die "$TOPIC is a worktree context name. Choose another topic name."
-    if [ -f "$(ctx_pending_path "$CTX_WS" "$TOPIC")" ]; then
-      STATE="finishing an interrupted bootstrap" FINISH=1
-    fi
-  fi
-  if [ "$NESTED" -eq 0 ] && [ -z "$REG_TARGET" ] && [ -z "$FINISH" ] && ctx_has_ancestor_link "$ROOT"; then
-    if ctx_ancestors on "$ROOT" "$ROOT" "$CTX_WS" "$CTX_BIN" "$TOPIC" "$MAIN"; then
-      exit 0
-    fi
-  fi
-fi
 
-# Resolve main_branch before creating any workspace files.
-NEWWS=""
-if [ ! -d "$CTX_WS_DIR" ]; then
-  if [ -n "$IS_GIT" ]; then
-    # Refs are shared across worktrees, so querying the current checkout works everywhere.
-    [ -n "$MAIN" ] || MAIN="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-    MAIN="${MAIN#origin/}"
-    for b in main master; do
-      [ -z "$MAIN" ] || break
-      git rev-parse -q --verify "refs/heads/$b" >/dev/null && MAIN="$b"
-    done
-    [ -n "$MAIN" ] || die "could not detect main branch for new workspace $CTX_WS (no origin/HEAD, main, or master).
-  Ask the user for the main branch name and retry.
-    $RERUN --main-branch <main-branch>"
-  fi
-  WS_PATH="$ROOT"
-  [ -z "$IS_GIT" ] || WS_PATH="$(ctx_main_repo "$ROOT")"
-  NEWWS=1
-fi
+    git_dir = os.path.join(paths.data, ".git")
+    if not os.path.isdir(git_dir):
+        _ctx_core.die("%s is not a git repo." % paths.data)
 
-BRANCH=""
-[ -n "$MODE" ] || BRANCH="$(git -C "$CTX_WORKTREE" rev-parse --abbrev-ref HEAD)"
-# Extract a 6+ digit external ticket ID, or fall back to a 1-5 digit hyphen-delimited issue number.
-BUG="$(printf '%s' "$BASE_NAME" | grep -oE '[0-9]{6,}' | head -1 || true)"
-ISSUE=""
-if [ -z "$BUG" ]; then
-  ISSUE="$(printf '%s' "$BASE_NAME" | tr '-' '\n' | grep -xE '[0-9]{1,5}' | head -1 || true)"
-fi
+    ctx_basename = os.path.basename(ctx_dir)
+    pending_file = _ctx_core.pending_path(paths.data, ws, ctx_basename)
+    created = False
+    tmp_dir = ""
+    pending_written = False
+    moved_ctx = False
 
-[ -d "$CTX_DATA/.git" ] || die "$CTX_DATA is not a git repo."
-CREATED=""
-if [ ! -d "$CTX_DIR" ]; then
-  # SIGKILL skips the cleanup trap below, so drop temp dirs that killed runs left over an hour ago.
-  find "$CTX_DATA/.git" -maxdepth 1 -type d -name 'ctx-init.*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
-  # Build in a private temp dir and move it in under the lock below, so concurrent first starts
-  # never see or substitute each other's files. Inside .git it stays out of git status, and the move is a rename.
-  TMP="$(mktemp -d "$CTX_DATA/.git/ctx-init.XXXXXX")"
-  PENDING_WRITTEN=""
-  MOVED_CTX=""
-  trap 'rm -rf "$TMP"; [ -z "${PENDING_WRITTEN-}" ] || [ -n "${MOVED_CTX-}" ] || rm -f "$PENDING_FILE"' EXIT
-  NEW="$TMP/ws/${CTX_DIR##*/}"
-  if [ -n "$NEWWS" ]; then
-    cp -r "$CTX_CODE/_template_workspace" "$TMP/ws"
-    mkdir "$TMP/ws/_archive"
-    # Store paths relative to ~ so other machines with different home directories match the same workspace.
-    python3 - "$TMP/ws/workspace.json" "$WS_PATH" "$MAIN" <<'PY'
-import json, os, sys, unicodedata
-out, repo, main = sys.argv[1:4]
-repo = unicodedata.normalize("NFC", os.path.realpath(repo))
-home_real = unicodedata.normalize("NFC", os.path.realpath(os.path.expanduser("~")))
-home = os.path.join(home_real, "")
-if home_real != os.sep and repo.startswith(home):
-    repo = "~/" + repo[len(home):]
-with open(out, "w") as f:
-    json.dump({"path": repo, "main_branch": main}, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-PY
-  else
-    mkdir "$TMP/ws"
-  fi
-  cp -r "$CTX_CODE/_template_branch_lite" "$NEW"
-  # Every file under TMP is this run's own copy, so substitution cannot reach a sibling context (P3, P7).
-  python3 - "$TMP" "$CTX_WS" "${CTX_DIR##*/}" "$BRANCH" "$BUG" "$ISSUE" \
-      "$(date +%F)" "$(hostname)" "$ROOT" <<'PY'
-import os, sys
-root, ws, bdir, branch, bug, issue, created, host, worktree = sys.argv[1:10]
-wt_real = os.path.realpath(worktree)
-home_real = os.path.realpath(os.path.expanduser("~"))
-home_prefix = os.path.join(home_real, "")
-if wt_real == home_real:
-    worktree = "~"
-elif home_real != os.sep and wt_real.startswith(home_prefix):
-    worktree = "~/" + wt_real[len(home_prefix):]
-else:
-    worktree = wt_real
-repl = {
-    "{{WORKSPACE}}": ws, "{{BRANCH_DIR}}": bdir, "{{BRANCH}}": branch,
-    "{{BUG}}": bug, "{{ISSUE}}": issue, "{{CREATED}}": created, "{{HOST}}": host,
-    "{{WORKTREE}}": worktree,
-}
-for d, _, names in os.walk(root):
-    for name in names:
-        if not name.endswith(".md"):
-            continue
-        path = os.path.join(d, name)
-        with open(path) as f:
-            s = f.read()
-        if "{{" not in s:
-            continue
-        for k, v in repl.items():
-            s = s.replace(k, v)
-        with open(path, "w") as f:
-            f.write(s)
-PY
-  if [ -n "$MODE" ]; then
-    # Dir-mode topics have no branch or worktree and are identified by the topic frontmatter key.
-    python3 - "$NEW/HANDOFF.md" "$TOPIC" <<'PY'
-import sys
-path, topic = sys.argv[1:3]
-with open(path) as f:
-    lines = f.read().split("\n")
-end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
-out, skip = [lines[0]], False
-for line in lines[1:end]:
-    if skip and line[:1].isspace():
-        continue
-    key = line.split(":", 1)[0]
-    skip = key == "worktrees"
-    if key == "branch_dir":
-        out.append("topic: " + topic)
-    elif key not in ("branch", "worktrees"):
-        out.append(line)
-if "topic: " + topic not in out:
-    out.insert(1, "topic: " + topic)
-with open(path, "w") as f:
-    f.write("\n".join(out + lines[end:]))
-PY
-  fi
-  CREATED=1
-fi
+    try:
+        if not os.path.isdir(ctx_dir):
+            _sweep_old_temps(git_dir)
+            tmp_dir = tempfile.mkdtemp(prefix="ctx-init.", dir=git_dir)
+            ws_tmp = os.path.join(tmp_dir, "ws")
+            new_ctx = os.path.join(ws_tmp, ctx_basename)
+            if newws:
+                shutil.copytree(os.path.join(paths.code, "_template_workspace"), ws_tmp)
+                os.mkdir(os.path.join(ws_tmp, "_archive"))
+                _write_workspace_json(os.path.join(ws_tmp, "workspace.json"), ws_path, main_branch)
+            else:
+                os.mkdir(ws_tmp)
+            shutil.copytree(os.path.join(paths.code, "_template_branch_lite"), new_ctx)
+            _substitute_templates(
+                tmp_dir, ws, ctx_basename, branch, bug, issue,
+                _ctx_core.today_str(), _ctx_compat.host_name(), root,
+            )
+            if mode:
+                _convert_handoff_to_topic(os.path.join(new_ctx, "HANDOFF.md"), topic)
+            created = True
 
-# Test hook. CTX_INIT_BARRIER=<n>:<dir> records arrival before the lock and waits inside it
-# right before mv, so without the lock all n runs see nothing there and race into mv.
-ctx_init_barrier_wait() {
-  [ -n "${CTX_INIT_BARRIER-}" ] || return 0
-  local i=0 n="${CTX_INIT_BARRIER%%:*}" d="${CTX_INIT_BARRIER#*:}"
-  while [ "$i" -lt 600 ]; do
-    set -- "$d"/*
-    [ $# -lt "$n" ] || return 0
-    sleep 0.05
-    i=$((i + 1))
-  done
-}
-if [ -n "${CTX_INIT_BARRIER-}" ]; then
-  : >"${CTX_INIT_BARRIER#*:}/$$"
-fi
+        barrier = os.environ.get("CTX_INIT_BARRIER", "")
+        if barrier:
+            with open(os.path.join(barrier.split(":", 1)[1], str(os.getpid())), "w", encoding="utf-8"):
+                pass
 
-# Serialize the move, the link, and repo wiring with other ctx-init runs.
-PENDING_FILE="$(ctx_pending_path "$CTX_WS" "${CTX_DIR##*/}")"
-ctx_lock "$CTX_DATA/.git/ctx-init.lock"
-if [ -n "$CREATED" ]; then
-  if [ -n "$NEWWS" ] && [ -e "$CTX_WS_DIR" ]; then
-    # Another run created the workspace first. Join it only if it was made for the same path.
-    [ "$(ctx_ws_real "$(ctx_path_workspace "$WS_PATH")")" = "$CTX_WS" ] \
-      || die "workspace $CTX_WS was created for another path while this run was starting, so nothing was written.
-  Run $RERUN again."
-    NEWWS=""
-  fi
-  if [ -n "$NEWWS" ]; then
-    ctx_init_barrier_wait
-    mkdir -p "$CTX_WS_ROOT" "$(dirname "$PENDING_FILE")"
-    # Write the pending marker before moving so the context never appears without it.
-    printf '%s\n' "$ROOT" >"$PENDING_FILE"
-    PENDING_WRITTEN=1
-    mv "$TMP/ws" "$CTX_WS_DIR"
-    MOVED_CTX=1
-  elif [ ! -e "$CTX_DIR" ] && [ ! -L "$CTX_DIR" ]; then
-    ctx_init_barrier_wait
-    mkdir -p "$(dirname "$PENDING_FILE")"
-    printf '%s\n' "$ROOT" >"$PENDING_FILE"
-    PENDING_WRITTEN=1
-    mv "$NEW" "$CTX_DIR"
-    MOVED_CTX=1
-  elif [ -n "$MODE" ] && [ -n "$(ctx_fm_get "$CTX_DIR/HANDOFF.md" topic 2>/dev/null)" ]; then
-    # Another run created the same topic first, so join it.
-    CREATED=""
-  elif [ -z "$MODE" ] && [ -d "$CTX_DIR" ]; then
-    EXISTING_BND="$(ctx_link_get "$CTX_WORKTREE" worktree)"
-    if [ -n "$EXISTING_BND" ] && [ "$(cd "$EXISTING_BND" 2>/dev/null && pwd -P)" = "$(cd "$CTX_DIR" 2>/dev/null && pwd -P)" ]; then
-      # Another run in this checkout created and bound it first.
-      CREATED=""
-    else
-      die "$CTX_DIR was created by another session while this run was starting, so nothing was written.
-  Run $RERUN again to see how to proceed."
-    fi
-  else
-    die "$CTX_DIR was created by another session while this run was starting, so nothing was written.
-  Run $RERUN again to see how to proceed."
-  fi
-fi
+        lock_path = os.path.join(git_dir, "ctx-init.lock")
+        try:
+            with _ctx_compat.file_lock(lock_path, timeout=30.0, poll=0.05):
+                if created:
+                    if newws and os.path.exists(ws_dir):
+                        actual_ws = _ctx_core.ws_real(paths.ws_root, _ctx_core.path_workspace(ws_path, paths.ws_root))
+                        if actual_ws != ws:
+                            _ctx_core.die(
+                                "workspace %s was created for another path while this run was starting, so nothing was written.\n"
+                                "  Run %s again." % (ws, rerun)
+                            )
+                        newws = False
+                    if newws:
+                        _barrier_wait()
+                        os.makedirs(paths.ws_root, exist_ok=True)
+                        os.makedirs(os.path.dirname(pending_file), exist_ok=True)
+                        _ctx_compat.write_text_lf(pending_file, root + "\n")
+                        pending_written = True
+                        shutil.move(os.path.join(tmp_dir, "ws"), ws_dir)
+                        moved_ctx = True
+                    elif not os.path.lexists(ctx_dir):
+                        _barrier_wait()
+                        os.makedirs(os.path.dirname(pending_file), exist_ok=True)
+                        _ctx_compat.write_text_lf(pending_file, root + "\n")
+                        pending_written = True
+                        shutil.move(os.path.join(tmp_dir, "ws", ctx_basename), ctx_dir)
+                        moved_ctx = True
+                    elif mode and _ctx_core.fm_get(os.path.join(ctx_dir, "HANDOFF.md"), "topic"):
+                        created = False
+                    elif not mode and os.path.isdir(ctx_dir):
+                        b_ex = _ctx_links.get_binding(root, mode="worktree")
+                        ex_bnd = b_ex["target"] if b_ex else ""
+                        if ex_bnd and os.path.isdir(ex_bnd) and _ctx_compat.same_path(ex_bnd, ctx_dir):
+                            created = False
+                        else:
+                            _ctx_core.die(
+                                "%s was created by another session while this run was starting, so nothing was written.\n"
+                                "  Run %s again to see how to proceed." % (ctx_dir, rerun)
+                            )
+                    else:
+                        _ctx_core.die(
+                            "%s was created by another session while this run was starting, so nothing was written.\n"
+                            "  Run %s again to see how to proceed." % (ctx_dir, rerun)
+                        )
 
-if [ -z "$MODE" ]; then
-  python3 "$CTX_BIN/_ctx_links.py" set "$CTX_WORKTREE" worktree "$CTX_WS" "$CTX_DIR"
-else
-  python3 "$CTX_BIN/_ctx_links.py" set "$ROOT" dir "$CTX_WS" "$CTX_WS_DIR"
-fi
+                _maybe_kill_bind("before")
+                if not mode:
+                    _ctx_links.set_binding(root, "worktree", ws, ctx_dir)
+                else:
+                    _ctx_links.set_binding(root, "dir", ws, ws_dir)
+                _maybe_kill_bind("after")
 
-# Wire hooks and compiled-output excludes before the bootstrap commit so the 5MB guard applies immediately.
-ctx_wire_data_repo
-ctx_unlock
+                _ctx_core.wire_data_repo(paths)
+        except TimeoutError:
+            _ctx_core.die(
+                "another ctx command has held %s for over 30s.\n"
+                "  Another session may be starting. Retry shortly, and report to the user if it persists." % lock_path
+            )
+    finally:
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        if pending_written and not moved_ctx and os.path.exists(pending_file):
+            try:
+                os.unlink(pending_file)
+            except OSError:
+                pass
 
-# A worktree run always commits so an interrupted bootstrap finishes (no-op if clean). A dir-mode run
-# commits a joined topic only if its bootstrap is incomplete or the topic is not in HEAD yet,
-# so others' unsaved edits stay out.
-COMMIT=1
-if [ -n "$MODE" ] && [ -z "$CREATED" ]; then
-  if [ -f "$PENDING_FILE" ] \
-      || [ -z "$(git -C "$CTX_DATA" ls-tree -r --name-only HEAD -- ":(literal)workspaces/$CTX_WS/$TOPIC" 2>/dev/null || true)" ]; then
-    FINISH=1
-  else
-    COMMIT=""
-  fi
-fi
-if [ -n "$COMMIT" ]; then
-  # Workspace-level files go in only from the run that made the workspace or one finishing a bootstrap,
-  # and only the ones HEAD lacks, so a pending AGENTS.md edit by another session is not swept in.
-  WS_FILES=()
-  if [ -n "$NEWWS$FINISH" ]; then
-    ctx_ws_files "$CTX_WS"
-    for rel in ${CTX_WS_FILES[@]+"${CTX_WS_FILES[@]}"}; do
-      git -C "$CTX_DATA" cat-file -e "HEAD:$rel" 2>/dev/null || WS_FILES+=("$rel")
-    done
-  fi
-  ctx_git_commit_scoped "workspaces/$CTX_WS/${CTX_DIR##*/}" "$CTX_WS/${CTX_DIR##*/}: bootstrap" \
-    ${WS_FILES[@]+"${WS_FILES[@]}"} >/dev/null
-  rm -f "$PENDING_FILE"
-else
-  ctx_warn_standalone_remote
-fi
+    commit = True
+    if mode and not created:
+        has_tree = _ctx_core.run_git(
+            ["ls-tree", "-r", "--name-only", "HEAD", "--", ":(literal)workspaces/%s/%s" % (ws, topic)],
+            cwd=paths.data,
+        ).stdout.strip()
+        if os.path.isfile(pending_file) or not has_tree:
+            finish = True
+        else:
+            commit = False
 
-if [ -z "$MODE" ]; then
-  printf 'ctx-init: %s%s\n' "$CTX_DIR" "${STATE:+ ($STATE)}"
-  printf '          binding: %s -> %s\n' "$CTX_WORKTREE" "$CTX_DIR"
-else
-  if [ -z "$STATE" ]; then
-    STATE="joined existing topic"
-    [ -z "$CREATED" ] || STATE="new topic"
-  fi
-  printf 'ctx-init: %s (%s)\n' "$CTX_DIR" "$STATE"
-  printf '          binding: %s -> %s\n' "$ROOT" "$CTX_WS_DIR"
-fi
+    if commit:
+        ws_extra = []
+        if newws or finish:
+            for rel in _ctx_core.ws_files(paths.data, ws):
+                if _ctx_core.run_git(["cat-file", "-e", "HEAD:" + rel], cwd=paths.data).returncode != 0:
+                    ws_extra.append(rel)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _ctx_core.git_commit_scoped(paths, "workspaces/%s/%s" % (ws, ctx_basename), "%s/%s: bootstrap" % (ws, ctx_basename), ws_extra)
+        if os.path.exists(pending_file):
+            try:
+                os.unlink(pending_file)
+            except OSError:
+                pass
+    else:
+        _ctx_core.warn_standalone_remote(paths)
+
+    if not mode:
+        print("ctx-init: %s%s" % (ctx_dir, " (%s)" % state if state else ""))
+        print("          binding: %s -> %s" % (root, ctx_dir))
+    else:
+        if not state:
+            state = "new topic" if created else "joined existing topic"
+        print("ctx-init: %s (%s)" % (ctx_dir, state))
+        print("          binding: %s -> %s" % (root, ws_dir))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

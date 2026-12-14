@@ -10,14 +10,14 @@ description: >-
 # z-ctx-prune
 
 Inspects stale local bindings in `~/.local/state/z-agent/links.json` and lets the user decide, per item, whether to prune only the local binding, archive remaining active contexts or topics first, or skip.
-`~/.config/z-agent/.code` is a symlink to the installed z-agent clone. Run the paths below verbatim.
+`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
 
 ## Steps
 
 1. Inspect stale bindings without changing any files.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-init --prune --dry-run
+   ~/.config/z-agent/bin/ctx-init --prune --dry-run
    ```
 
    - If it prints `ctx-init: no stale bindings`, tell the user there are no stale bindings and stop.
@@ -44,15 +44,15 @@ Inspects stale local bindings in `~/.local/state/z-agent/links.json` and lets th
    - For each approved archive (worktree context or dir-mode topic), run:
 
      ```bash
-     ~/.config/z-agent/.code/bin/ctx-archive -w <workspace> <name> --abandoned|--merged
+     ~/.config/z-agent/bin/ctx-archive -w <workspace> <name> --abandoned|--merged
      ```
 
      For `--merged`, follow the impact rules in `~/.config/z-agent/.code/skills/z-ctx-archive/SKILL.md` (pass `--no-impact` only after user confirmation). If `ctx-archive` stops, relay the error and do not bypass it.
    - Prune the approved stale bindings:
 
      ```bash
-     ~/.config/z-agent/.code/bin/ctx-init --prune                    # when all stale items were approved
-     ~/.config/z-agent/.code/bin/ctx-init --prune <path1> [<path2>]  # when some items were skipped
+     ~/.config/z-agent/bin/ctx-init --prune                    # when all stale items were approved
+     ~/.config/z-agent/bin/ctx-init --prune <path1> [<path2>]  # when some items were skipped
      ```
 
-4. Verify with `~/.config/z-agent/.code/bin/ctx-init --prune --dry-run` and report what was archived, pruned, or skipped.
+4. Verify with `~/.config/z-agent/bin/ctx-init --prune --dry-run` and report what was archived, pruned, or skipped.

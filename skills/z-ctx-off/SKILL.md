@@ -9,20 +9,20 @@ description: >-
 # z-ctx-off
 
 This removes only the local dir-mode binding in `~/.local/state/z-agent/links.json` for this directory. Topic directories and history remain in the data repo and can be resumed later with `/z-ctx-on <topic>`.
-`~/.config/z-agent/.code` is a symlink to the installed z-agent clone. Run the paths below verbatim.
+`~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
 
 ## Steps
 
 1. If this session modified any context files under its bound topic, save them first; you cannot save after disabling.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-save --topic <topic> "<summary>"
+   ~/.config/z-agent/bin/ctx-save --topic <topic> "<summary>"
    ```
 
 2. Disable dir mode.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-init --off
+   ~/.config/z-agent/bin/ctx-init --off
    ```
 
    - If the output says `already disabled`, report that to the user.

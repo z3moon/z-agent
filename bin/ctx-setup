@@ -1,526 +1,626 @@
-#!/usr/bin/env bash
-# Check whether this machine can run z-agent and fix what can be fixed safely. Idempotent.
-# Items requiring user input (git identity, install choices, context/strategy paths) are reported instead of guessed.
-#
-# Usage
-#   ctx-setup [--context <path>] [--strategy <path>]
-#             [--reply-lang <lang|auto>] [--context-lang <lang|auto>] [--publish-confirm <off|ask|force_ask|deny>]
-#             [--migrate-links]
-#             [--install [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]] [--test]
-#
-#   --context       Link .context to a separate context git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
-#   --strategy      Link .strategy to a separate strategy git repo (creates and git-inits if missing/empty; stops on non-empty non-git dir or unrelated repo).
-#   --reply-lang    Set global chat reply language in ~/.config/z-agent/config.json ('auto' disables enforcement).
-#   --context-lang  Set global context file language in ~/.config/z-agent/config.json ('auto' disables enforcement).
-#   --publish-confirm  Set whether the tool itself confirms external publishing (default off).
-#                   Every run also adds missing config keys with their defaults.
-#   --migrate-links Move legacy .agent-context symlinks into ~/.local/state/z-agent/links.json and remove the symlinks.
-#   --install       Run ctx-install to install rules, skills, and hooks (forwards --tools/--with/--without).
-#   --test          Run tests/run at the end of the check.
-#
-# Output prefixes (one item per line)
-#   OK    Healthy
-#   FIX   Fixed by this script
-#   WARN  Usable, but requires user attention or recommendation
-#   FAIL  Must be fixed before use (exits 1)
-#   INFO  Optional feature status
-set -uo pipefail
-# Allow broken .context so ctx-setup can report it as FAIL and repair it via --context.
-CTX_ALLOW_BROKEN_DATA=1
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Check whether this machine can run z-agent and fix what can be fixed safely. Idempotent.
 
-failed=0
-ok()   { printf 'OK   %s\n' "$*"; }
-fix()  { printf 'FIX  %s\n' "$*"; }
-warn() { printf 'WARN %s\n' "$*"; }
-bad()  { printf 'FAIL %s\n' "$*"; failed=1; }
-info() { printf 'INFO %s\n' "$*"; }
+Usage
+  ctx-setup [--context <path>] [--strategy <path>]
+            [--reply-lang <lang|auto>] [--context-lang <lang|auto>] [--publish-confirm <off|ask|force_ask|deny>]
+            [--migrate-links]
+            [--install [--tools <tool>[,...]] [--with <mod>[,...]] [--without <mod>[,...]]] [--test]
+"""
+import os
+import platform
+import re
+import subprocess
+import sys
 
-# Expand leading ~ inside quotes and reject ~user paths.
-abspath() {
-  case "$1" in
-    "") die "path cannot be empty." ;;
-    /*) printf '%s\n' "$1" ;;
-    "~"|"~/"*) printf '%s\n' "$HOME${1#\~}" ;;
-    "~"*) die "unsupported ~user path: $1 (pass an absolute path or ~/...)." ;;
-    *) printf '%s\n' "$PWD/$1" ;;
-  esac
-}
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+import _ctx_lang  # noqa: E402
+import _ctx_links  # noqa: E402
 
-# Normalize existing and non-existing paths so overlap checks see canonical targets.
-realpath_any() {
-  python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
-}
 
-paths_overlap() {
-  local a="${1%/}" b="${2%/}"
-  [ "$a" = "$b" ] && return 0
-  [ -z "$a" ] || [ -z "$b" ] && return 0
-  case "$a/" in "$b/"*) return 0 ;; esac
-  case "$b/" in "$a/"*) return 0 ;; esac
-  return 1
-}
+def _abspath(raw):
+    if not raw:
+        _ctx_core.die("path cannot be empty.")
+    if raw == "~" or raw.startswith("~/") or (_ctx_compat.IS_WINDOWS and raw.startswith("~\\")):
+        return _ctx_compat.expand_user(raw)
+    if raw.startswith("~"):
+        _ctx_core.die("unsupported ~user path: %s (pass an absolute path or ~/...)." % raw)
+    if os.path.isabs(raw):
+        return raw
+    return os.path.join(os.getcwd(), raw)
 
-is_empty_git_repo() {
-  local p="$1"
-  [ -z "$(ls -A "$p" | grep -vxF '.git' || true)" ] \
-    && [ -z "$(git -C "$p" ls-files)" ] \
-    && [ -z "$(git -C "$p" ls-tree --name-only HEAD 2>/dev/null || true)" ]
-}
 
-# Only replace broken symlinks so live context or strategy targets are never redirected silently.
-check_link_slot() {
-  local link="$CTX_CODE/$1" cur
-  if [ -L "$link" ] && [ -e "$link" ]; then
-    cur="$(cd "$link" 2>/dev/null && pwd -P)"
-    [ "$cur" = "$2" ] || die "$link already points to $(readlink "$link"). To change it, confirm with the user, remove the symlink, and retry."
-  elif [ -e "$link" ] && [ ! -L "$link" ]; then
-    die "$link exists as a regular file or directory. Leaving untouched."
-  fi
-}
+def _realpath_any(p):
+    return _ctx_compat.canon_path(p)
 
-link_dir() {
-  local link="$CTX_CODE/$1"
-  if [ "$(cd "$link" 2>/dev/null && pwd -P)" = "$2" ]; then
-    ok "$1 -> $2"
-    return
-  fi
-  if [ -L "$link" ] && [ ! -e "$link" ]; then
-    rm -f "$link"
-  else
-    check_link_slot "$1" "$2"
-  fi
-  ln -s "$2" "$link"
-  fix "$1 -> $2"
-}
 
-validate_git_repo() {
-  local label="$1" p="$2" top anc marker has_marker=0
-  [ ! -e "$p" ] || [ -d "$p" ] || die "not a directory: $p"
-  [ ! -L "$p" ] || [ -d "$p" ] || die "not a directory: $p"
-  if [ -d "$p" ]; then
-    top="$(git -C "$p" rev-parse --show-toplevel 2>/dev/null || true)"
-    if [ -n "$top" ] && [ "$top" = "$p" ] && { [ "$label" != context ] || [ -d "$p/.git" ]; }; then
-      if ! is_empty_git_repo "$p"; then
-        case "$label" in
-          context)
-            [ -d "$p/workspaces" ] \
-              || die "$p is a non-empty git repo without a workspaces/ directory. Choose an empty repo or an existing context repo." ;;
-          strategy)
-            [ -f "$p/STRATEGY.md" ] \
-              || die "$p is a non-empty git repo without STRATEGY.md. Choose an empty repo or an existing strategy repo." ;;
-        esac
-      fi
-    elif [ -n "$top" ]; then
-      die "$p is inside another git repo ($top). Choose a separate directory outside it."
-    elif [ -n "$(ls -A "$p")" ]; then
-      case "$label" in
-        context)  marker="workspaces/"; [ ! -d "$p/workspaces" ] || has_marker=1 ;;
-        strategy) marker="STRATEGY.md"; [ ! -f "$p/STRATEGY.md" ] || has_marker=1 ;;
-      esac
-      if [ "$has_marker" -eq 1 ]; then
-        die "$p is not empty and is not a git repo.
-  To use this existing $label directory, initialize git in place and retry:
-    git -C \"$p\" init
-  Otherwise choose an empty directory or an existing $label git repo."
-      else
-        die "$p is not empty and is not a git repo.
-  Choose an empty directory or an existing $label git repo (if migrating a plain $label folder containing $marker, run: git -C \"$p\" init)."
-      fi
-    fi
-  else
-    anc="$p"
-    while [ ! -d "$anc" ] && [ "$anc" != "/" ]; do anc="$(dirname "$anc")"; done
-    top="$(git -C "$anc" rev-parse --show-toplevel 2>/dev/null || true)"
-    [ -z "$top" ] || die "$p is inside another git repo ($top). Choose a separate directory outside it."
-  fi
-}
+def _paths_overlap(a, b):
+    ak = _ctx_compat.path_key(a).rstrip("/\\")
+    bk = _ctx_compat.path_key(b).rstrip("/\\")
+    if not ak or not bk or ak == bk:
+        return True
+    sep = os.sep
+    return (ak + sep).startswith(bk + sep) or (bk + sep).startswith(ak + sep)
 
-setup_git_repo() {
-  local label="$1" link_name="$2" p="$3"
-  if [ -d "$p" ] && [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null || true)" = "$p" ]; then
-    ok "$label repo $p (using existing git repo)"
-  else
-    mkdir -p "$p" && git init -q "$p" || die "git init failed: $p"
-    fix "$label repo $p (created and initialized git repo)"
-  fi
-  link_dir "$link_name" "$(cd "$p" && pwd -P)"
-}
 
-CONTEXT_ARG=""
-STRATEGY_ARG=""
-HAS_REPLY_LANG=0
-REPLY_LANG_ARG=""
-HAS_CONTEXT_LANG=0
-CONTEXT_LANG_ARG=""
-PUBLISH_ARG=""
-DO_INSTALL=0
-DO_MIGRATE=0
-DO_TEST=0
-HAS_INSTALL_OPT=0
-INSTALL_ARGS=()
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --context)
-      [ $# -ge 2 ] && [ -n "$2" ] || die "--context requires a path."
-      [ -z "$CONTEXT_ARG" ] || die "pass --context at most once."
-      CONTEXT_ARG="$2"; shift 2 ;;
-    --strategy)
-      [ $# -ge 2 ] && [ -n "$2" ] || die "--strategy requires a path."
-      [ -z "$STRATEGY_ARG" ] || die "pass --strategy at most once."
-      STRATEGY_ARG="$2"; shift 2 ;;
-    --reply-lang)
-      [ $# -ge 2 ] || die "--reply-lang requires a language name or 'auto'."
-      [ "$HAS_REPLY_LANG" -eq 0 ] || die "pass --reply-lang at most once."
-      HAS_REPLY_LANG=1; REPLY_LANG_ARG="$2"; shift 2 ;;
-    --context-lang)
-      [ $# -ge 2 ] || die "--context-lang requires a language name or 'auto'."
-      [ "$HAS_CONTEXT_LANG" -eq 0 ] || die "pass --context-lang at most once."
-      HAS_CONTEXT_LANG=1; CONTEXT_LANG_ARG="$2"; shift 2 ;;
-    --publish-confirm)
-      [ $# -ge 2 ] || die "--publish-confirm requires off, ask, force_ask, or deny."
-      [ -z "$PUBLISH_ARG" ] || die "pass --publish-confirm at most once."
-      case "$2" in off|ask|force_ask|deny) ;; *) die "--publish-confirm must be off, ask, force_ask, or deny (got '$2')." ;; esac
-      PUBLISH_ARG="$2"; shift 2 ;;
-    --migrate-links) DO_MIGRATE=1; shift ;;
-    --install)  DO_INSTALL=1; shift ;;
-    --test)     DO_TEST=1; shift ;;
-    --tools|--with|--without)
-      [ $# -ge 2 ] || die "$1 requires a value."
-      HAS_INSTALL_OPT=1
-      INSTALL_ARGS+=("$1" "$2")
-      shift 2 ;;
-    *) die "unknown argument: $1 (see usage in $0 header)" ;;
-  esac
-done
-[ "$DO_INSTALL" -eq 1 ] || [ "$HAS_INSTALL_OPT" -eq 0 ] \
-  || die "--tools, --with, and --without require --install."
-# Validate language arguments before touching repos or symlinks.
-[ "$HAS_REPLY_LANG" -eq 0 ] || python3 "$CTX_BIN/_ctx_lang.py" validate "$REPLY_LANG_ARG" >/dev/null || exit 1
-[ "$HAS_CONTEXT_LANG" -eq 0 ] || python3 "$CTX_BIN/_ctx_lang.py" validate "$CONTEXT_LANG_ARG" >/dev/null || exit 1
-if [ -n "$CONTEXT_ARG$STRATEGY_ARG" ]; then
-  CTX_TARGET=""
-  STRAT_TARGET=""
-  [ -z "$CONTEXT_ARG" ] || CTX_TARGET="$(realpath_any "$(abspath "$CONTEXT_ARG")")"
-  [ -z "$STRATEGY_ARG" ] || STRAT_TARGET="$(realpath_any "$(abspath "$STRATEGY_ARG")")"
+def _is_empty_git_repo(p):
+    entries = [e for e in os.listdir(p) if e != ".git"]
+    if entries:
+        return False
+    if _ctx_core.run_git(["ls-files"], cwd=p).stdout.strip():
+        return False
+    if _ctx_core.run_git(["ls-tree", "--name-only", "HEAD"], cwd=p).stdout.strip():
+        return False
+    return True
 
-  # Validate links, overlaps, and repo state before creating directories or symlinks.
-  [ -z "$CTX_TARGET" ] || check_link_slot .context "$CTX_TARGET"
-  [ -z "$STRAT_TARGET" ] || check_link_slot .strategy "$STRAT_TARGET"
-  if [ -n "$CTX_TARGET" ] && paths_overlap "$CTX_TARGET" "$CTX_CODE"; then
-    die "context repo ($CTX_TARGET) cannot be the same as or nested with the code repo ($CTX_CODE)."
-  fi
-  if [ -n "$STRAT_TARGET" ] && paths_overlap "$STRAT_TARGET" "$CTX_CODE"; then
-    die "strategy repo ($STRAT_TARGET) cannot be the same as or nested with the code repo ($CTX_CODE)."
-  fi
 
-  EFF_CTX="$CTX_TARGET"
-  if [ -z "$EFF_CTX" ] && [ -e "$CTX_CODE/.context" ]; then
-    EFF_CTX="$(cd "$CTX_CODE/.context" 2>/dev/null && pwd -P || true)"
-  fi
-  EFF_STRAT="$STRAT_TARGET"
-  if [ -z "$EFF_STRAT" ] && [ -e "$CTX_CODE/.strategy" ]; then
-    EFF_STRAT="$(cd "$CTX_CODE/.strategy" 2>/dev/null && pwd -P || true)"
-  fi
-  if [ -n "$EFF_CTX" ] && [ -n "$EFF_STRAT" ] && paths_overlap "$EFF_CTX" "$EFF_STRAT"; then
-    die "context ($EFF_CTX) and strategy ($EFF_STRAT) must be separate, non-nested repositories."
-  fi
+def _check_link_slot(code_dir, name, target):
+    link = os.path.join(code_dir, name)
+    if _ctx_compat.is_link(link) and os.path.exists(link):
+        if not _ctx_compat.same_path(link, target):
+            _ctx_core.die(
+                "%s already points to %s. To change it, confirm with the user, remove the symlink, and retry."
+                % (link, _ctx_compat.read_link(link))
+            )
+    elif os.path.exists(link) and not _ctx_compat.is_link(link):
+        _ctx_core.die("%s exists as a regular file or directory. Leaving untouched." % link)
 
-  [ -z "$CTX_TARGET" ] || validate_git_repo context "$CTX_TARGET"
-  [ -z "$STRAT_TARGET" ] || validate_git_repo strategy "$STRAT_TARGET"
 
-  [ -z "$CTX_TARGET" ] || setup_git_repo context .context "$CTX_TARGET"
-  [ -z "$STRAT_TARGET" ] || setup_git_repo strategy .strategy "$STRAT_TARGET"
-  echo
-  # Re-exec so the check below resolves the newly created symlinks.
-  NEXT=()
-  [ "$HAS_REPLY_LANG" -eq 0 ] || NEXT+=(--reply-lang "$REPLY_LANG_ARG")
-  [ "$HAS_CONTEXT_LANG" -eq 0 ] || NEXT+=(--context-lang "$CONTEXT_LANG_ARG")
-  [ -z "$PUBLISH_ARG" ] || NEXT+=(--publish-confirm "$PUBLISH_ARG")
-  [ "$DO_MIGRATE" -eq 0 ] || NEXT+=(--migrate-links)
-  [ "$DO_INSTALL" -eq 0 ] || NEXT+=(--install)
-  [ "$HAS_INSTALL_OPT" -eq 0 ] || NEXT+=("${INSTALL_ARGS[@]}")
-  [ "$DO_TEST" -eq 0 ] || NEXT+=(--test)
-  exec "$CTX_BIN/ctx-setup" ${NEXT[@]+"${NEXT[@]}"}
-fi
+def _validate_git_repo(label, p):
+    if (os.path.exists(p) and not os.path.isdir(p)) or (_ctx_compat.is_link(p) and not os.path.isdir(p)):
+        _ctx_core.die("not a directory: %s" % p)
+    if os.path.isdir(p):
+        p_top = _ctx_core.run_git(["rev-parse", "--show-toplevel"], cwd=p)
+        top = os.path.normpath(p_top.stdout.strip()) if p_top.returncode == 0 else ""
+        if top and _ctx_compat.same_path(top, p) and (label != "context" or os.path.isdir(os.path.join(p, ".git"))):
+            if not _is_empty_git_repo(p):
+                if label == "context" and not os.path.isdir(os.path.join(p, "workspaces")):
+                    _ctx_core.die("%s is a non-empty git repo without a workspaces/ directory. Choose an empty repo or an existing context repo." % p)
+                if label == "strategy" and not os.path.isfile(os.path.join(p, "STRATEGY.md")):
+                    _ctx_core.die("%s is a non-empty git repo without STRATEGY.md. Choose an empty repo or an existing strategy repo." % p)
+        elif top:
+            _ctx_core.die("%s is inside another git repo (%s). Choose a separate directory outside it." % (p, top))
+        elif os.listdir(p):
+            marker = "workspaces/" if label == "context" else "STRATEGY.md"
+            has_marker = os.path.isdir(os.path.join(p, "workspaces")) if label == "context" else os.path.isfile(os.path.join(p, "STRATEGY.md"))
+            if has_marker:
+                _ctx_core.die(
+                    '%s is not empty and is not a git repo.\n'
+                    '  To use this existing %s directory, initialize git in place and retry:\n'
+                    '    git -C "%s" init\n'
+                    '  Otherwise choose an empty directory or an existing %s git repo.'
+                    % (p, label, p, label)
+                )
+            _ctx_core.die(
+                '%s is not empty and is not a git repo.\n'
+                '  Choose an empty directory or an existing %s git repo (if migrating a plain %s folder containing %s, run: git -C "%s" init).'
+                % (p, label, label, marker, p)
+            )
+    else:
+        anc = p
+        while not os.path.isdir(anc):
+            parent = os.path.dirname(anc)
+            if parent == anc:
+                break
+            anc = parent
+        if os.path.isdir(anc):
+            p_top = _ctx_core.run_git(["rev-parse", "--show-toplevel"], cwd=anc)
+            top = os.path.normpath(p_top.stdout.strip()) if p_top.returncode == 0 else ""
+            if top:
+                _ctx_core.die("%s is inside another git repo (%s). Choose a separate directory outside it." % (p, top))
 
-origin() {
-  local link="$CTX_CODE/$1"
-  if [ -n "$3" ]; then echo "env $2, for testing"
-  elif [ -L "$link" ] && [ ! -e "$link" ]; then echo "broken link $link -> $(readlink "$link")"
-  elif [ -L "$link" ]; then echo "symlink $link"
-  elif [ -e "$link" ]; then echo "directory $link"
-  else echo "no $link"
-  fi
-}
-strategy="none"
-[ ! -d "$CTX_STRATEGY" ] || strategy="$(cd "$CTX_STRATEGY" && pwd -P)"
 
-os="$(uname -s)"
-echo "z-agent ($os)"
-echo "  code      $CTX_CODE (script location)"
-echo "  context   ${CTX_DATA:-none} ($(origin .context Z_AGENT_CONTEXT "${Z_AGENT_CONTEXT-}"))"
-echo "  strategy  $strategy ($(origin .strategy Z_AGENT_STRATEGY "${Z_AGENT_STRATEGY-}"))"
-echo
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths(allow_broken_data=True)
 
-[ -z "${Z_AGENT_CONTEXT-}" ] || warn "env Z_AGENT_CONTEXT is set ($Z_AGENT_CONTEXT). Test override; unset for normal use"
-[ -z "${Z_AGENT_STRATEGY-}" ] || warn "env Z_AGENT_STRATEGY is set ($Z_AGENT_STRATEGY). Test override; unset for normal use"
-[ -z "${Z_AGENT_CONFIG-}" ] || warn "env Z_AGENT_CONFIG is set ($Z_AGENT_CONFIG). Test override; unset for normal use"
+    failed = False
 
-case "$os" in
-  Darwin) hint_git="xcode-select --install"; hint_py="xcode-select --install (or brew install python)" ;;
-  *)      hint_git="install git via your package manager"; hint_py="install python3 via your package manager" ;;
-esac
+    def ok(msg):
+        print("OK   %s" % msg)
 
-ok "bash $BASH_VERSION"
+    def fix(msg):
+        print("FIX  %s" % msg)
 
-if v="$(git --version 2>/dev/null)"; then
-  # Strip vendor suffixes like "(Apple Git-154)" and compare major.minor only.
-  num="$(printf '%s' "$v" | sed -E 's/^git version ([0-9]+)\.([0-9]+).*/\1 \2/')"
-  set -- $num
-  if [ "${1:-0}" -gt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -ge 31 ]; }; then
-    ok "$v"
-  else
-    bad "$v. git 2.31+ is required (for rev-parse --path-format). $hint_git"
-  fi
-else
-  bad "git not found. $hint_git"
-fi
+    def warn(msg):
+        print("WARN %s" % msg)
 
-if v="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2]); sys.exit(sys.version_info < (3, 7))' 2>/dev/null)"; then
-  ok "python3 $v"
-else
-  bad "python3 3.7+ is required${v:+ (found $v)}. $hint_py"
-fi
+    def bad(msg):
+        nonlocal failed
+        print("FAIL %s" % msg)
+        failed = True
 
-if readlink -f / >/dev/null 2>&1; then
-  ok "readlink -f"
-else
-  bad "readlink -f is unavailable. macOS 12.3+ or GNU coreutils (brew install coreutils) is required"
-fi
+    def info(msg):
+        print("INFO %s" % msg)
 
-echo
-if [ -z "$CTX_DATA" ]; then
-  bad "$CTX_CODE/.context is a broken symlink ($(readlink "$CTX_CODE/.context")). If the context repo moved, ask the user for its path and run
-       $CTX_BIN/ctx-setup --context <path>"
-elif [ ! -d "$CTX_DATA/.git" ]; then
-  bad "context path $CTX_DATA is not a git repo. ctx-save commits changes, so it must be a git repo"
-else
-  if [ "$CTX_DATA" = "$CTX_CODE" ]; then
-    if [ -L "$CTX_CODE/.context" ]; then
-      bad "$CTX_CODE/.context points to the code repo ($CTX_CODE). Use a separate context repository"
-    else
-      standalone_remote="$(ctx_standalone_remote || true)"
-      if [ -n "$standalone_remote" ]; then
-        warn "$CTX_CODE/.context is missing, so context data is stored in the code repo, which has git remote $standalone_remote. Private context commits could be pushed there. To separate it, ask the user for a path (default ~/z-agent-data/context) and run
-       $CTX_BIN/ctx-setup --context <path>"
-      else
-        warn "$CTX_CODE/.context is missing, so context data is stored in the code repo. To separate it, ask the user for a path (default ~/z-agent-data/context) and run
-       $CTX_BIN/ctx-setup --context <path>"
-      fi
-    fi
-  elif [ -L "$CTX_CODE/.context" ] && paths_overlap "$CTX_DATA" "$CTX_CODE"; then
-    bad "$CTX_CODE/.context ($CTX_DATA) overlaps the code repo ($CTX_CODE). Use a separate context repository"
-  fi
+    def link_dir(link_name, target):
+        link = os.path.join(paths.code, link_name)
+        if os.path.isdir(link) and _ctx_compat.same_path(link, target):
+            ok("%s -> %s" % (link_name, target))
+            return
+        if _ctx_compat.is_link(link) and not os.path.exists(link):
+            _ctx_compat.remove_link(link)
+        else:
+            _check_link_slot(paths.code, link_name, target)
+        _ctx_compat.create_symlink(target, link, is_dir=True)
+        fix("%s -> %s" % (link_name, target))
 
-  if ctx_has_git_identity; then
-    ok "git identity $(git -C "$CTX_DATA" config user.name) <$(git -C "$CTX_DATA" config user.email)>"
-  else
-    bad "git user.name / user.email is not configured (required by ctx-save).
-     Ask the user for their name, email, and scope (this repo only / global), then configure them.
-       this repo: git -C $CTX_DATA config user.name '<name>' && git -C $CTX_DATA config user.email '<email>'
-       global   : git config --global user.name '<name>' && git config --global user.email '<email>'"
-  fi
+    def setup_git_repo(label, link_name, p):
+        p_top = _ctx_core.run_git(["rev-parse", "--show-toplevel"], cwd=p) if os.path.isdir(p) else None
+        top = os.path.normpath(p_top.stdout.strip()) if (p_top and p_top.returncode == 0) else ""
+        if os.path.isdir(p) and top and _ctx_compat.same_path(top, p):
+            ok("%s repo %s (using existing git repo)" % (label, p))
+        else:
+            os.makedirs(p, exist_ok=True)
+            if _ctx_core.run_git(["init", "-q", p]).returncode != 0:
+                _ctx_core.die("git init failed: %s" % p)
+            fix("%s repo %s (created and initialized git repo)" % (label, p))
+        link_dir(link_name, _ctx_compat.canon_path(p))
 
-  hooks_state="$(ctx_hooks_state)"
-  ex_wired=0
-  ctx_excludes_wired && ex_wired=1
-  if [ "$hooks_state" = ok ] && [ "$ex_wired" -eq 1 ]; then
-    ok "core.hooksPath = $(git -C "$CTX_DATA" config core.hooksPath)"
-  elif [ "$hooks_state" = custom ]; then
-    cur_hooks="$(git -C "$CTX_DATA" config core.hooksPath)"
-    want_hooks="$(ctx_hooks_path)"
-    warn "core.hooksPath is already set to $cur_hooks; leaving untouched (5MB commit guard may not run).
-     Ask the user before replacing it, or invoke $want_hooks/pre-commit from your pre-commit hook.
-       git -C $CTX_DATA config core.hooksPath '$want_hooks'"
-    if [ "$ex_wired" -eq 0 ]; then
-      ctx_wire_excludes
-      fix "compiled-output excludes"
-    fi
-  else
-    ctx_wire_data_repo
-    if [ "$hooks_state" = ok ]; then
-      ok "core.hooksPath = $(git -C "$CTX_DATA" config core.hooksPath)"
-      fix "compiled-output excludes"
-    elif [ "$ex_wired" -eq 1 ]; then
-      fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard)"
-    else
-      fix "core.hooksPath = $(ctx_hooks_path) (5MB commit guard), compiled-output excludes"
-    fi
-  fi
+    context_arg = ""
+    strategy_arg = ""
+    has_reply = False
+    reply_arg = ""
+    has_context = False
+    context_lang_arg = ""
+    publish_arg = ""
+    do_install = False
+    do_migrate = False
+    do_test = False
+    has_install_opt = False
+    install_args = []
 
-  url="$(git -C "$CTX_DATA" remote get-url origin 2>/dev/null || true)"
-  if [ -z "$url" ]; then
-    info "no origin remote on context repo; using local-only mode"
-  else
-    case "$url" in
-      git@github.com:*|ssh://git@github.com/*)
-        # GitHub SSH exits 1 even after authenticating, so match the output string instead.
-        ssh_out="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -T git@github.com 2>&1 || true)"
-        case "$ssh_out" in
-          *"successfully authenticated"*) ok "GitHub SSH auth ($url)" ;;
-          *) warn "GitHub SSH auth failed ($url). Only needed for push; add your SSH key to GitHub if you plan to push" ;;
-        esac ;;
-      *) info "origin = $url" ;;
-    esac
-  fi
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--context":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--context requires a path.")
+            if context_arg:
+                _ctx_core.die("pass --context at most once.")
+            context_arg = argv[i + 1]
+            i += 2
+        elif a == "--strategy":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--strategy requires a path.")
+            if strategy_arg:
+                _ctx_core.die("pass --strategy at most once.")
+            strategy_arg = argv[i + 1]
+            i += 2
+        elif a == "--reply-lang":
+            if i + 1 >= len(argv):
+                _ctx_core.die("--reply-lang requires a language name or 'auto'.")
+            if has_reply:
+                _ctx_core.die("pass --reply-lang at most once.")
+            has_reply = True
+            reply_arg = argv[i + 1]
+            i += 2
+        elif a == "--context-lang":
+            if i + 1 >= len(argv):
+                _ctx_core.die("--context-lang requires a language name or 'auto'.")
+            if has_context:
+                _ctx_core.die("pass --context-lang at most once.")
+            has_context = True
+            context_lang_arg = argv[i + 1]
+            i += 2
+        elif a == "--publish-confirm":
+            if i + 1 >= len(argv):
+                _ctx_core.die("--publish-confirm requires off, ask, force_ask, or deny.")
+            if publish_arg:
+                _ctx_core.die("pass --publish-confirm at most once.")
+            if argv[i + 1] not in _ctx_lang.PUBLISH_VALUES:
+                _ctx_core.die("--publish-confirm must be off, ask, force_ask, or deny (got '%s')." % argv[i + 1])
+            publish_arg = argv[i + 1]
+            i += 2
+        elif a == "--migrate-links":
+            do_migrate = True
+            i += 1
+        elif a == "--install":
+            do_install = True
+            i += 1
+        elif a == "--test":
+            do_test = True
+            i += 1
+        elif a in ("--tools", "--with", "--without"):
+            if i + 1 >= len(argv):
+                _ctx_core.die("%s requires a value." % a)
+            has_install_opt = True
+            install_args.extend([a, argv[i + 1]])
+            i += 2
+        else:
+            _ctx_core.die("unknown argument: %s (see usage in %s header)" % (a, sys.argv[0]))
 
-  # Skip symlinks so workspaces are not listed twice.
-  echo
-  found=0
-  for d in "$CTX_WS_ROOT"/*/; do
-    d="${d%/}"
-    [ -d "$d" ] && [ ! -L "$d" ] || continue
-    found=1
-    ws="$(basename "$d")"
-    p="$(ctx_workspace_get "$ws" path)"
-    if [ -z "$p" ]; then
-      warn "workspace $ws is missing workspace.json. Owner path is unknown, so new workspaces will avoid this name"
-    elif [ -d "${p/#\~/$HOME}" ]; then
-      ok "workspace $ws -> $p"
-    else
-      warn "workspace $ws -> $p does not exist on this machine. Clone at that path to reuse this workspace"
-    fi
-  done
-  [ "$found" -eq 1 ] || info "no workspaces yet; ctx-start creates one in your first worktree"
-fi
+    if not do_install and has_install_opt:
+        _ctx_core.die("--tools, --with, and --without require --install.")
+    for flag_on, val in ((has_reply, reply_arg), (has_context, context_lang_arg)):
+        if flag_on:
+            try:
+                _ctx_lang.normalize(val)
+            except ValueError as e:
+                _ctx_core.die(str(e))
 
-echo
-CODE_LINK="$HOME/.config/z-agent/.code"
-code_real="$(cd "$CODE_LINK" 2>/dev/null && pwd -P || true)"
-# ctx-install exits 3 when a symlink target leaves rules or skills unloaded or incomplete.
-installed() {
-  case "$1" in
-    0) ok "rules, skills, and hooks installed (any WARN lines above were intentionally skipped; notify the user)" ;;
-    3) warn "some rules or skills are NOT loaded or incomplete (see WARN lines above). Symlink targets were left untouched, so affected sessions run without those rules (such as HANDOFF and publishing-approval) or skills until updated manually. Everything else is installed" ;;
-    *) return 1 ;;
-  esac
-}
-if [ "$DO_INSTALL" -eq 1 ]; then
-  if [ -L "$CODE_LINK" ] && [ -e "$CODE_LINK" ] && [ "$code_real" != "$CTX_CODE" ]; then
-    bad "$CODE_LINK points to another clone ($(readlink "$CODE_LINK")); skipped install. To switch to this clone, confirm with the user, remove that symlink, and retry"
-  elif [ -e "$CODE_LINK" ] && [ ! -L "$CODE_LINK" ]; then
-    bad "$CODE_LINK exists as a regular file or directory; skipped install"
-  else
-    "$CTX_BIN/ctx-install" ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}
-    installed $? || bad "failed to install rules, skills, and hooks"
-  fi
-else
-  if [ -L "$CODE_LINK" ] && [ ! -e "$CODE_LINK" ]; then
-    bad "$CODE_LINK points to a missing path ($(readlink "$CODE_LINK")). If the clone moved, run $CTX_BIN/ctx-setup --install"
-  elif [ -L "$CODE_LINK" ] && [ "$code_real" != "$CTX_CODE" ]; then
-    warn "sessions use another clone ($(readlink "$CODE_LINK")). To switch to this clone, confirm with the user, remove $CODE_LINK, and run $CTX_BIN/ctx-setup --install"
-  elif [ -e "$CODE_LINK" ] && [ ! -L "$CODE_LINK" ]; then
-    bad "$CODE_LINK exists as a regular file or directory. Leaving untouched"
-  else
-    "$CTX_BIN/ctx-install" --check
-    installed $? || warn "rules, skills, and hooks are not installed or incomplete. Ask the user and run $CTX_BIN/ctx-setup --install"
-  fi
-fi
+    if context_arg or strategy_arg:
+        ctx_target = _realpath_any(_abspath(context_arg)) if context_arg else ""
+        strat_target = _realpath_any(_abspath(strategy_arg)) if strategy_arg else ""
+        if ctx_target:
+            _check_link_slot(paths.code, ".context", ctx_target)
+        if strat_target:
+            _check_link_slot(paths.code, ".strategy", strat_target)
+        if ctx_target and _paths_overlap(ctx_target, paths.code):
+            _ctx_core.die("context repo (%s) cannot be the same as or nested with the code repo (%s)." % (ctx_target, paths.code))
+        if strat_target and _paths_overlap(strat_target, paths.code):
+            _ctx_core.die("strategy repo (%s) cannot be the same as or nested with the code repo (%s)." % (strat_target, paths.code))
 
-echo
-if [ -f "$CTX_STRATEGY/STRATEGY.md" ]; then
-  ok "strategy layer active ($strategy)"
-elif [ -d "$CTX_STRATEGY" ]; then
-  info "strategy repo linked ($strategy), not initialized yet. Run /z-str-init (\$z-str-init in Codex) in a session to add OKRs, deadlines, and rubrics (plain text or .md/.csv files)"
-elif [ -L "$CTX_CODE/.strategy" ]; then
-  warn "$CTX_CODE/.strategy is a broken symlink ($(readlink "$CTX_CODE/.strategy")). If it moved, run $CTX_BIN/ctx-setup --strategy <path>"
-else
-  info "no strategy layer; running without goal checks. To enable, run $CTX_BIN/ctx-setup --strategy <path> (default ~/z-agent-data/strategy)"
-fi
-if [ "$strategy" != "none" ]; then
-  if [ -L "$CTX_CODE/.strategy" ] && paths_overlap "$strategy" "$CTX_CODE"; then
-    bad "$CTX_CODE/.strategy ($strategy) overlaps the code repo ($CTX_CODE). Use a separate strategy repository"
-  fi
-  if [ -n "$CTX_DATA" ] && [ -d "$CTX_DATA" ] && paths_overlap "$CTX_DATA" "$strategy"; then
-    bad "context ($CTX_DATA) and strategy ($strategy) overlap. Use separate, non-nested repositories"
-  fi
-fi
+        eff_ctx = ctx_target
+        if not eff_ctx and os.path.isdir(os.path.join(paths.code, ".context")):
+            eff_ctx = _ctx_compat.canon_path(os.path.join(paths.code, ".context"))
+        eff_strat = strat_target
+        if not eff_strat and os.path.isdir(os.path.join(paths.code, ".strategy")):
+            eff_strat = _ctx_compat.canon_path(os.path.join(paths.code, ".strategy"))
+        if eff_ctx and eff_strat and _paths_overlap(eff_ctx, eff_strat):
+            _ctx_core.die("context (%s) and strategy (%s) must be separate, non-nested repositories." % (eff_ctx, eff_strat))
 
-echo
-LANG_ARGS=()
-[ "$HAS_REPLY_LANG" -eq 0 ] || LANG_ARGS+=(--reply-lang "$REPLY_LANG_ARG")
-[ "$HAS_CONTEXT_LANG" -eq 0 ] || LANG_ARGS+=(--context-lang "$CONTEXT_LANG_ARG")
-[ -z "$PUBLISH_ARG" ] || LANG_ARGS+=(--publish-confirm "$PUBLISH_ARG")
-if lang_out="$(python3 "$CTX_BIN/_ctx_lang.py" setup ${LANG_ARGS[@]+"${LANG_ARGS[@]}"} 2>&1)"; then
-  while IFS=$'\t' read -r lang_kind lang_msg; do
-    [ -n "$lang_kind" ] || continue
-    case "$lang_kind" in
-      OK)   ok "$lang_msg" ;;
-      FIX)  fix "$lang_msg" ;;
-      WARN) warn "$lang_msg" ;;
-      *)    info "$lang_kind $lang_msg" ;;
-    esac
-  done <<<"$lang_out"
-else
-  bad "config failed ($lang_out)"
-fi
+        if ctx_target:
+            _validate_git_repo("context", ctx_target)
+        if strat_target:
+            _validate_git_repo("strategy", strat_target)
+        if ctx_target:
+            setup_git_repo("context", ".context", ctx_target)
+        if strat_target:
+            setup_git_repo("strategy", ".strategy", strat_target)
+        print()
+        paths = _ctx_core.load_paths(allow_broken_data=True, quiet_overrides=True)
 
-if [ "$DO_MIGRATE" -eq 1 ]; then
-  if [ -z "$CTX_DATA" ] || [ ! -d "$CTX_WS_ROOT" ]; then
-    info "links: no workspaces directory to migrate"
-  elif mig_out="$(python3 "$CTX_BIN/_ctx_links.py" migrate "$CTX_WS_ROOT" 2>&1)"; then
-    if [ -z "$mig_out" ]; then
-      ok "links: no legacy .agent-context symlinks to migrate"
-    else
-      while IFS=$'\t' read -r m_st m_root m_mode m_ws m_target m_cur; do
-        [ -n "$m_root" ] || continue
-        if [ "$m_st" = SKIP ]; then
-          warn "links: skipped legacy .agent-context at $m_root ($m_mode -> $m_target); already bound to $m_cur"
-        else
-          fix "links: migrated $m_mode $m_root -> $m_target (removed .agent-context)"
-        fi
-      done <<<"$mig_out"
-    fi
-  else
-    bad "links migration failed ($mig_out)"
-  fi
-fi
+    def origin(name, env_name):
+        env_val = os.environ.get(env_name, "")
+        link = os.path.join(paths.code, name)
+        if env_val:
+            return "env %s, for testing" % env_name
+        if _ctx_compat.is_link(link) and not os.path.exists(link):
+            return "broken link %s -> %s" % (link, _ctx_compat.read_link(link))
+        if _ctx_compat.is_link(link):
+            return "symlink %s" % link
+        if os.path.exists(link):
+            return "directory %s" % link
+        return "no %s" % link
 
-if dl_out="$(python3 "$CTX_BIN/_ctx_links.py" setup-check "${CTX_DATA:+$CTX_WS_ROOT}" 2>&1)"; then
-  while IFS=$'\t' read -r dl_kind dl_msg; do
-    [ -n "$dl_kind" ] || continue
-    case "$dl_kind" in
-      OK)   ok "$dl_msg" ;;
-      WARN) warn "$dl_msg" ;;
-      INFO) info "$dl_msg" ;;
-      *)    info "$dl_kind $dl_msg" ;;
-    esac
-  done <<<"$dl_out"
-else
-  bad "links check failed ($dl_out)"
-fi
+    strategy = _ctx_compat.canon_path(paths.strategy) if os.path.isdir(paths.strategy) else "none"
+    os_name = platform.system()
+    print("z-agent (%s)" % os_name)
+    print("  code      %s (script location)" % paths.code)
+    print("  context   %s (%s)" % (paths.data or "none", origin(".context", "Z_AGENT_CONTEXT")))
+    print("  strategy  %s (%s)" % (strategy, origin(".strategy", "Z_AGENT_STRATEGY")))
+    print()
 
-if [ "$DO_TEST" -eq 1 ]; then
-  echo
-  if [ ! -x "$CTX_CODE/tests/run" ]; then
-    bad "tests/run not found ($CTX_CODE/tests/run)"
-  else
-    test_out="$("$CTX_CODE/tests/run" 2>&1)"
-    test_rc=$?
-    test_sum="$(printf '%s\n' "$test_out" | tail -n 1)"
-    if [ "$test_rc" -eq 0 ]; then
-      ok "tests/run $test_sum"
-    else
-      printf '%s\n' "$test_out"
-      bad "tests/run failed (rc=$test_rc${test_sum:+, $test_sum})"
-    fi
-  fi
-fi
+    for ev in ("Z_AGENT_CONTEXT", "Z_AGENT_STRATEGY", "Z_AGENT_CONFIG"):
+        val = os.environ.get(ev, "")
+        if val:
+            warn("env %s is set (%s). Test override; unset for normal use" % (ev, val))
 
-echo
-if [ "$failed" -ne 0 ]; then
-  echo "Resolve FAIL items and run again."
-  exit 1
-fi
-echo "Essential checks passed."
+    if os_name == "Darwin":
+        hint_git = "xcode-select --install"
+        hint_py = "xcode-select --install (or brew install python)"
+    elif os_name == "Windows":
+        hint_git = "install Git for Windows (winget install Git.Git)"
+        hint_py = "install Python 3.8+ (winget install Python.Python.3.13)"
+    else:
+        hint_git = "install git via your package manager"
+        hint_py = "install python3 via your package manager"
+
+    try:
+        p_git = _ctx_core.run_git(["--version"])
+        v = p_git.stdout.strip() if p_git.returncode == 0 else ""
+    except OSError:
+        v = ""
+    if v:
+        m = re.match(r"^git version (\d+)\.(\d+)", v)
+        maj, minor = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+        if maj > 2 or (maj == 2 and minor >= 31):
+            ok(v)
+        else:
+            bad("%s. git 2.31+ is required (for rev-parse --path-format). %s" % (v, hint_git))
+    else:
+        bad("git not found. %s" % hint_git)
+
+    py_ver = "%d.%d" % sys.version_info[:2]
+    min_ver = (3, 8)
+    if sys.version_info >= min_ver:
+        ok("python3 %s" % py_ver)
+    else:
+        bad("python3 3.8+ is required (found %s). %s" % (py_ver, hint_py))
+
+    if _ctx_compat.IS_WINDOWS:
+        # Probe unprivileged symlink capability in a temp dir.
+        import tempfile
+        td = tempfile.mkdtemp(prefix="ctx-symtest-")
+        try:
+            tgt = os.path.join(td, "t")
+            lnk = os.path.join(td, "l")
+            os.mkdir(tgt)
+            try:
+                _ctx_compat.create_symlink(tgt, lnk, is_dir=True)
+                ok("symlinks (Windows Developer Mode / privileges available)")
+            except OSError as e:
+                bad("symlinks unavailable (%s)" % e)
+        finally:
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+
+    print()
+    ctx_link = os.path.join(paths.code, ".context")
+    if not paths.data:
+        target = _ctx_compat.read_link(ctx_link) if _ctx_compat.is_link(ctx_link) else ""
+        bad(
+            "%s is a broken symlink (%s). If the context repo moved, ask the user for its path and run\n"
+            "       %s/ctx-setup --context <path>" % (ctx_link, target, paths.bin_dir)
+        )
+    elif not os.path.isdir(os.path.join(paths.data, ".git")):
+        bad("context path %s is not a git repo. ctx-save commits changes, so it must be a git repo" % paths.data)
+    else:
+        if _ctx_compat.same_path(paths.data, paths.code):
+            if _ctx_compat.is_link(ctx_link):
+                bad("%s points to the code repo (%s). Use a separate context repository" % (ctx_link, paths.code))
+            else:
+                sr = _ctx_core.standalone_remote(paths)
+                if sr:
+                    warn(
+                        "%s is missing, so context data is stored in the code repo, which has git remote %s. "
+                        "Private context commits could be pushed there. To separate it, ask the user for a path "
+                        "(default ~/z-agent-data/context) and run\n       %s/ctx-setup --context <path>"
+                        % (ctx_link, sr, paths.bin_dir)
+                    )
+                else:
+                    warn(
+                        "%s is missing, so context data is stored in the code repo. To separate it, ask the user "
+                        "for a path (default ~/z-agent-data/context) and run\n       %s/ctx-setup --context <path>"
+                        % (ctx_link, paths.bin_dir)
+                    )
+        elif _ctx_compat.is_link(ctx_link) and _paths_overlap(paths.data, paths.code):
+            bad("%s (%s) overlaps the code repo (%s). Use a separate context repository" % (ctx_link, paths.data, paths.code))
+
+        if _ctx_core.has_git_identity(paths.data):
+            uname = _ctx_core.run_git(["config", "user.name"], cwd=paths.data).stdout.strip()
+            uemail = _ctx_core.run_git(["config", "user.email"], cwd=paths.data).stdout.strip()
+            ok("git identity %s <%s>" % (uname, uemail))
+        else:
+            bad(
+                "git user.name / user.email is not configured (required by ctx-save).\n"
+                "     Ask the user for their name, email, and scope (this repo only / global), then configure them.\n"
+                "       this repo: git -C %s config user.name '<name>' && git -C %s config user.email '<email>'\n"
+                "       global   : git config --global user.name '<name>' && git config --global user.email '<email>'"
+                % (paths.data, paths.data)
+            )
+
+        hstate = _ctx_core.hooks_state(paths)
+        ex_wired = _ctx_core.excludes_wired(paths.data)
+        if hstate == "ok" and ex_wired:
+            cur_h = _ctx_core.run_git(["config", "core.hooksPath"], cwd=paths.data).stdout.strip()
+            ok("core.hooksPath = %s" % cur_h)
+        elif hstate == "custom":
+            cur_h = _ctx_core.run_git(["config", "core.hooksPath"], cwd=paths.data).stdout.strip()
+            want_h = _ctx_core.hooks_path(paths)
+            warn(
+                "core.hooksPath is already set to %s; leaving untouched (5MB commit guard may not run).\n"
+                "     Ask the user before replacing it, or invoke %s/pre-commit from your pre-commit hook.\n"
+                "       git -C %s config core.hooksPath '%s'" % (cur_h, want_h, paths.data, want_h)
+            )
+            if not ex_wired:
+                _ctx_core.wire_excludes(paths.data)
+                fix("compiled-output excludes")
+        else:
+            _ctx_core.wire_data_repo(paths)
+            want_h = _ctx_core.hooks_path(paths)
+            if hstate == "ok":
+                ok("core.hooksPath = %s" % _ctx_core.run_git(["config", "core.hooksPath"], cwd=paths.data).stdout.strip())
+                fix("compiled-output excludes")
+            elif ex_wired:
+                fix("core.hooksPath = %s (5MB commit guard)" % want_h)
+            else:
+                fix("core.hooksPath = %s (5MB commit guard), compiled-output excludes" % want_h)
+
+        p_url = _ctx_core.run_git(["remote", "get-url", "origin"], cwd=paths.data)
+        url = p_url.stdout.strip() if p_url.returncode == 0 else ""
+        if not url:
+            info("no origin remote on context repo; using local-only mode")
+        elif url.startswith("git@github.com:") or url.startswith("ssh://git@github.com/"):
+            try:
+                p_ssh = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-T", "git@github.com"],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                )
+                ssh_out = p_ssh.stdout or ""
+            except OSError:
+                ssh_out = ""
+            if "successfully authenticated" in ssh_out:
+                ok("GitHub SSH auth (%s)" % url)
+            else:
+                warn("GitHub SSH auth failed (%s). Only needed for push; add your SSH key to GitHub if you plan to push" % url)
+        else:
+            info("origin = %s" % url)
+
+        print()
+        found_ws = False
+        if os.path.isdir(paths.ws_root):
+            for ws in sorted(os.listdir(paths.ws_root)):
+                d = os.path.join(paths.ws_root, ws)
+                if not os.path.isdir(d) or _ctx_compat.is_link(d):
+                    continue
+                found_ws = True
+                p = _ctx_core.workspace_get(paths.ws_root, ws, "path")
+                if not p:
+                    warn("workspace %s is missing workspace.json. Owner path is unknown, so new workspaces will avoid this name" % ws)
+                elif os.path.isdir(_ctx_compat.expand_user(p)):
+                    ok("workspace %s -> %s" % (ws, p))
+                else:
+                    warn("workspace %s -> %s does not exist on this machine. Clone at that path to reuse this workspace" % (ws, p))
+        if not found_ws:
+            info("no workspaces yet; ctx-start creates one in your first worktree")
+
+    print()
+    code_link = os.path.join(_ctx_compat.home_dir(), ".config", "z-agent", ".code")
+    code_real = _ctx_compat.canon_path(code_link) if os.path.isdir(code_link) else ""
+
+    def handle_installed(rc):
+        if rc == 0:
+            ok("rules, skills, and hooks installed (any WARN lines above were intentionally skipped; notify the user)")
+            return True
+        if rc == 3:
+            warn(
+                "some rules or skills are NOT loaded or incomplete (see WARN lines above). "
+                "Symlink targets were left untouched, so affected sessions run without those rules "
+                "(such as HANDOFF and publishing-approval) or skills until updated manually. Everything else is installed"
+            )
+            return True
+        return False
+
+    install_script = os.path.join(paths.bin_dir, "ctx-install")
+    if do_install:
+        if _ctx_compat.is_link(code_link) and os.path.exists(code_link) and not _ctx_compat.same_path(code_real, paths.code):
+            bad(
+                "%s points to another clone (%s); skipped install. "
+                "To switch to this clone, confirm with the user, remove that symlink, and retry"
+                % (code_link, _ctx_compat.read_link(code_link))
+            )
+        elif os.path.exists(code_link) and not _ctx_compat.is_link(code_link):
+            bad("%s exists as a regular file or directory; skipped install" % code_link)
+        else:
+            p_in = subprocess.run([sys.executable, install_script] + install_args)
+            if not handle_installed(p_in.returncode):
+                bad("failed to install rules, skills, and hooks")
+    else:
+        if _ctx_compat.is_link(code_link) and not os.path.exists(code_link):
+            bad("%s points to a missing path (%s). If the clone moved, run %s/ctx-setup --install" % (code_link, _ctx_compat.read_link(code_link), paths.bin_dir))
+        elif _ctx_compat.is_link(code_link) and not _ctx_compat.same_path(code_real, paths.code):
+            warn(
+                "sessions use another clone (%s). To switch to this clone, confirm with the user, remove %s, and run %s/ctx-setup --install"
+                % (_ctx_compat.read_link(code_link), code_link, paths.bin_dir)
+            )
+        elif os.path.exists(code_link) and not _ctx_compat.is_link(code_link):
+            bad("%s exists as a regular file or directory. Leaving untouched" % code_link)
+        else:
+            p_in = subprocess.run([sys.executable, install_script, "--check"])
+            if not handle_installed(p_in.returncode):
+                warn("rules, skills, and hooks are not installed or incomplete. Ask the user and run %s/ctx-setup --install" % paths.bin_dir)
+
+    print()
+    strat_link = os.path.join(paths.code, ".strategy")
+    if os.path.isfile(os.path.join(paths.strategy, "STRATEGY.md")):
+        ok("strategy layer active (%s)" % strategy)
+    elif os.path.isdir(paths.strategy):
+        info("strategy repo linked (%s), not initialized yet. Run /z-str-init ($z-str-init in Codex) in a session to add OKRs, deadlines, and rubrics (plain text or .md/.csv files)" % strategy)
+    elif _ctx_compat.is_link(strat_link):
+        warn("%s is a broken symlink (%s). If it moved, run %s/ctx-setup --strategy <path>" % (strat_link, _ctx_compat.read_link(strat_link), paths.bin_dir))
+    else:
+        info("no strategy layer; running without goal checks. To enable, run %s/ctx-setup --strategy <path> (default ~/z-agent-data/strategy)" % paths.bin_dir)
+
+    if strategy != "none":
+        if _ctx_compat.is_link(strat_link) and _paths_overlap(strategy, paths.code):
+            bad("%s (%s) overlaps the code repo (%s). Use a separate strategy repository" % (strat_link, strategy, paths.code))
+        if paths.data and os.path.isdir(paths.data) and _paths_overlap(paths.data, strategy):
+            bad("context (%s) and strategy (%s) overlap. Use separate, non-nested repositories" % (paths.data, strategy))
+
+    print()
+    lang_args = ["setup"]
+    if has_reply:
+        lang_args += ["--reply-lang", reply_arg]
+    if has_context:
+        lang_args += ["--context-lang", context_lang_arg]
+    if publish_arg:
+        lang_args += ["--publish-confirm", publish_arg]
+    p_lang = subprocess.run(
+        [sys.executable, os.path.join(paths.bin_dir, "_ctx_lang.py")] + lang_args,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+    )
+    if p_lang.returncode == 0:
+        for line in p_lang.stdout.splitlines():
+            if not line:
+                continue
+            kind, _, msg = line.partition("\t")
+            if kind == "OK":
+                ok(msg)
+            elif kind == "FIX":
+                fix(msg)
+            elif kind == "WARN":
+                warn(msg)
+            else:
+                info("%s %s" % (kind, msg))
+    else:
+        bad("config failed (%s)" % p_lang.stdout.strip())
+
+    if do_migrate:
+        if not paths.data or not os.path.isdir(paths.ws_root):
+            info("links: no workspaces directory to migrate")
+        else:
+            try:
+                results = _ctx_links.migrate_legacy(paths.ws_root)
+                if not results:
+                    ok("links: no legacy .agent-context symlinks to migrate")
+                else:
+                    for st, m_root, m_mode, _, m_target, m_cur in results:
+                        if st == "SKIP":
+                            warn("links: skipped legacy .agent-context at %s (%s -> %s); already bound to %s" % (m_root, m_mode, m_target, m_cur))
+                        else:
+                            fix("links: migrated %s %s -> %s (removed .agent-context)" % (m_mode, m_root, m_target))
+            except (OSError, RuntimeError, ValueError) as e:
+                bad("links migration failed (%s)" % e)
+
+    p_dl = subprocess.run(
+        [sys.executable, os.path.join(paths.bin_dir, "_ctx_links.py"), "setup-check", paths.ws_root if paths.data else ""],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+    )
+    if p_dl.returncode == 0:
+        for line in p_dl.stdout.splitlines():
+            if not line:
+                continue
+            kind, _, msg = line.partition("\t")
+            if kind == "OK":
+                ok(msg)
+            elif kind == "WARN":
+                warn(msg)
+            elif kind == "INFO":
+                info(msg)
+            else:
+                info("%s %s" % (kind, msg))
+    else:
+        bad("links check failed (%s)" % p_dl.stdout.strip())
+
+    if do_test:
+        print()
+        py_run = os.path.join(paths.code, "tests", "run.py")
+        sh_run = os.path.join(paths.code, "tests", "run")
+        if _ctx_compat.IS_WINDOWS and os.path.isfile(py_run):
+            test_cmd = [sys.executable, py_run]
+            test_label = "tests/run.py"
+        elif not _ctx_compat.IS_WINDOWS and os.path.isfile(sh_run) and os.access(sh_run, os.X_OK):
+            test_cmd = [sh_run]
+            test_label = "tests/run"
+        elif os.path.isfile(py_run):
+            test_cmd = [sys.executable, py_run]
+            test_label = "tests/run.py"
+        else:
+            test_cmd = None
+            test_label = "tests/run"
+        if not test_cmd:
+            bad("tests/run not found (%s)" % sh_run)
+        else:
+            p_t = subprocess.run(test_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+            t_lines = p_t.stdout.splitlines()
+            t_sum = t_lines[-1] if t_lines else ""
+            if p_t.returncode == 0:
+                ok("%s %s" % (test_label, t_sum))
+            else:
+                sys.stdout.write(p_t.stdout)
+                bad("%s failed (rc=%d%s)" % (test_label, p_t.returncode, ", " + t_sum if t_sum else ""))
+
+    print()
+    if failed:
+        print("Resolve FAIL items and run again.")
+        return 1
+    print("Essential checks passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

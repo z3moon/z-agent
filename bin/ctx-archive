@@ -1,313 +1,411 @@
-#!/usr/bin/env bash
-# Move a finished context into _archive/ instead of deleting it so decision history stays intact.
-#
-# Usage
-#   ctx-archive [-w <workspace>] <branch_dir> --merged|--abandoned [--keep-worktree] [--no-impact]
-#   ctx-archive [--topic <topic>] --merged|--abandoned [--no-impact]
-#
-#   Appends -2, -3 on _archive/ name collisions while keeping HANDOFF frontmatter untouched.
-#   Detaching the worktree checkout is the default so stale worktrees do not accumulate.
-#   Pass --keep-worktree only when the checkout must stay attached.
-#   Commits that would lose their last ref are kept under refs/z-agent/archived/<ws>/<name>.
-#   All checks run before the first change and a failed commit undoes the move, so a stop changes nothing.
-set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Move a finished context into _archive/ instead of deleting it so decision history stays intact.
 
-WS=""
-BRANCH_DIR=""
-NEW_STATUS=""
-KEEP_WORKTREE=""
-NO_IMPACT=""
-TOPIC=""
-BY_TOPIC=""
-NL=$'\n'
+Usage
+  ctx-archive [-w <workspace>] <branch_dir> --merged|--abandoned [--keep-worktree] [--no-impact]
+  ctx-archive [--topic <topic>] --merged|--abandoned [--no-impact]
+"""
+import contextlib
+import io
+import os
+import shutil
+import sys
+import tempfile
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -w) WS="$2"; shift 2 ;;
-    --topic) [ $# -ge 2 ] && [ -n "$2" ] || die "--topic requires a topic name."; TOPIC="$2"; shift 2 ;;
-    --merged)    NEW_STATUS=merged;    shift ;;
-    --abandoned) NEW_STATUS=abandoned; shift ;;
-    --keep-worktree) KEEP_WORKTREE=1;  shift ;;
-    --no-impact) NO_IMPACT=1;          shift ;;
-    -*) die "unknown option: $1" ;;
-    *)  BRANCH_DIR="$1"; shift ;;
-  esac
-done
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+import _ctx_impact  # noqa: E402
+import _ctx_links  # noqa: E402
 
-# Inside an enabled dir-mode directory with no name given, target this session's topic.
-DIR_ROOT="$(ctx_dir_root 2>/dev/null)" || DIR_ROOT=""
-if [ -n "$TOPIC" ] || { [ -z "$WS$BRANCH_DIR" ] && ! ctx_is_linked_worktree && [ -n "$DIR_ROOT" ] \
-    && ctx_link_has "$DIR_ROOT" dir; }; then
-  [ -z "$WS$BRANCH_DIR" ] || die "--topic cannot be combined with -w or a context name."
-  [ -n "$NEW_STATUS" ] || die "--merged or --abandoned is required."
-  ctx_resolve_ctx "$TOPIC"
-  WS="$CTX_WS" BRANCH_DIR="$CTX_TOPIC" BY_TOPIC=1
-fi
 
-[ -n "$BRANCH_DIR" ]  || die "branch_dir is required."
-[ -n "$NEW_STATUS" ]  || die "--merged or --abandoned is required."
-case "$BRANCH_DIR" in .|..|*/*) die "provide a single context name: $BRANCH_DIR" ;; esac
+def _quiet_call(fn):
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(buf):
+            return fn()
+    except SystemExit:
+        return None
 
-WS_GIVEN="$WS"
-if [ -z "$WS" ]; then
-  WS="$(ctx_workspace_name "$(ctx_worktree_root)")" \
-    || die "could not infer workspace. Specify -w <workspace>."
-fi
-# Resolve a symlinked workspace name to its real directory before moving and committing.
-WS="$(ctx_ws_real "$WS")"
 
-SRC="$CTX_WS_ROOT/$WS/$BRANCH_DIR"
-[ -d "$SRC" ] || die "context not found: $SRC"
-[ -f "$SRC/HANDOFF.md" ] || die "not a context (missing HANDOFF.md): $SRC"
-IS_TOPIC=""
-if [ -n "$(ctx_fm_get "$SRC/HANDOFF.md" topic)" ]; then
-  IS_TOPIC=1
-  # Require --topic inside an enabled directory so session ID binding is checked.
-  [ -n "$BY_TOPIC$WS_GIVEN" ] || die "$WS/$BRANCH_DIR is a topic. Use --topic $BRANCH_DIR inside the enabled directory, or -w $WS $BRANCH_DIR outside."
-  [ -z "$KEEP_WORKTREE" ] || die "--keep-worktree is only for worktree contexts. $BRANCH_DIR is a topic."
-fi
-DST_NAME="$(ctx_free_name "$CTX_WS_ROOT/$WS/_archive" "$BRANCH_DIR")"
-DST="$CTX_WS_ROOT/$WS/_archive/$DST_NAME"
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths()
 
-ctx_require_git_identity
+    ws = ""
+    branch_dir = ""
+    new_status = ""
+    keep_worktree = False
+    no_impact = False
+    topic = ""
+    by_topic = False
 
-# Check impact before mutating anything because detaching removes the worktree's ctx-save path.
-if [ "$NEW_STATUS" = merged ] && [ -z "$NO_IMPACT" ]; then
-  python3 "$CTX_BIN/_ctx_impact.py" check "$SRC" "$(date +%F)" || exit 1
-fi
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "-w":
+            if i + 1 >= len(argv):
+                _ctx_core.die("-w requires a workspace name.")
+            ws = argv[i + 1]
+            i += 2
+        elif a == "--topic":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                _ctx_core.die("--topic requires a topic name.")
+            topic = argv[i + 1]
+            i += 2
+        elif a == "--merged":
+            new_status = "merged"
+            i += 1
+        elif a == "--abandoned":
+            new_status = "abandoned"
+            i += 1
+        elif a == "--keep-worktree":
+            keep_worktree = True
+            i += 1
+        elif a == "--no-impact":
+            no_impact = True
+            i += 1
+        elif a.startswith("-"):
+            _ctx_core.die("unknown option: %s" % a)
+        else:
+            branch_dir = a
+            i += 1
 
-BRANCH="$(ctx_fm_get "$SRC/HANDOFF.md" branch)"
+    droot = _quiet_call(lambda: _ctx_core.dir_root()) or ""
+    linked, _ = _ctx_core.is_linked_worktree()
+    if topic or (not ws and not branch_dir and not linked and droot and _ctx_links.get_binding(droot, mode="dir")):
+        if ws or branch_dir:
+            _ctx_core.die("--topic cannot be combined with -w or a context name.")
+        if not new_status:
+            _ctx_core.die("--merged or --abandoned is required.")
+        res = _ctx_core.resolve_ctx(paths, topic_arg=topic)
+        ws = res.ws
+        branch_dir = res.topic
+        by_topic = True
 
-# Locate the checkout by matching local worktree bindings rather than basename alone
-# so an unbound worktree or a -2 context sharing the same basename is never detached.
-WT=""
-OTHER=""
-REPO=""
-if [ -z "$IS_TOPIC" ]; then
-  REPO="$(ctx_workspace_get "$WS" path)"
-  REPO="${REPO/#\~/$HOME}"
-fi
-if [ -n "$REPO" ] && [ -d "$REPO" ]; then
-  SRC_REAL="$(cd "$SRC" && pwd -P)"
-  LIST="$(ctx_git_repo "$REPO" worktree list --porcelain | sed -n 's/^worktree //p')"
-  GONE=""
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    bt="$(ctx_link_get "$p" worktree)"
-    if [ -n "$bt" ] && [ "$(cd "$bt" 2>/dev/null && pwd -P)" = "$SRC_REAL" ]; then
-      WT="${WT:+$WT$NL}$p"
-    elif [ "$(basename "$p")" = "$BRANCH_DIR" ]; then
-      if [ -d "$p" ]; then OTHER="${OTHER:+$OTHER$NL}$p"; else GONE="$p"; fi
-    fi
-  done <<<"$LIST"
-  WT="${WT:-$GONE}"
-fi
-case "$WT" in
-  *$'\n'*) die "multiple worktrees are bound to this context. Confirm with the user which one to detach.
-$WT" ;;
-esac
+    if not branch_dir:
+        _ctx_core.die("branch_dir is required.")
+    if not new_status:
+        _ctx_core.die("--merged or --abandoned is required.")
+    if branch_dir in (".", "..") or "/" in branch_dir or "\\" in branch_dir:
+        _ctx_core.die("provide a single context name: %s" % branch_dir)
 
-SRC_REL="workspaces/$WS/$BRANCH_DIR"
-DST_REL="workspaces/$WS/_archive/$DST_NAME"
+    ws_given = ws
+    if not ws:
+        wt_r = _quiet_call(lambda: _ctx_core.worktree_root())
+        ws = _ctx_core.workspace_name(wt_r, paths.ws_root) if wt_r else ""
+        if not ws:
+            _ctx_core.die("could not infer workspace. Specify -w <workspace>.")
+    ws = _ctx_core.ws_real(paths.ws_root, ws)
 
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-# ctx_fm_set cannot add a missing key, so try the edit on a copy first.
-cp "$SRC/HANDOFF.md" "$TMP/try"
-ctx_fm_set "$TMP/try" status "$NEW_STATUS" && ctx_fm_set "$TMP/try" updated "$(date +%F)" \
-  || die "HANDOFF.md frontmatter needs status: and updated:. Add the missing key, then retry: $SRC/HANDOFF.md"
+    src = os.path.join(paths.ws_root, ws, branch_dir)
+    if not os.path.isdir(src):
+        _ctx_core.die("context not found: %s" % src)
+    handoff = os.path.join(src, "HANDOFF.md")
+    if not os.path.isfile(handoff):
+        _ctx_core.die("not a context (missing HANDOFF.md): %s" % src)
 
-ctx_check_big_files "$SRC_REL" archive
+    is_topic = bool(_ctx_core.fm_get(handoff, "topic"))
+    if is_topic:
+        if not by_topic and not ws_given:
+            _ctx_core.die(
+                "%s/%s is a topic. Use --topic %s inside the enabled directory, or -w %s %s outside."
+                % (ws, branch_dir, branch_dir, ws, branch_dir)
+            )
+        if keep_worktree:
+            _ctx_core.die("--keep-worktree is only for worktree contexts. %s is a topic." % branch_dir)
 
-# Plan the detach now so its checks come before any change.
-WT_BRANCH="" DEL="" TIP="" MAIN="" MAIN_TIP="" BACKUP=""
-if [ -z "$IS_TOPIC$KEEP_WORKTREE" ] && [ -n "$WT" ] && [ -d "$WT" ] && [ -e "$WT/.git" ] && [ ! -d "$WT/.git" ]; then
-  # Refuse to detach with dirty tracked files because git will no longer work there afterward.
-  # Untracked files remain safely on disk.
-  if [ -n "$(git -C "$WT" status --porcelain --untracked-files=no)" ]; then
-    die "checkout has uncommitted changes. Commit or revert them, then retry: $WT"
-  fi
+    arch_root = os.path.join(paths.ws_root, ws, "_archive")
+    dst_name = _ctx_core.free_name(arch_root, branch_dir)
+    dst = os.path.join(arch_root, dst_name)
 
-  WT_BRANCH="$(git -C "$WT" symbolic-ref --short -q HEAD || true)"
-  MAIN="$(ctx_workspace_get "$WS" main_branch)"
+    _ctx_core.require_git_identity(paths.data)
+    today = _ctx_core.today_str()
 
-  # Git would let -D delete a main branch after the detach, even a bare repo's HEAD branch, so check here.
-  if [ -n "$BRANCH" ] && [ "$WT_BRANCH" = "$BRANCH" ]; then
-    HEAD_REF="$(ctx_git_repo "$REPO" symbolic-ref -q HEAD || true)"
-    ORIGIN_REF="$(ctx_git_repo "$REPO" symbolic-ref -q refs/remotes/origin/HEAD || true)"
-    case "$BRANCH" in
-      "$MAIN"|"${HEAD_REF#refs/heads/}"|"${ORIGIN_REF#refs/remotes/origin/}") ;;
-      *) DEL=1 ;;
-    esac
-  fi
+    if new_status == "merged" and not no_impact:
+        rc = _ctx_impact.check_archive(src, today)
+        if rc != 0:
+            return rc
 
-  # Detaching drops a detached HEAD and the -D below drops BRANCH's tip, neither leaving a reflog.
-  # Back up such a commit unless main or a remote-tracking ref contains it.
-  if [ -z "$WT_BRANCH" ] || [ -n "$DEL" ]; then
-    TIP="$(git -C "$WT" rev-parse -q --verify HEAD || true)"
-  fi
-  if [ -n "$TIP" ]; then
-    [ -z "$MAIN" ] || MAIN_TIP="$(ctx_git_repo "$REPO" rev-parse -q --verify "refs/heads/$MAIN" || true)"
-    # Skip BRANCH's tracking refs because they go with it below. --exclude patterns omit refs/remotes/.
-    ORPHAN="$(ctx_git_repo "$REPO" rev-list -n 1 "$TIP" --not $MAIN_TIP ${WT_BRANCH:+"--exclude=*/$WT_BRANCH"} --remotes)" \
-      || ORPHAN="$TIP"
-    if [ -n "$ORPHAN" ]; then
-      BACKUP="refs/z-agent/archived/$WS/$DST_NAME"
-      # Fall back to the SHA, always a valid name, instead of failing or overwriting an older backup.
-      if ! git check-ref-format "$BACKUP" || ctx_git_repo "$REPO" show-ref --verify --quiet "$BACKUP"; then
-        BACKUP="refs/z-agent/archived/$TIP"
-      fi
-    fi
-  fi
-fi
+    branch = _ctx_core.fm_get(handoff, "branch")
 
-if [ -n "$WT" ]; then
-  python3 "$CTX_BIN/_ctx_links.py" check || exit 1
-fi
+    wt_matches = []
+    other = []
+    repo = ""
+    if not is_topic:
+        repo = _ctx_compat.expand_user(_ctx_core.workspace_get(paths.ws_root, ws, "path"))
+    if repo and os.path.isdir(repo):
+        p_wt = _ctx_core.run_git_repo(repo, ["worktree", "list", "--porcelain"])
+        gone = ""
+        for line in p_wt.stdout.splitlines():
+            if not line.startswith("worktree "):
+                continue
+            p = os.path.normpath(line[len("worktree "):])
+            if not p:
+                continue
+            b_entry = _ctx_links.get_binding(p, mode="worktree")
+            bt = b_entry["target"] if b_entry else ""
+            if bt and os.path.isdir(bt) and _ctx_compat.same_path(bt, src):
+                wt_matches.append(p)
+            elif os.path.basename(p) == branch_dir:
+                if os.path.isdir(p):
+                    other.append(p)
+                else:
+                    gone = p
+        if not wt_matches and gone:
+            wt_matches.append(gone)
 
-# Changes start here, after every check. Until the commit lands, the EXIT trap undoes those already made.
-PENDING="" REF_SET="" EDITED="" LINK_TARGET="" SHORTCUT="" MOVED=""
-undo() {
-  set +e
-  local ok=1
-  [ -z "$MOVED" ] || mv "$DST" "$SRC" || ok=""
-  [ -z "$EDITED" ] || cp "$TMP/orig" "$SRC/HANDOFF.md" || ok=""
-  [ -z "$LINK_TARGET" ] || python3 "$CTX_BIN/_ctx_links.py" set "$WT" worktree "$WS" "$LINK_TARGET" || ok=""
-  # Best effort, because the shortcut holds no state and ctx-start recreates it.
-  [ -z "$SHORTCUT" ] || python3 "$CTX_BIN/_ctx_links.py" shortcut-set "$WT" "$SHORTCUT" "$CTX_WS_ROOT"
-  [ -z "$REF_SET" ] || ctx_git_repo "$REPO" update-ref -d "$BACKUP" "$TIP" || ok=""
-  if [ -n "$ok" ]; then
-    printf 'ctx-archive: archive failed, so every change was undone: %s\n' "$SRC" >&2
-  else
-    printf 'ctx-archive: archive failed and could not be fully undone. Move %s back to %s.\n' \
-      "$DST" "$SRC" >&2
-  fi
-}
-trap 'rc=$?; set +e; [ -z "$PENDING" ] || undo; rm -rf "$TMP"; exit $rc' EXIT
+    if len(wt_matches) > 1:
+        _ctx_core.die(
+            "multiple worktrees are bound to this context. Confirm with the user which one to detach.\n%s"
+            % "\n".join(wt_matches)
+        )
+    wt = wt_matches[0] if wt_matches else ""
 
-if [ -n "$BACKUP" ]; then
-  ctx_git_repo "$REPO" update-ref "$BACKUP" "$TIP" \
-    || die "could not write backup ref $BACKUP for $TIP, so nothing was archived."
-  REF_SET=1
-fi
-PENDING=1
+    src_rel = "workspaces/%s/%s" % (ws, branch_dir)
+    dst_rel = "workspaces/%s/_archive/%s" % (ws, dst_name)
 
-cp "$SRC/HANDOFF.md" "$TMP/orig"
-EDITED=1
-ctx_fm_set "$SRC/HANDOFF.md" status "$NEW_STATUS"
-ctx_fm_set "$SRC/HANDOFF.md" updated "$(date +%F)"
+    tmp = tempfile.mkdtemp()
+    try:
+        try_copy = os.path.join(tmp, "try")
+        shutil.copy2(handoff, try_copy)
+        try:
+            _ctx_core.fm_set(try_copy, "status", new_status, paths.data)
+            _ctx_core.fm_set(try_copy, "updated", today, paths.data)
+        except SystemExit:
+            _ctx_core.die(
+                "HANDOFF.md frontmatter needs status: and updated:. Add the missing key, then retry: %s" % handoff
+            )
 
-if [ -n "$WT" ]; then
-  WT_BINDING="$(ctx_link_get "$WT" worktree)"
-  if [ -n "$WT_BINDING" ] && [ "$(cd "$WT_BINDING" 2>/dev/null && pwd -P)" = "$(cd "$SRC" && pwd -P)" ]; then
-    python3 "$CTX_BIN/_ctx_links.py" remove "$WT" worktree >/dev/null
-    LINK_TARGET="$WT_BINDING"
-    printf 'ctx-archive: removed binding %s\n' "$WT"
-    SHORTCUT="$(python3 "$CTX_BIN/_ctx_links.py" shortcut-remove "$WT" "$CTX_WS_ROOT")" || SHORTCUT=""
-    [ -z "$SHORTCUT" ] || printf 'ctx-archive: removed shortcut %s/.z-context\n' "$WT"
-  fi
-fi
+        _ctx_core.check_big_files(paths.data, src_rel, "archive")
 
-mkdir -p "$CTX_WS_ROOT/$WS/_archive"
-mv "$SRC" "$DST"
-MOVED=1
+        wt_branch = ""
+        delete_branch = False
+        tip = ""
+        main_br = ""
+        main_tip = ""
+        backup = ""
+        wt_git = os.path.join(wt, ".git") if wt else ""
+        if (not is_topic) and (not keep_worktree) and wt and os.path.isdir(wt) and os.path.exists(wt_git) and not os.path.isdir(wt_git):
+            st_wt = _ctx_core.run_git(["status", "--porcelain", "--untracked-files=no"], cwd=wt)
+            if st_wt.stdout.strip():
+                _ctx_core.die("checkout has uncommitted changes. Commit or revert them, then retry: %s" % wt)
+            wt_branch = _ctx_core.run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=wt).stdout.strip()
+            main_br = _ctx_core.workspace_get(paths.ws_root, ws, "main_branch")
+            if branch and wt_branch == branch:
+                head_ref = _ctx_core.run_git_repo(repo, ["symbolic-ref", "-q", "HEAD"]).stdout.strip()
+                origin_ref = _ctx_core.run_git_repo(repo, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).stdout.strip()
+                protected = {
+                    main_br,
+                    head_ref[len("refs/heads/"):] if head_ref.startswith("refs/heads/") else head_ref,
+                    origin_ref[len("refs/remotes/origin/"):] if origin_ref.startswith("refs/remotes/origin/") else origin_ref,
+                }
+                if branch not in protected:
+                    delete_branch = True
+            if not wt_branch or delete_branch:
+                tip = _ctx_core.run_git(["rev-parse", "-q", "--verify", "HEAD"], cwd=wt).stdout.strip()
+            if tip:
+                if main_br:
+                    main_tip = _ctx_core.run_git_repo(repo, ["rev-parse", "-q", "--verify", "refs/heads/" + main_br]).stdout.strip()
+                rev_args = ["rev-list", "-n", "1", tip, "--not"]
+                if main_tip:
+                    rev_args.append(main_tip)
+                if wt_branch:
+                    rev_args.append("--exclude=*/" + wt_branch)
+                rev_args.append("--remotes")
+                p_orp = _ctx_core.run_git_repo(repo, rev_args)
+                orphan = p_orp.stdout.strip() if p_orp.returncode == 0 else tip
+                if orphan:
+                    backup = "refs/z-agent/archived/%s/%s" % (ws, dst_name)
+                    ok_fmt = _ctx_core.run_git(["check-ref-format", backup]).returncode == 0
+                    exists_ref = _ctx_core.run_git_repo(repo, ["show-ref", "--verify", "--quiet", backup]).returncode == 0
+                    if not ok_fmt or exists_ref:
+                        backup = "refs/z-agent/archived/%s" % tip
 
-# Pass only source and destination paths so other branches' uncommitted files are never swept in.
-# Omit source when never committed because git add fails on an unmatched pathspec.
-MSG="$WS/$BRANCH_DIR: archive ($NEW_STATUS)"
-if [ "$NEW_STATUS" = merged ] && [ -n "$NO_IMPACT" ]; then
-  MSG="$WS/$BRANCH_DIR: archive ($NEW_STATUS, no-impact)"
-fi
-if [ -n "$(git -C "$CTX_DATA" ls-files -- ":(literal)$SRC_REL")" ]; then
-  ctx_git_commit_scoped "$DST_REL" "$MSG" "$SRC_REL"
-else
-  ctx_git_commit_scoped "$DST_REL" "$MSG"
-fi
-PENDING=""
-rm -f "$(ctx_pending_path "$WS" "$BRANCH_DIR")"
+        if wt:
+            try:
+                _ctx_links._load_strict_registry(_ctx_links.registry_path())
+            except (OSError, ValueError) as e:
+                sys.stderr.write("ctx-links: %s\n" % e)
+                return 1
 
-printf 'ctx-archive: %s -> %s (%s)\n' "$BRANCH_DIR" "_archive/$DST_NAME" "$NEW_STATUS"
+        ref_set = False
+        edited = False
+        link_target = ""
+        shortcut = ""
+        moved = False
+        pending = False
 
-if [ "$NEW_STATUS" = merged ] && [ -n "$NO_IMPACT" ]; then
-  printf 'ctx-archive: --no-impact, archived without ★ Impact\n'
-fi
+        def undo():
+            ok = True
+            if moved:
+                try:
+                    shutil.move(dst, src)
+                except OSError:
+                    ok = False
+            if edited:
+                try:
+                    shutil.copy2(os.path.join(tmp, "orig"), handoff)
+                except OSError:
+                    ok = False
+            if link_target:
+                try:
+                    _ctx_links.set_binding(wt, "worktree", ws, link_target)
+                except Exception:
+                    ok = False
+            if shortcut:
+                try:
+                    _ctx_links.ensure_shortcut(wt, shortcut, paths.ws_root)
+                except Exception:
+                    pass
+            if ref_set:
+                if _ctx_core.run_git_repo(repo, ["update-ref", "-d", backup, tip]).returncode != 0:
+                    ok = False
+            if ok:
+                sys.stderr.write("ctx-archive: archive failed, so every change was undone: %s\n" % src)
+            else:
+                sys.stderr.write("ctx-archive: archive failed and could not be fully undone. Move %s back to %s.\n" % (dst, src))
 
-[ -z "$IS_TOPIC" ] || exit 0
+        try:
+            if backup:
+                if _ctx_core.run_git_repo(repo, ["update-ref", backup, tip]).returncode != 0:
+                    _ctx_core.die("could not write backup ref %s for %s, so nothing was archived." % (backup, tip))
+                ref_set = True
+            pending = True
 
-while IFS= read -r p; do
-  [ -z "$p" ] || printf 'ctx-archive: leaving checkout %s untouched (not linked to this context)\n' "$p"
-done <<<"$OTHER"
+            shutil.copy2(handoff, os.path.join(tmp, "orig"))
+            edited = True
+            _ctx_core.fm_set(handoff, "status", new_status, paths.data)
+            _ctx_core.fm_set(handoff, "updated", today, paths.data)
 
-if [ -n "$KEEP_WORKTREE" ]; then
-  printf 'ctx-archive: --keep-worktree, leaving checkout untouched\n'
-  exit 0
-fi
+            if wt:
+                b_entry = _ctx_links.get_binding(wt, mode="worktree")
+                wt_binding = b_entry["target"] if b_entry else ""
+                if wt_binding and os.path.isdir(wt_binding) and _ctx_compat.same_path(wt_binding, src):
+                    _ctx_links.remove_binding(wt, mode="worktree")
+                    link_target = wt_binding
+                    print("ctx-archive: removed binding %s" % wt)
+                    try:
+                        shortcut = _ctx_links.remove_shortcut(wt, paths.ws_root)
+                    except OSError:
+                        shortcut = ""
+                    if shortcut:
+                        print("ctx-archive: removed shortcut %s/.z-context" % wt)
 
-# Detach from git without deleting the directory so an active agent session running inside it survives.
-if [ -z "$WT" ] || [ ! -d "$WT" ]; then
-  [ -n "$OTHER" ] || printf 'ctx-archive: checkout already gone: %s\n' "${WT:-$BRANCH_DIR}"
-  exit 0
-fi
-if [ ! -e "$WT/.git" ]; then
-  printf 'ctx-archive: already detached: %s\n' "$WT"
-  exit 0
-fi
-# Guard against touching the main checkout, where .git is a directory rather than a file.
-if [ -d "$WT/.git" ]; then
-  printf 'ctx-archive: not a linked worktree (main checkout), leaving untouched: %s\n' "$WT"
-  exit 0
-fi
+            os.makedirs(arch_root, exist_ok=True)
+            shutil.move(src, dst)
+            moved = True
 
-if [ -n "$BACKUP" ]; then
-  printf 'ctx-archive: backed up unmerged commit %s as %s\n' "$TIP" "$BACKUP"
-  printf 'ctx-archive: restore with: git -C %s branch %s %s\n' "$REPO" "${WT_BRANCH:-<name>}" "$BACKUP"
-fi
+            msg = "%s/%s: archive (%s)" % (ws, branch_dir, new_status)
+            if new_status == "merged" and no_impact:
+                msg = "%s/%s: archive (%s, no-impact)" % (ws, branch_dir, new_status)
+            tracked = _ctx_core.run_git(["ls-files", "--", ":(literal)" + src_rel], cwd=paths.data).stdout.strip()
+            extra = [src_rel] if tracked else []
+            _ctx_core.git_commit_scoped(paths, dst_rel, msg, extra)
+            pending = False
+        except BaseException:
+            if pending:
+                undo()
+            raise
 
-# Removing the worktree .git file lets prune clear .git/worktrees/<id> while keeping working files intact.
-rm -f "$WT/.git"
-ctx_git_repo "$REPO" worktree prune
-printf 'ctx-archive: detached worktree %s\n' "$WT"
+        pf = _ctx_core.pending_path(paths.data, ws, branch_dir)
+        if os.path.exists(pf):
+            try:
+                os.unlink(pf)
+            except OSError:
+                pass
 
-# Skip branch deletion when HEAD does not match HANDOFF branch because merge checks targeted another branch.
-if [ -n "$BRANCH" ] && [ "$WT_BRANCH" != "$BRANCH" ]; then
-  if [ -n "$WT_BRANCH" ]; then
-    printf 'ctx-archive: checkout branch %s differs from HANDOFF branch %s, so no branch was deleted.\n' "$WT_BRANCH" "$BRANCH"
-  else
-    printf 'ctx-archive: checkout is at detached HEAD, so HANDOFF branch %s was not deleted.\n' "$BRANCH"
-  fi
-  printf 'ctx-archive: ask the user to inspect and decide whether to delete the branch.\n'
-elif [ -n "$DEL" ]; then
-  # Use -D because squash merges have different commit hashes. The backup ref above keeps an unmerged tip.
-  if OUT="$(ctx_git_repo "$REPO" branch -D "$BRANCH" 2>&1)"; then
-    [ -z "$OUT" ] || printf '%s\n' "$OUT"
-    printf 'ctx-archive: deleted branch %s\n' "$BRANCH"
-    ctx_git_repo "$REPO" for-each-ref --format='%(if)%(symref)%(then)1%(else)0%(end) %(objectname) %(refname:short)' "refs/remotes/*/$BRANCH" \
-      | while IFS=' ' read -r is_sym rsha ref; do
-          [ -n "$ref" ] || continue
-          if [ "$is_sym" = 1 ]; then
-            printf 'ctx-archive: kept symbolic tracking ref %s\n' "$ref"
-            continue
-          fi
-          # Keep tracking refs whose commits would become unreachable if this branch's tracking refs are deleted.
-          REF_ORPHAN="$(ctx_git_repo "$REPO" rev-list -n 1 "$rsha" --not ${TIP:+"$TIP"} ${MAIN_TIP:+"$MAIN_TIP"} --exclude="*/$BRANCH" --remotes)" \
-            || REF_ORPHAN="$rsha"
-          if [ -n "$REF_ORPHAN" ]; then
-            printf 'ctx-archive: kept tracking ref %s (commit %s is not in local branch %s or %s)\n' "$ref" "$rsha" "$BRANCH" "${MAIN:-main}"
-            printf 'ctx-archive: delete after inspecting with: git -C %s branch -dr %s\n' "$REPO" "$ref"
-          elif RERR="$(ctx_git_repo "$REPO" branch -dr "$ref" 2>&1)"; then
-            printf 'ctx-archive: deleted tracking ref %s\n' "$ref"
-          else
-            printf 'ctx-archive: could not delete tracking ref %s:\n' "$ref" >&2
-            [ -z "$RERR" ] || sed 's/^/  /' <<<"$RERR" >&2
-          fi
-        done
-  else
-    printf 'ctx-archive: could not delete branch %s (branch still exists; tracking refs left untouched):\n' "$BRANCH" >&2
-    [ -z "$OUT" ] || sed 's/^/  /' <<<"$OUT" >&2
-  fi
-elif [ -n "$BRANCH" ]; then
-  printf 'ctx-archive: HANDOFF branch %s is a main branch (main_branch, repo HEAD or origin/HEAD), so it was not deleted.\n' "$BRANCH"
-fi
+        print("ctx-archive: %s -> _archive/%s (%s)" % (branch_dir, dst_name, new_status))
+        if new_status == "merged" and no_impact:
+            print("ctx-archive: --no-impact, archived without ★ Impact")
+        if is_topic:
+            return 0
 
-printf 'ctx-archive: directory left on disk. To remove: rm -rf %s\n' "$WT"
+        for p in other:
+            print("ctx-archive: leaving checkout %s untouched (not linked to this context)" % p)
+        if keep_worktree:
+            print("ctx-archive: --keep-worktree, leaving checkout untouched")
+            return 0
+        if not wt or not os.path.isdir(wt):
+            if not other:
+                print("ctx-archive: checkout already gone: %s" % (wt or branch_dir))
+            return 0
+        if not os.path.exists(wt_git):
+            print("ctx-archive: already detached: %s" % wt)
+            return 0
+        if os.path.isdir(wt_git):
+            print("ctx-archive: not a linked worktree (main checkout), leaving untouched: %s" % wt)
+            return 0
+
+        if backup:
+            print("ctx-archive: backed up unmerged commit %s as %s" % (tip, backup))
+            print("ctx-archive: restore with: git -C %s branch %s %s" % (repo, wt_branch or "<name>", backup))
+
+        os.unlink(wt_git)
+        _ctx_core.run_git_repo(repo, ["worktree", "prune"])
+        print("ctx-archive: detached worktree %s" % wt)
+
+        if branch and wt_branch != branch:
+            if wt_branch:
+                print("ctx-archive: checkout branch %s differs from HANDOFF branch %s, so no branch was deleted." % (wt_branch, branch))
+            else:
+                print("ctx-archive: checkout is at detached HEAD, so HANDOFF branch %s was not deleted." % branch)
+            print("ctx-archive: ask the user to inspect and decide whether to delete the branch.")
+        elif delete_branch:
+            p_del = _ctx_core.run_git_repo(repo, ["branch", "-D", branch])
+            if p_del.returncode == 0:
+                out = (p_del.stdout + p_del.stderr).strip()
+                if out:
+                    print(out)
+                print("ctx-archive: deleted branch %s" % branch)
+                p_refs = _ctx_core.run_git_repo(
+                    repo,
+                    ["for-each-ref", "--format=%(if)%(symref)%(then)1%(else)0%(end) %(objectname) %(refname:short)", "refs/remotes/*/" + branch],
+                )
+                for line in p_refs.stdout.splitlines():
+                    parts = line.split(" ", 2)
+                    if len(parts) != 3 or not parts[2]:
+                        continue
+                    is_sym, rsha, ref = parts
+                    if is_sym == "1":
+                        print("ctx-archive: kept symbolic tracking ref %s" % ref)
+                        continue
+                    rev_args = ["rev-list", "-n", "1", rsha, "--not"]
+                    if tip:
+                        rev_args.append(tip)
+                    if main_tip:
+                        rev_args.append(main_tip)
+                    rev_args += ["--exclude=*/" + branch, "--remotes"]
+                    p_ro = _ctx_core.run_git_repo(repo, rev_args)
+                    ref_orphan = p_ro.stdout.strip() if p_ro.returncode == 0 else rsha
+                    if ref_orphan:
+                        print("ctx-archive: kept tracking ref %s (commit %s is not in local branch %s or %s)" % (ref, rsha, branch, main_br or "main"))
+                        print("ctx-archive: delete after inspecting with: git -C %s branch -dr %s" % (repo, ref))
+                    else:
+                        p_dr = _ctx_core.run_git_repo(repo, ["branch", "-dr", ref])
+                        if p_dr.returncode == 0:
+                            print("ctx-archive: deleted tracking ref %s" % ref)
+                        else:
+                            sys.stderr.write("ctx-archive: could not delete tracking ref %s:\n" % ref)
+                            rerr = (p_dr.stdout + p_dr.stderr).strip()
+                            for el in rerr.splitlines():
+                                sys.stderr.write("  " + el + "\n")
+            else:
+                sys.stderr.write("ctx-archive: could not delete branch %s (branch still exists; tracking refs left untouched):\n" % branch)
+                out = (p_del.stdout + p_del.stderr).strip()
+                for el in out.splitlines():
+                    sys.stderr.write("  " + el + "\n")
+        elif branch:
+            print("ctx-archive: HANDOFF branch %s is a main branch (main_branch, repo HEAD or origin/HEAD), so it was not deleted." % branch)
+
+        if _ctx_compat.IS_WINDOWS:
+            print('ctx-archive: directory left on disk. To remove: Remove-Item -Recurse -Force "%s"' % wt)
+        else:
+            print("ctx-archive: directory left on disk. To remove: rm -rf %s" % wt)
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

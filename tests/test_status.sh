@@ -336,53 +336,77 @@ else
 fi
 
 good=1
-(
-  source "$BIN/_ctx-lib.sh"
-  printf -- '---\r\nfoo:   bar  \r\nempty:   \n---\nbody\n' > "$S/fm1.md"
-  printf 'no frontmatter\nfoo: nope\n' > "$S/fm2.md"
-  [ "$(ctx_fm_get "$S/fm1.md" foo)" = "bar" ] || exit 1
-  [ -z "$(ctx_fm_get "$S/fm1.md" empty)" ] || exit 1
-  [ -z "$(ctx_fm_get "$S/fm1.md" missing)" ] || exit 1
-  [ -z "$(ctx_fm_get "$S/fm2.md" foo)" ] || exit 1
-  printf -- '---\r\ntier: full # promoted\r\nbranch: feat/fix#123 # issue\r\ntopic: # empty\r\ntab: val\t# tab note\r\nquoted: "a # b" # dquote\r\nsingle: '\''c # d'\'' # squote\r\nworktrees:\r\n# standalone comment inside worktrees\r\n  - box1: %s # primary\r\n---\r\n' "$WT" > "$S/fmcmt.md"
-  [ "$(ctx_fm_get "$S/fmcmt.md" tier)" = "full" ] || exit 1
-  [ "$(ctx_fm_get "$S/fmcmt.md" branch)" = "feat/fix#123" ] || exit 1
-  [ -z "$(ctx_fm_get "$S/fmcmt.md" topic)" ] || exit 1
-  [ "$(ctx_fm_get "$S/fmcmt.md" tab)" = "val" ] || exit 1
-  [ "$(ctx_fm_get "$S/fmcmt.md" quoted)" = "a # b" ] || exit 1
-  [ "$(ctx_fm_get "$S/fmcmt.md" single)" = "c # d" ] || exit 1
-  ctx_match_handoff "$S/fmcmt.md" "$WT" "$WT" "box1" "feat/fix#123" || exit 1
-  [ -n "$CTX_MATCH_WT" ] && [ -n "$CTX_MATCH_BRANCH" ] || exit 1
-  mkdir -p "$S/tdir/wt-blank" "$S/tdir/top-cmt" "$S/anc/sub"
-  printf -- '---\ntopic: # empty\nupdated: 2026-01-01 # note\n---\n' > "$S/tdir/wt-blank/HANDOFF.md"
-  printf -- '---\ntopic: top-cmt # active\nupdated: 2026-01-02 # stamp\nsessions: []\n---\n## Current Status\nOk.\n' > "$S/tdir/top-cmt/HANDOFF.md"
-  [ "$(ctx_topic list "$S/tdir")" = "top-cmt" ] || exit 1
-  [ "$(ctx_topic table "$S/tdir" "" | cut -f1,2)" = "$(printf 'top-cmt\t2026-01-02')" ] || exit 1
-  printf '{"path":"%s","main_branch":"main"}\n' "$S/anc" > "$S/tdir/workspace.json"
-  python3 "$BIN/_ctx_links.py" set "$S/anc" dir tdir "$S/tdir"
-  anc_out="$(ctx_ancestors on "$S/anc/sub" "$S/anc/sub" sub "$BIN" main "")" || exit 1
-  grep -qF '    - top-cmt  (updated 2026-01-02)' <<<"$anc_out" || exit 1
-  ! grep -qF 'wt-blank' <<<"$anc_out" || exit 1
-  ctx_is_ascii_id "A_1.2-3" || exit 1
-  for bad_id in "" ".dot" "-dash" "a b" "café" "élan"; do
-    ! ctx_is_ascii_id "$bad_id" || exit 1
-  done
-  printf '\xef\xbb\xbf---\r\nbranch: feat/bom\r\nupdated: 2026-01-01\r\nworktrees:\r\n  - box1: %s\r\n---\r\nbody caf\xe9\r\n' "$WT" > "$S/fmbom.md"
-  [ "$(ctx_fm_get "$S/fmbom.md" branch)" = "feat/bom" ] || exit 1
-  [ "$(ctx_fm_get "$S/fmbom.md" updated)" = "2026-01-01" ] || exit 1
-  ctx_match_handoff "$S/fmbom.md" "$WT" "$WT" "box1" "feat/bom" || exit 1
-  [ -n "$CTX_MATCH_WT" ] && [ -n "$CTX_MATCH_BRANCH" ] || exit 1
-  ctx_fm_set "$S/fmbom.md" updated 2026-02-02 || exit 1
-  [ "$(ctx_fm_get "$S/fmbom.md" updated)" = "2026-02-02" ] || exit 1
-  python3 - "$S/fmbom.md" <<'PY' || exit 1
-import sys
-raw = open(sys.argv[1], "rb").read()
+python3 - "$BIN" "$S" "$WT" <<'PY' || good=0
+import contextlib, io, os, sys
+bin_dir, s, wt = sys.argv[1:4]
+sys.path.insert(0, bin_dir)
+import _ctx_core, _ctx_links
+paths = _ctx_core.load_paths(quiet_overrides=True)
+
+fm1 = os.path.join(s, "fm1.md")
+fm2 = os.path.join(s, "fm2.md")
+with open(fm1, "wb") as f:
+    f.write(b"---\r\nfoo:   bar  \r\nempty:   \n---\nbody\n")
+with open(fm2, "wb") as f:
+    f.write(b"no frontmatter\nfoo: nope\n")
+assert _ctx_core.fm_get(fm1, "foo") == "bar"
+assert _ctx_core.fm_get(fm1, "empty") == ""
+assert _ctx_core.fm_get(fm1, "missing") == ""
+assert _ctx_core.fm_get(fm2, "foo") == ""
+
+fmcmt = os.path.join(s, "fmcmt.md")
+with open(fmcmt, "wb") as f:
+    f.write((
+        "---\r\ntier: full # promoted\r\nbranch: feat/fix#123 # issue\r\ntopic: # empty\r\n"
+        "tab: val\t# tab note\r\nquoted: \"a # b\" # dquote\r\nsingle: 'c # d' # squote\r\n"
+        "worktrees:\r\n# standalone comment inside worktrees\r\n  - box1: %s # primary\r\n---\r\n" % wt
+    ).encode("utf-8"))
+assert _ctx_core.fm_get(fmcmt, "tier") == "full"
+assert _ctx_core.fm_get(fmcmt, "branch") == "feat/fix#123"
+assert _ctx_core.fm_get(fmcmt, "topic") == ""
+assert _ctx_core.fm_get(fmcmt, "tab") == "val"
+assert _ctx_core.fm_get(fmcmt, "quoted") == "a # b"
+assert _ctx_core.fm_get(fmcmt, "single") == "c # d"
+m = _ctx_core.match_handoff(fmcmt, wt, wt, "box1", "feat/fix#123")
+assert m == (True, True), m
+
+tdir = os.path.join(s, "tdir")
+os.makedirs(os.path.join(tdir, "wt-blank"), exist_ok=True)
+os.makedirs(os.path.join(tdir, "top-cmt"), exist_ok=True)
+os.makedirs(os.path.join(s, "anc", "sub"), exist_ok=True)
+with open(os.path.join(tdir, "wt-blank", "HANDOFF.md"), "w", encoding="utf-8") as f:
+    f.write("---\ntopic: # empty\nupdated: 2026-01-01 # note\n---\n")
+with open(os.path.join(tdir, "top-cmt", "HANDOFF.md"), "w", encoding="utf-8") as f:
+    f.write("---\ntopic: top-cmt # active\nupdated: 2026-01-02 # stamp\nsessions: []\n---\n## Current Status\nOk.\n")
+assert _ctx_core.topic_list(tdir) == ["top-cmt"]
+tbl = _ctx_core.topic_table(tdir, "")
+assert len(tbl) == 1 and tbl[0][0] == "top-cmt" and tbl[0][1] == "2026-01-02"
+with open(os.path.join(tdir, "workspace.json"), "w", encoding="utf-8") as f:
+    f.write('{"path":"%s","main_branch":"main"}\n' % os.path.join(s, "anc"))
+_ctx_links.set_binding(os.path.join(s, "anc"), "dir", "tdir", tdir)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    ok_anc = _ctx_core.find_ancestors(paths, "on", os.path.join(s, "anc", "sub"), os.path.join(s, "anc", "sub"), ws="sub", bin_arg=bin_dir, topic="main")
+assert ok_anc and "    - top-cmt  (updated 2026-01-02)" in buf.getvalue() and "wt-blank" not in buf.getvalue()
+
+assert _ctx_core.is_ascii_id("A_1.2-3")
+for bad_id in ("", ".dot", "-dash", "a b", "café", "élan"):
+    assert not _ctx_core.is_ascii_id(bad_id), bad_id
+
+fmbom = os.path.join(s, "fmbom.md")
+with open(fmbom, "wb") as f:
+    f.write(b"\xef\xbb\xbf---\r\nbranch: feat/bom\r\nupdated: 2026-01-01\r\nworktrees:\r\n  - box1: " + wt.encode("utf-8") + b"\r\n---\r\nbody caf\xe9\r\n")
+assert _ctx_core.fm_get(fmbom, "branch") == "feat/bom"
+assert _ctx_core.fm_get(fmbom, "updated") == "2026-01-01"
+assert _ctx_core.match_handoff(fmbom, wt, wt, "box1", "feat/bom") == (True, True)
+_ctx_core.fm_set(fmbom, "updated", "2026-02-02", paths.data)
+assert _ctx_core.fm_get(fmbom, "updated") == "2026-02-02"
+raw = open(fmbom, "rb").read()
 assert raw.startswith(b"\xef\xbb\xbf---\r\n"), raw[:20]
 assert b"updated: 2026-02-02\r\n" in raw, raw
 assert b"body caf\xe9\r\n" in raw, raw
 PY
-) || good=0
-if [ $good -eq 1 ]; then ok "ctx_fm_get, ctx_fm_set, ctx_match_handoff, and ctx_is_ascii_id handle BOM and edge cases"; else bad "helper edge cases"; fi
+if [ $good -eq 1 ]; then ok "fm_get, fm_set, match_handoff, and is_ascii_id handle BOM and edge cases"; else bad "helper edge cases"; fi
 
 WT_BOM="$S/wt/wt-bom"
 git -C "$S/repo" worktree add -q -b wt-bom "$WT_BOM" main

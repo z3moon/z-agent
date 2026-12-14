@@ -1,40 +1,27 @@
-#!/usr/bin/env bash
-# Aggregate `## ★ Impact:` entries across all workspaces (including _archive/).
-# Computed on demand so archiving or backfilling never causes drift.
-#
-# Usage  ctx-impact [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by kr|rp|branch] [--gaps]
-#   --by    Grouping key (default kr)
-#   --gaps  Show role-profile delta items with no recorded evidence
-set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Aggregate `## ★ Impact:` entries across all workspaces (including _archive/).
 
-python3 - "$CTX_BIN" "$CTX_WS_ROOT" "$CTX_STRATEGY" "$@" <<'PY'
-import argparse, collections, glob, os, sys
+Computed on demand so archiving or backfilling never causes drift.
 
-bin_dir, ws_root, strategy_dir = sys.argv[1:4]
-sys.path.insert(0, bin_dir)
+Usage  ctx-impact [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by kr|rp|branch] [--gaps]
+"""
+import argparse
+import collections
+import glob
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
 import _ctx_impact  # noqa: E402
 import _ctx_strategy  # noqa: E402
-
-promo_dir = os.path.join(strategy_dir, "promo")
 
 
 def valid_date(val):
     if _ctx_impact.parse_date(val) is None:
         raise argparse.ArgumentTypeError("expected YYYY-MM-DD, got %r" % val)
     return val
-
-
-ap = argparse.ArgumentParser(prog="ctx-impact")
-ap.add_argument("--since", type=valid_date, default=None)
-ap.add_argument("--until", type=valid_date, default=None)
-ap.add_argument("--by", choices=("kr", "rp", "branch"), default="kr")
-ap.add_argument("--gaps", action="store_true")
-opt = ap.parse_args(sys.argv[4:])
-if opt.since and opt.until and opt.since > opt.until:
-    ap.error("--since (%s) is after --until (%s)" % (opt.since, opt.until))
-since = opt.since or ""
-until = opt.until or "9999"
 
 
 def find_checklist(strategy, promo):
@@ -51,78 +38,99 @@ def find_checklist(strategy, promo):
     return matches[0] if matches else p
 
 
-raw_entries, no_colons = [], []
-statuses = {}
-for path in sorted(glob.glob(os.path.join(ws_root, "*", "**", "history", "*.md"), recursive=True)):
-    # Skip symlinked workspaces so the same workspace is not counted twice.
-    if os.path.islink(os.path.join(ws_root, os.path.relpath(path, ws_root).split(os.sep)[0])):
-        continue
-    ctx_dir = os.path.dirname(os.path.dirname(path))
-    if ctx_dir not in statuses:
-        statuses[ctx_dir] = _ctx_impact.handoff_status(ctx_dir)
-    if statuses[ctx_dir] == "abandoned":
-        continue
-    rel = os.path.relpath(ctx_dir, ws_root)
-    e, nc = _ctx_impact.scan_file(path, branch=rel)
-    raw_entries.extend(e)
-    no_colons.extend(nc)
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths()
+    ws_root = paths.ws_root
+    strategy_dir = paths.strategy
+    promo_dir = os.path.join(strategy_dir, "promo")
 
-# Backfilled entries carry a Date field so date-range filtering uses the landing date.
-raw_entries = [e for e in raw_entries if since <= e["date"] <= until]
-no_colons = [nc for nc in no_colons if since <= nc["date"] <= until]
-entries, dups = _ctx_impact.dedupe(raw_entries)
+    ap = argparse.ArgumentParser(prog="ctx-impact")
+    ap.add_argument("--since", type=valid_date, default=None)
+    ap.add_argument("--until", type=valid_date, default=None)
+    ap.add_argument("--by", choices=("kr", "rp", "branch"), default="kr")
+    ap.add_argument("--gaps", action="store_true")
+    opt = ap.parse_args(argv)
+    if opt.since and opt.until and opt.since > opt.until:
+        ap.error("--since (%s) is after --until (%s)" % (opt.since, opt.until))
+    since = opt.since or ""
+    until = opt.until or "9999"
 
-if opt.gaps:
-    checklist = find_checklist(strategy_dir, promo_dir)
-    if not os.path.isfile(checklist):
-        sys.exit("ctx-impact: checklist not found: " + checklist)
-    have = collections.Counter(r for e in entries for r in e["rp"])
-    print("Role-profile gaps without evidence (%s ~ %s)" % (since or "start", until))
-    with open(checklist, encoding="utf-8-sig", errors="replace") as f:
-        for line in f:
-            cols = [c.strip() for c in line.split("|")]
-            if len(cols) > 3 and cols[1].startswith("rp:") and any("Δ" in c for c in cols[3:]) and not have[cols[1]]:
-                print("  %-8s %s" % (cols[1], cols[2]))
-    sys.exit(0)
+    raw_entries, no_colons = [], []
+    statuses = {}
+    for path in sorted(glob.glob(os.path.join(ws_root, "*", "**", "history", "*.md"), recursive=True)):
+        top_ws = os.path.relpath(path, ws_root).split(os.sep)[0]
+        # Skip symlinked workspaces so the same workspace is not counted twice.
+        if _ctx_compat.is_link(os.path.join(ws_root, top_ws)):
+            continue
+        ctx_dir = os.path.dirname(os.path.dirname(path))
+        if ctx_dir not in statuses:
+            statuses[ctx_dir] = _ctx_impact.handoff_status(ctx_dir)
+        if statuses[ctx_dir] == "abandoned":
+            continue
+        rel = _ctx_compat.posix_relpath(ctx_dir, ws_root)
+        e, nc = _ctx_impact.scan_file(path, branch=rel)
+        raw_entries.extend(e)
+        no_colons.extend(nc)
 
-groups = collections.defaultdict(list)
-for e in entries:
-    valid_kr = [k for k in e["kr"] if _ctx_impact.KR_TOKEN.match(k)]
-    keys = {"kr": valid_kr, "rp": e["rp"], "branch": [e["branch"]]}[opt.by] or ["(untagged)"]
-    for k in keys:
-        groups[k].append(e)
+    raw_entries = [e for e in raw_entries if since <= e["date"] <= until]
+    no_colons = [nc for nc in no_colons if since <= nc["date"] <= until]
+    entries, dups = _ctx_impact.dedupe(raw_entries)
 
-kinds = [_ctx_impact.classify_change(e["change"]) for e in entries]
-measured = kinds.count("measured")
-estimated = kinds.count("estimated")
-unknown = kinds.count("unknown")
-counts = "measured %d · estimated %d" % (measured, estimated)
-if unknown:
-    counts += " · unknown %d" % unknown
-print("★ Impact %d (%s) · %s ~ %s · by %s"
-      % (len(entries), counts, since or "start", until, opt.by))
-for k in sorted(groups, key=lambda k: (-len(groups[k]), k)):
-    print()
-    print("[%s] %d" % (k, len(groups[k])))
-    for e in sorted(groups[k], key=lambda e: e["date"]):
-        tag = _ctx_impact.classify_change(e["change"])
-        print("  %s %s %s" % (e["date"], tag, e["title"]))
-        print("      %s · evidence: %s" % (e["branch"], e["evidence"] or "(none)"))
+    if opt.gaps:
+        checklist = find_checklist(strategy_dir, promo_dir)
+        if not os.path.isfile(checklist):
+            sys.exit("ctx-impact: checklist not found: " + checklist)
+        have = collections.Counter(r for e in entries for r in e["rp"])
+        print("Role-profile gaps without evidence (%s ~ %s)" % (since or "start", until))
+        with open(checklist, encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                cols = [c.strip() for c in line.split("|")]
+                if len(cols) > 3 and cols[1].startswith("rp:") and any("Δ" in c for c in cols[3:]) and not have[cols[1]]:
+                    print("  %-8s %s" % (cols[1], cols[2]))
+        return 0
 
-lint = []
-for nc in no_colons:
-    lint.append((nc["branch"], nc["file"], nc["line"], _ctx_impact.lint_no_colon(nc, nc["branch"] + "/history/")))
-for e in raw_entries:
-    prefix = e["branch"] + "/history/"
-    for msg in _ctx_impact.lint_entry(e, prefix):
-        lint.append((e["branch"], e["file"], e["line"], msg))
-for dup, first in dups:
-    prefix = dup["branch"] + "/history/"
-    lint.append((dup["branch"], dup["file"], dup["line"], _ctx_impact.lint_duplicate(dup, first, prefix)))
-if lint:
-    lint.sort(key=lambda x: (x[0], x[1], x[2]))
-    print()
-    print("⚠ Impact lint found %d issue(s):" % len(lint))
-    for _, _, _, msg in lint:
-        print("  " + msg)
-PY
+    groups = collections.defaultdict(list)
+    for e in entries:
+        valid_kr = [k for k in e["kr"] if _ctx_impact.KR_TOKEN.match(k)]
+        keys = {"kr": valid_kr, "rp": e["rp"], "branch": [e["branch"]]}[opt.by] or ["(untagged)"]
+        for k in keys:
+            groups[k].append(e)
+
+    kinds = [_ctx_impact.classify_change(e["change"]) for e in entries]
+    measured = kinds.count("measured")
+    estimated = kinds.count("estimated")
+    unknown = kinds.count("unknown")
+    counts = "measured %d · estimated %d" % (measured, estimated)
+    if unknown:
+        counts += " · unknown %d" % unknown
+    print("★ Impact %d (%s) · %s ~ %s · by %s" % (len(entries), counts, since or "start", until, opt.by))
+    for k in sorted(groups, key=lambda k: (-len(groups[k]), k)):
+        print()
+        print("[%s] %d" % (k, len(groups[k])))
+        for e in sorted(groups[k], key=lambda e: e["date"]):
+            tag = _ctx_impact.classify_change(e["change"])
+            print("  %s %s %s" % (e["date"], tag, e["title"]))
+            print("      %s · evidence: %s" % (e["branch"], e["evidence"] or "(none)"))
+
+    lint = []
+    for nc in no_colons:
+        lint.append((nc["branch"], nc["file"], nc["line"], _ctx_impact.lint_no_colon(nc, nc["branch"] + "/history/")))
+    for e in raw_entries:
+        prefix = e["branch"] + "/history/"
+        for msg in _ctx_impact.lint_entry(e, prefix):
+            lint.append((e["branch"], e["file"], e["line"], msg))
+    for dup, first in dups:
+        prefix = dup["branch"] + "/history/"
+        lint.append((dup["branch"], dup["file"], dup["line"], _ctx_impact.lint_duplicate(dup, first, prefix)))
+    if lint:
+        lint.sort(key=lambda x: (x[0], x[1], x[2]))
+        print()
+        print("⚠ Impact lint found %d issue(s):" % len(lint))
+        for _, _, _, msg in lint:
+            print("  " + msg)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

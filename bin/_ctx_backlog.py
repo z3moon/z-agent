@@ -21,7 +21,8 @@ import os
 import re
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
 import _ctx_handoff  # noqa: E402
 from _ctx_strategy import _frontmatter  # noqa: E402
 
@@ -39,14 +40,18 @@ _FENCE = re.compile(r"\s*(```|~~~)")
 _MD_LINK = re.compile(r"\[[^\]]*\]\(\s*<?([^)\s>]+)[^)]*\)")
 _REF_DEF = re.compile(r"\s*\[[^\]]+\]:\s*<?([^\s>]+)")
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+_WIN_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _BUG = re.compile(r"b/\d+")
 # The lookbehinds keep URL path segments such as https://host/home/x from matching.
 _BARE = (
     ("file:// link", re.compile(r"file://[^\s)\]>`'\"]*")),
     ("machine-local path", re.compile(r"(?<![\w.~/-])/(?:usr/local/google/home|home|Users)/[^\s)\]>`'\"]+")),
+    ("machine-local path", re.compile(r"(?<![\w.~:/\\-])[A-Za-z]:[\\/][^\s)\]>`'\"]+")),
+    ("machine-local path", re.compile(r"(?<![\w.~:/\\-])\\\\[^\s\\)\]>`'\"]+\\[^\s)\]>`'\"]+")),
     ("relative path", re.compile(r"(?<![\w.~/-])\.\.?/[^\s)\]>`'\"]+")),
+    ("relative path", re.compile(r"(?<![\w.~\\-])\.\.?\\[^\s)\]>`'\"]+")),
 )
-_LOCAL = re.compile(r"/(?:usr/local/google/home|home|Users)/")
+_LOCAL = re.compile(r"(?:/(?:usr/local/google/home|home|Users)/|[A-Za-z]:[\\/]|\\\\)")
 _IN_PROGRESS = ("in progress", "진행 중")
 _TODO_NUM = re.compile(r"\s*[-*] \[[ xX]\]\s*T(\d+)\b")
 _BUG_NUM = re.compile(r"\bb/(\d+)")
@@ -146,6 +151,8 @@ def _link_kind(target):
         return None
     if target.lower().startswith("file:"):
         return "file:// link"
+    if _WIN_DRIVE.match(target) or target.startswith("\\\\"):
+        return "machine-local path"
     if _SCHEME.match(target):
         return None
     if _LOCAL.match(target):
@@ -373,6 +380,7 @@ def restore(data, ctx_dir, bak_dir):
 
 
 def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
     if len(argv) == 3 and argv[0] == "list":
         print(render(argv[1], argv[2])[0])
         return 0

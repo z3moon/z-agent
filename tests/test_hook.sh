@@ -323,7 +323,7 @@ bnd() { python3 "$C/bin/_ctx_links.py" get "$1" worktree; }
 # kill_start <worktree> <sid> <signal> <before|after|commit>
 kill_start() {
   if [ "$4" = commit ]; then echo "$3" >"$S/kill.commit"; else echo "$3 $4" >"$S/kill.ln"; fi
-  out=$(agy "$2" "$1" | PATH="$S/shim:$PATH" "$CK/bin/ctx-hook" antigravity 2>"$S/hook.err"); rc=$?
+  out=$(agy "$2" "$1" | CTX_INIT_KILL_BIND="$S/kill.ln" PATH="$S/shim:$PATH" "$CK/bin/ctx-hook" antigravity 2>"$S/hook.err"); rc=$?
   [ $rc -eq 0 ] && [ "$out" = "{}" ] && [ ! -e "$S/kill.ln" ] && [ ! -e "$S/kill.commit" ] \
     || echo "hook rc=$rc [$out] $(cat "$S/hook.err")"
 }

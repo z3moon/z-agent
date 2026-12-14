@@ -11,16 +11,15 @@ Scripts handle everything deterministic; ask the user only for choices that requ
 
 | Item | Requirement | If Missing |
 |---|---|---|
-| OS | macOS 12.3+ or Linux | `readlink -f` was added in macOS 12.3 |
-| bash | 3.2+ (macOS default bash works) | n/a |
-| git | 2.31+ | macOS: `xcode-select --install`; Linux: package manager |
-| python3 | 3.7+, standard library only | macOS: `xcode-select --install`; Linux: package manager |
+| OS | macOS, Linux, or Windows 11 (Developer Mode enabled) | Windows: enable Developer Mode in Settings -> System -> For developers so unprivileged symlinks work |
+| git | 2.31+ | macOS: `xcode-select --install`; Linux: package manager; Windows: Git for Windows |
+| python | 3.8+, standard library only | macOS: `xcode-select --install`; Linux: package manager; Windows: python.org (`python` on PATH, not the Microsoft Store alias) |
 | git identity | `user.name` and `user.email` (repo-local or global) | Required because `ctx-save` commits. Ask the user for scope |
 | Workflow | Context runs automatically in **git linked worktrees** (plain `git worktree` or worktree managers like herdr/Orca). Opt into other directories with `/z-ctx-on` | Unenabled main checkouts and plain directories are skipped by `ctx-start`; strategy layer still runs standalone if configured |
 
 **Automatic**:
 
-- Code location: clone anywhere. Scripts locate themselves from their own path; rules, skills, and hooks resolve through `~/.config/z-agent/.code`.
+- Code location: clone anywhere. Scripts locate themselves from their own path; rules and skills resolve through `~/.config/z-agent/.code` and invoke commands through `~/.config/z-agent/bin` (a symlink to `.code/bin` on Linux/macOS, and `.cmd` shims on Windows).
 - `core.hooksPath` (5MB commit guard) and compiled-output excludes: wired automatically on the context repo by `ctx-setup` and `ctx-init` when unset (or pointing to another or moved clone's `.githooks`). An existing custom `core.hooksPath` is left untouched and reported as `WARN`.
 - Worktree location: works with plain `git worktree add` as well as worktree managers (herdr, Orca, Claude Code, Codex), including bare repos.
 - Workspace name: derived automatically from the main repo path (`~/dev/my-app` -> `dev-my-app`).
@@ -34,7 +33,7 @@ Scripts handle everything deterministic; ask the user only for choices that requ
 | Rules, skills, and hooks (`--install`) | `~/.config/z-agent/.code` | Enables SessionStart hooks, rules, and `/z-*` skills in Antigravity, Claude Code, and Codex |
 | GitHub SSH key | n/a | Needed only for `git push`; optional for local-only use |
 
-**No external dependencies** on dotfiles repos, worktree managers, the `flock` CLI, or Homebrew bash.
+**No external dependencies** on dotfiles repos, worktree managers, bash, or the `flock` CLI.
 Cross-machine sync (`git pull`/`push`) is managed by the user.
 
 ## 1. Ask the User for Paths & Modules (Required)
@@ -83,7 +82,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 
 - `--reply-lang`, `--context-lang`, and `--publish-confirm` write machine-local settings to `~/.config/z-agent/config.json`. Every run also adds missing keys with their defaults (`auto`, `auto`, `off`), so the file always lists every option. Change settings anytime with `<repo>/bin/ctx-config`.
 - `--install` invokes `ctx-install` for detected tools (`--tools`, `--with`, `--without` require `--install`).
-- `--test` runs `tests/run` in temporary directories at the end.
+- `--test` runs `tests/run` (or `tests/run.py` on Windows) in temporary directories at the end.
 - Run the same command a second time: setup is complete when every line reports `OK` (or `INFO` for optional items) with no `FIX`, `WARN`, or `FAIL`.
 
 ## 3. Handling `ctx-setup` Output
@@ -94,7 +93,7 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 
 | Output | Action |
 |---|---|
-| `FAIL git` / `python3` / `readlink -f` | Show the install hint and ask the user to install |
+| `FAIL git` / `python` | Show the install hint and ask the user to install |
 | `FAIL ... .context is a broken symlink` | Context repo moved. Ask the user for its path and run `ctx-setup --context <path>` |
 | `FAIL .../.code points to a missing path` | Code clone moved. Run `ctx-setup --install` to relink `.code` |
 | `FAIL .../.code points to another clone` (with `--install`) | Confirm with the user, remove `.code`, and re-run |
@@ -128,12 +127,12 @@ If a `--context` or `--strategy` path does not exist or is empty, `ctx-setup` cr
 | Codex | `~/.codex` | `~/.codex/rules/<rule>.md` + block in `~/.codex/AGENTS.md` | `~/.agents/skills/<skill>` (`$z-ctx-on`, `$z-str-init`) | `hooks.SessionStart` and `hooks.UserPromptSubmit` in `~/.codex/hooks.json` (requires one-time approval in `/hooks`) |
 
 - **Optional modules.** `strategy` (`agent_strategy.md`) and `publishing_approval` (`publishing_approval.md`, default on first install) are linked only when enabled; `agent_context.md` is always linked. Installed symlinks per tool are the state.
-- **Hooks.** SessionStart runs `~/.config/z-agent/.code/bin/ctx-hook <tool>` and the per-turn event runs `ctx-hook <tool> turn`, each with a 6-second timeout. The per-turn hook injects a short `[z-agent turn]` reminder (a reply-ending `z-agent: on <workspace>/<context>` or `z-agent: off` line, goal, strategy focus, TODO state) on each new user turn; disable it in Antigravity with `"enabled": false` in the `z-agent-turn` group. Claude and Codex have no per-entry switch, and `ctx-install` re-adds a removed `UserPromptSubmit` entry. Unrelated entries in the same JSON file are preserved byte-for-byte. Logs go to `~/.local/state/z-agent/hook.log`.
+- **Hooks.** SessionStart runs `ctx-hook <tool>` (`~/.config/z-agent/.code/bin/ctx-hook` on POSIX, `"<python.exe>" "<.code>\bin\ctx-hook"` on Windows) and the per-turn event runs `ctx-hook <tool> turn`, each with a 6-second timeout. The per-turn hook injects a short `[z-agent turn]` reminder (a reply-ending `z-agent: on <workspace>/<context>` or `z-agent: off` line, goal, strategy focus, TODO state) on each new user turn; disable it in Antigravity with `"enabled": false` in the `z-agent-turn` group. Claude and Codex have no per-entry switch, and `ctx-install` re-adds a removed `UserPromptSubmit` entry. Unrelated entries in the same JSON file are preserved byte-for-byte. Logs go to `~/.local/state/z-agent/hook.log`.
 - **Publish guard.** With `publishing_approval` on, the PreToolUse hook runs `ctx-hook <tool> publish` (6-second timeout), which reads `publish_confirm` on every call, so changes apply without reinstalling. It never allows a call: for a publish target it returns `ask`/`force_ask` (or `deny`) with the target and full text, and otherwise prints nothing. Shell patterns match anywhere in the command, so a command that only mentions `git push` also asks, while a publish hidden inside a script is missed. Targets are built-in `git push`/`gh` patterns plus `~/.config/z-agent/publish.d/*.json` lists from companion repos (format in `AGENTS.md`). Before relying on it, check once in a real session that the prompt shows a long reason in full.
 - **Codex rules and symlinked directories.** Codex reads rules only through the block in `~/.codex/AGENTS.md`. When `~/.codex/AGENTS.md` or any tool's rules or skills directory is a symlink (for example, managed by dotfiles), `ctx-install` never writes into its target. If all expected `.code` links (or the Codex block) are already present in the target, it reports `OK`; otherwise it reports the missing or incomplete items (without claiming `on` for unloaded modules) and exits 3, which `ctx-setup` reports as `WARN`.
 - **`--check`** reports status without modifying files and exits 1 when no tools are detected or when links or hooks are missing, drifted, shadowed, or point to another clone (exit 1 takes precedence over exit 3).
 - **Skills.** Write-gated skills (`/z-ctx-on`, `/z-str-init`, `/z-str-update`) are user-invoked only (`disable-model-invocation: true` / `allow_implicit_invocation: false`). Other skills (`/z-ctx-off`, `/z-ctx-archive`, `/z-ctx-restore`, `/z-ctx-prune`, `/z-str-next`, `/z-str-review`, `/z-str-check`, `/z-fix`, `/z-fix-fanout`, `/z-task-relay`) can also be triggered by natural-language requests.
-- **`--uninstall`** removes only symlinks, the Codex block, hook entries, and `~/.config/z-agent/.code`. `.context`, `.strategy`, `~/.config/z-agent/config.json`, and all data repos stay untouched. It removes only our handler from mixed hook entries, deletes a hook config file only when `ctx-install` created it, and keeps `~/.config/z-agent/.code` (exiting 1) if any hook config still references `ctx-hook`.
+- **`--uninstall`** removes only symlinks, `~/.config/z-agent/bin`, the Codex block, hook entries, and `~/.config/z-agent/.code`. `.context`, `.strategy`, `~/.config/z-agent/config.json`, and all data repos stay untouched. It removes only our handler from mixed hook entries, deletes a hook config file only when `ctx-install` created it, and keeps `~/.config/z-agent/.code` (exiting 1) if any hook config still references `ctx-hook`.
 
 ## 5. First Use
 

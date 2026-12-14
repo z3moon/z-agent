@@ -23,6 +23,9 @@ def scan(path):
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import _ctx_compat
+    _ctx_compat.ensure_utf8_stdio()
     if len(sys.argv) == 3 and sys.argv[1] == "warn":
         path = os.path.join(sys.argv[2], "TODO.md")
         if not scan(path)[1]:

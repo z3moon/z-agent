@@ -1,69 +1,118 @@
-#!/usr/bin/env bash
-# Promote the current context from lite tier to full tier after user approval.
-#
-# Usage  ctx-promote [--topic <topic>]
-set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Promote the current context from lite tier to full tier after user approval.
 
-ctx_take_topic "$@"
-set -- ${CTX_ARGS[@]+"${CTX_ARGS[@]}"}
-[ $# -eq 0 ] || die "unknown option or argument: $1"
-ctx_resolve_ctx "$CTX_TOPIC_ARG"
-HANDOFF="$CTX_DIR/HANDOFF.md"
-[ -f "$HANDOFF" ] || die "HANDOFF not found. Run ctx-init first."
+Usage  ctx-promote [--topic <topic>]
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
 
-ORIG_TIER="$(ctx_fm_get "$HANDOFF" tier)"
-if [ "$ORIG_TIER" = "full" ]; then
-  HEAD_TIER=""
-  if HEAD_HANDOFF="$(git -C "$CTX_DATA" show "HEAD:workspaces/$CTX_WS/$CTX_BRANCH_DIR/HANDOFF.md" 2>/dev/null)"; then
-    HEAD_TIER="$(_ctx_fm_read tier <<<"$HEAD_HANDOFF")"
-  fi
-  # Finish committing if an earlier promotion was killed before ctx-save landed.
-  if [ "$HEAD_TIER" = "full" ]; then
-    printf 'ctx-promote: already full.\n'
-    exit 0
-  fi
-fi
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+import _ctx_strategy  # noqa: E402
+import _ctx_tiers  # noqa: E402
 
-ctx_require_git_identity
-ORIG_UPDATED="$(ctx_fm_get "$HANDOFF" updated)"
-CREATED=()
-for src in "$CTX_CODE/_template_branch_full"/*; do
-  [ -e "$src" ] || continue
-  name="$(basename "$src")"
-  [ -e "$CTX_DIR/$name" ] || CREATED+=("$CTX_DIR/$name")
-done
 
-PENDING="" TIER_SET="" SAVE_TRIED=""
-undo() {
-  set +e
-  local d
-  if [ -n "$TIER_SET" ]; then
-    ctx_fm_set "$HANDOFF" tier "$ORIG_TIER" >/dev/null 2>&1 || true
-  fi
-  if [ -n "$SAVE_TRIED" ] && [ -n "$ORIG_UPDATED" ]; then
-    ctx_fm_set "$HANDOFF" updated "$ORIG_UPDATED" >/dev/null 2>&1 || true
-  fi
-  for d in ${CREATED[@]+"${CREATED[@]}"}; do
-    rm -rf "$d"
-  done
-  printf 'ctx-promote: promotion failed, so changes were undone.\n' >&2
-}
-trap 'rc=$?; set +e; [ -z "$PENDING" ] || undo; exit $rc' EXIT
+def _copy_missing(src_dir, dst_dir):
+    """Copy entries from src_dir into dst_dir without overwriting existing files."""
+    for entry in sorted(os.listdir(src_dir)):
+        s = os.path.join(src_dir, entry)
+        d = os.path.join(dst_dir, entry)
+        if os.path.isdir(s) and not os.path.islink(s):
+            os.makedirs(d, exist_ok=True)
+            _copy_missing(s, d)
+        elif not os.path.lexists(d):
+            shutil.copy2(s, d)
 
-PENDING=1
-cp -rn "$CTX_CODE/_template_branch_full/." "$CTX_DIR/"
-if [ "$ORIG_TIER" != "full" ]; then
-  ctx_fm_set "$HANDOFF" tier full
-  TIER_SET=1
-fi
 
-# Pass --topic explicitly so ctx-save does not fail when no session ID is bound.
-SAVE_TRIED=1
-"$(dirname "$(readlink -f "$0")")/ctx-save" ${CTX_TOPIC:+--topic "$CTX_TOPIC"} "promote to full tier"
-PENDING=""
+def _fm_from_text(text, key):
+    lines = text.splitlines()
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":
+        return ""
+    prefix = key + ":"
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return ""
+        if line.startswith(prefix):
+            return _ctx_strategy._scalar(line[len(prefix):])
+    return ""
 
-printf 'ctx-promote: lite -> full\n'
-ls -d "$CTX_DIR"/0[1-5]_*
-printf '\n'
-python3 "$CTX_BIN/_ctx_tiers.py" guide || true
+
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths()
+    topic, rest = _ctx_core.take_topic(argv)
+    if rest:
+        _ctx_core.die("unknown option or argument: %s" % rest[0])
+    res = _ctx_core.resolve_ctx(paths, topic_arg=topic)
+    handoff = os.path.join(res.ctx_dir, "HANDOFF.md")
+    if not os.path.isfile(handoff):
+        _ctx_core.die("HANDOFF not found. Run ctx-init first.")
+
+    orig_tier = _ctx_core.fm_get(handoff, "tier")
+    if orig_tier == "full":
+        rel = "workspaces/%s/%s/HANDOFF.md" % (res.ws, res.branch_dir)
+        p = _ctx_core.run_git(["show", "HEAD:" + rel], cwd=paths.data)
+        head_tier = _fm_from_text(p.stdout, "tier") if p.returncode == 0 else ""
+        if head_tier == "full":
+            print("ctx-promote: already full.")
+            return 0
+
+    _ctx_core.require_git_identity(paths.data)
+    orig_updated = _ctx_core.fm_get(handoff, "updated")
+    tpl = os.path.join(paths.code, "_template_branch_full")
+    created = []
+    if os.path.isdir(tpl):
+        for name in sorted(os.listdir(tpl)):
+            target = os.path.join(res.ctx_dir, name)
+            if not os.path.lexists(target):
+                created.append(target)
+
+    tier_set = False
+    save_tried = False
+    try:
+        if os.path.isdir(tpl):
+            _copy_missing(tpl, res.ctx_dir)
+        if orig_tier != "full":
+            _ctx_core.fm_set(handoff, "tier", "full", paths.data)
+            tier_set = True
+        save_tried = True
+        save_args = (["--topic", res.topic] if res.topic else []) + ["promote to full tier"]
+        p = subprocess.run(_ctx_compat.script_cmd(os.path.join(paths.bin_dir, "ctx-save"), *save_args))
+        if p.returncode != 0:
+            raise SystemExit(p.returncode)
+    except BaseException:
+        if tier_set:
+            try:
+                _ctx_core.fm_set(handoff, "tier", orig_tier, paths.data)
+            except BaseException:
+                pass
+        if save_tried and orig_updated:
+            try:
+                _ctx_core.fm_set(handoff, "updated", orig_updated, paths.data)
+            except BaseException:
+                pass
+        for d in created:
+            try:
+                if os.path.isdir(d) and not os.path.islink(d):
+                    shutil.rmtree(d)
+                elif os.path.lexists(d):
+                    os.unlink(d)
+            except OSError:
+                pass
+        sys.stderr.write("ctx-promote: promotion failed, so changes were undone.\n")
+        raise
+
+    print("ctx-promote: lite -> full")
+    for p in sorted(glob.glob(os.path.join(res.ctx_dir, "0[1-5]_*"))):
+        print(p)
+    print()
+    print(_ctx_tiers.FULL_GUIDE)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

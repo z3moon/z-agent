@@ -12,7 +12,7 @@ Perform a focused strategic sanity check on a proposed task or design before com
 
 ## Steps
 
-1. Run `~/.config/z-agent/.code/bin/str-status`.
+1. Run `~/.config/z-agent/bin/str-status`.
    - If `STRATEGY.md` does not exist, tell the user to run `/z-str-init` first and stop.
 2. Identify the target to audit (in order of precedence):
    - **Explicit argument**: a task description or file/design-doc path given after `/z-str-check` (in Claude Code, on the `ARGUMENTS:` line). Read the file if a path is given.

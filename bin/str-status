@@ -1,126 +1,145 @@
-#!/usr/bin/env bash
-# Print a compact summary of the strategy layer (standalone; works with or without an active context).
-#
-# Usage  str-status
-set -euo pipefail
-# Allow a broken .context symlink because str-status works without context.
-CTX_ALLOW_BROKEN_DATA=1
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Print a compact summary of the strategy layer (standalone; works with or without an active context).
 
-exec python3 - "$CTX_STRATEGY" "$CTX_CODE" "$CTX_BIN" "$CTX_DATA" <<'PY'
+Usage  str-status
+"""
 import datetime
 import os
 import re
 import subprocess
 import sys
 
-strategy_dir, code_dir, bin_dir, data_dir = sys.argv[1:5]
-strategy_path = os.path.join(strategy_dir, "STRATEGY.md")
-today = datetime.date.today()
-sys.path.insert(0, bin_dir)
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
 import _ctx_strategy  # noqa: E402
 
-if os.path.islink(strategy_dir) and not os.path.exists(strategy_dir):
-    print("strategy  : %s is a broken symlink (%s). If the strategy repo moved, run %s/ctx-setup --strategy <path>."
-          % (strategy_dir, os.readlink(strategy_dir), bin_dir))
-    sys.exit(1)
-if not os.path.isdir(strategy_dir):
-    if os.path.exists(strategy_dir):
-        print("strategy  : %s is not a directory." % strategy_dir)
-        sys.exit(1)
-    print("strategy  : (none) not configured. Run ctx-setup --strategy <path> (default ~/z-agent-data/strategy).")
-    sys.exit(0)
 
-real_dir = os.path.realpath(strategy_dir)
-if not os.path.isfile(strategy_path):
-    print("strategy  : %s (not initialized)" % real_dir)
-    print("  Run /z-str-init ($z-str-init in Codex) with plain text or .md/.csv files to populate strategy data.")
-    sys.exit(0)
+def main():
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths(allow_broken_data=True)
+    strategy_dir = paths.strategy
+    code_dir = paths.code
+    bin_dir = paths.bin_dir
+    data_dir = paths.data
+    strategy_path = os.path.join(strategy_dir, "STRATEGY.md")
+    today = datetime.date.today()
 
-st = _ctx_strategy.Strategy(strategy_path)
-layers = st.layers
-shown = ", ".join(layers) if layers else "none" if layers == [] else ""
-review_by = st.get("review_by")
-review_date = st.date("review_by")
+    if _ctx_compat.is_link(strategy_dir) and not os.path.exists(strategy_dir):
+        print(
+            "strategy  : %s is a broken symlink (%s). If the strategy repo moved, run %s/ctx-setup --strategy <path>."
+            % (strategy_dir, _ctx_compat.read_link(strategy_dir), bin_dir)
+        )
+        return 1
+    if not os.path.isdir(strategy_dir):
+        if os.path.exists(strategy_dir):
+            print("strategy  : %s is not a directory." % strategy_dir)
+            return 1
+        print("strategy  : (none) not configured. Run ctx-setup --strategy <path> (default ~/z-agent-data/strategy).")
+        return 0
 
-print("strategy  : %s" % real_dir)
-print("as_of %s · review_by %s%s" % (st.get("as_of") or "?", review_by or "?", " · layers: " + shown if shown else ""))
-if review_date and review_date < today:
-    print("  ⚠ review_by (%s) has passed. Run /z-str-update to refresh." % review_by)
-elif review_by and not review_date:
-    print("  ⚠ review_by (%s) is not a valid YYYY-MM-DD date. Fix it with /z-str-update." % review_by)
+    real_dir = _ctx_compat.canon_path(strategy_dir)
+    if not os.path.isfile(strategy_path):
+        print("strategy  : %s (not initialized)" % real_dir)
+        print("  Run /z-str-init ($z-str-init in Codex) with plain text or .md/.csv files to populate strategy data.")
+        return 0
 
-focus = st.section("focus")
-if focus:
-    print("\n--- Focus ---")
-    for line in focus:
-        print("  " + line)
+    st = _ctx_strategy.Strategy(strategy_path)
+    layers = st.layers
+    shown = ", ".join(layers) if layers else "none" if layers == [] else ""
+    review_by = st.get("review_by")
+    review_date = st.date("review_by")
 
-deadlines = st.section("deadlines")
-if deadlines and st.layer_on("deadlines"):
-    print("\n--- Deadlines & Gates ---")
-    for line in deadlines:
-        warn = ""
-        for ds in re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", line):
-            try:
-                d = datetime.date.fromisoformat(ds)
-                delta = (d - today).days
-                if delta < 0:
-                    warn = "  ⚠ overdue (%dd)" % (-delta)
-                elif delta <= 14:
-                    warn = "  ⚠ due in %dd" % delta
-            except ValueError:
-                pass
-        print("  %s%s" % (line, warn))
+    print("strategy  : %s" % real_dir)
+    print("as_of %s · review_by %s%s" % (st.get("as_of") or "?", review_by or "?", " · layers: " + shown if shown else ""))
+    if review_date and review_date < today:
+        print("  ⚠ review_by (%s) has passed. Run /z-str-update to refresh." % review_by)
+    elif review_by and not review_date:
+        print("  ⚠ review_by (%s) is not a valid YYYY-MM-DD date. Fix it with /z-str-update." % review_by)
 
-nongoals = st.section("non_goals")
-if nongoals and st.layer_on("non_goals"):
-    print("\n--- Non-Goals ---")
-    for line in nongoals:
-        print("  " + line)
+    focus = st.section("focus")
+    if focus:
+        print("\n--- Focus ---")
+        for line in focus:
+            print("  " + line)
 
-warns = []
-unknown = st.unknown_layers()
-if unknown:
-    warns.append("Unknown active_layers: %s (known: %s). Fix with /z-str-update."
-                 % (", ".join(unknown), ", ".join(_ctx_strategy.KNOWN_LAYERS)))
-# Verify referenced layer files exist.
-missing = []
-for layer, key in _ctx_strategy.FILE_LAYERS:
-    rel = st.get(key)
-    if rel and st.layer_on(layer) and not os.path.isfile(os.path.join(strategy_dir, rel)):
-        missing.append("%s (%s)" % (key, rel))
-if missing:
-    warns.append("Missing referenced files: %s" % ", ".join(missing))
-nokey = st.missing_file_keys()
-if nokey:
-    warns.append("Active layers missing file key: %s. Set the key or remove the layer with /z-str-update."
-                 % ", ".join("%s (%s)" % (layer, key) for layer, key in nokey))
-nosec = st.missing_sections()
-if nosec:
-    warns.append("Active layers without a section: %s. Add the section or remove the layer with /z-str-update."
-                 % ", ".join("%s (## %s)" % (n, _ctx_strategy.SECTIONS[n][0]) for n in nosec))
-if st.line_count > _ctx_strategy.MAX_LINES:
-    warns.append("STRATEGY.md has %d lines (limit %d). Move details into okr/ or promo/ with /z-str-update."
-                 % (st.line_count, _ctx_strategy.MAX_LINES))
-if warns:
-    print()
-    for w in warns:
-        print("  ⚠ " + w)
+    deadlines = st.section("deadlines")
+    if deadlines and st.layer_on("deadlines"):
+        print("\n--- Deadlines & Gates ---")
+        for line in deadlines:
+            warn = ""
+            for ds in re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", line):
+                try:
+                    d = datetime.date.fromisoformat(ds)
+                    delta = (d - today).days
+                    if delta < 0:
+                        warn = "  ⚠ overdue (%dd)" % (-delta)
+                    elif delta <= 14:
+                        warn = "  ⚠ due in %dd" % delta
+                except ValueError:
+                    pass
+            print("  %s%s" % (line, warn))
 
-local_principles = os.path.join(strategy_dir, "principles.local.md")
-custom_principles = os.path.join(strategy_dir, "principles.md")
-core_principles = os.path.join(code_dir, "_template_strategy", "principles.md")
-primary_p = custom_principles if os.path.isfile(custom_principles) else core_principles
-pfiles = [p for p in (primary_p, local_principles) if os.path.isfile(p)]
-if pfiles:
-    print("\nprinciples: %s" % ", ".join(pfiles))
+    nongoals = st.section("non_goals")
+    if nongoals and st.layer_on("non_goals"):
+        print("\n--- Non-Goals ---")
+        for line in nongoals:
+            print("  " + line)
 
-# Report rubric gap count when promo layer and context workspaces are both available.
-if data_dir and st.layer_on("promo") and os.path.isdir(os.path.join(data_dir, "workspaces")):
-    p = subprocess.run([os.path.join(bin_dir, "ctx-impact"), "--gaps"], stdout=subprocess.PIPE,
-                       stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
-    if p.returncode == 0:
-        gaps = [l for l in p.stdout.splitlines() if l.startswith("  rp:")]
-        print("rubric    : %d role-profile delta item(s) without recorded impact (run ctx-impact --gaps)" % len(gaps))
-PY
+    warns = []
+    unknown = st.unknown_layers()
+    if unknown:
+        warns.append(
+            "Unknown active_layers: %s (known: %s). Fix with /z-str-update."
+            % (", ".join(unknown), ", ".join(_ctx_strategy.KNOWN_LAYERS))
+        )
+    missing = []
+    for layer, key in _ctx_strategy.FILE_LAYERS:
+        rel = st.get(key)
+        if rel and st.layer_on(layer) and not os.path.isfile(os.path.join(strategy_dir, rel)):
+            missing.append("%s (%s)" % (key, rel))
+    if missing:
+        warns.append("Missing referenced files: %s" % ", ".join(missing))
+    nokey = st.missing_file_keys()
+    if nokey:
+        warns.append(
+            "Active layers missing file key: %s. Set the key or remove the layer with /z-str-update."
+            % ", ".join("%s (%s)" % (layer, key) for layer, key in nokey)
+        )
+    nosec = st.missing_sections()
+    if nosec:
+        warns.append(
+            "Active layers without a section: %s. Add the section or remove the layer with /z-str-update."
+            % ", ".join("%s (## %s)" % (n, _ctx_strategy.SECTIONS[n][0]) for n in nosec)
+        )
+    if st.line_count > _ctx_strategy.MAX_LINES:
+        warns.append(
+            "STRATEGY.md has %d lines (limit %d). Move details into okr/ or promo/ with /z-str-update."
+            % (st.line_count, _ctx_strategy.MAX_LINES)
+        )
+    if warns:
+        print()
+        for w in warns:
+            print("  ⚠ " + w)
+
+    local_principles = os.path.join(strategy_dir, "principles.local.md")
+    custom_principles = os.path.join(strategy_dir, "principles.md")
+    core_principles = os.path.join(code_dir, "_template_strategy", "principles.md")
+    primary_p = custom_principles if os.path.isfile(custom_principles) else core_principles
+    pfiles = [p for p in (primary_p, local_principles) if os.path.isfile(p)]
+    if pfiles:
+        print("\nprinciples: %s" % ", ".join(pfiles))
+
+    if data_dir and st.layer_on("promo") and os.path.isdir(os.path.join(data_dir, "workspaces")):
+        p = subprocess.run(
+            [sys.executable, os.path.join(bin_dir, "ctx-impact"), "--gaps"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+        )
+        if p.returncode == 0:
+            gaps = [l for l in p.stdout.splitlines() if l.startswith("  rp:")]
+            print("rubric    : %d role-profile delta item(s) without recorded impact (run ctx-impact --gaps)" % len(gaps))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

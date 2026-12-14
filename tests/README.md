@@ -7,8 +7,11 @@ Every test runs in isolated temporary directories with a temporary `HOME`, so ru
 Run commands from the repository root:
 
 ```bash
-# Run the full suite (copies a snapshot of the working tree and runs files in parallel)
+# Run the full POSIX suite (copies a snapshot of the working tree and runs files in parallel)
 tests/run
+
+# Run the cross-platform Python end-to-end suite (Windows 11, Linux, macOS)
+python tests/run.py
 
 # Run specific suites
 tests/run test_install.sh test_docs.sh test_public_strings.sh
@@ -28,6 +31,7 @@ tests/compare_bin.sh <baseline-rev>
 | Script / Env | Purpose |
 |---|---|
 | `run` | Snapshot `bin/`, `prompts/`, `rules/`, `skills/`, `tests/`, `.githooks/`, and `_template_*`, run bash 3.2 syntax checks when `CTX_BASH32` is executable, and run `test_*.sh` in parallel |
+| `run.py` | Cross-platform Python `unittest` suite exercising `_ctx_compat`, `ctx-setup`, `ctx-install` (including Windows `.cmd` shims in PowerShell), worktree/dir lifecycles, `.githooks/pre-commit`, hooks, strategy, and `z-fanout` natively on Windows 11, Linux, and macOS |
 | `matrix.sh` | Invoke `tests/run --matrix` across system bash and bash 3.2 with session ID env vars set and unset |
 | `compare_bin.sh` | Diff worktree outputs between a baseline revision and the working tree (or a second revision) with fixed timestamps |
 | `CTX_BASH32` | Path to a bash 3.2 binary for syntax checks and matrix runs (default `/tmp/b32bin/bash`) |
@@ -47,7 +51,7 @@ tests/compare_bin.sh <baseline-rev>
 | `test_same_name.sh` | Same-name worktree collisions (`--existing continue|keep`), recovery after link loss or data-repo move, and archived-context prompts |
 | `test_concurrency.sh` | Parallel bootstraps (`CTX_INIT_BARRIER`) and concurrent `HANDOFF.md` edits (`CTX_HANDOFF_BARRIER`) |
 | `test_names.sh` | Path-based workspace naming, collision suffixes, NFC normalization, and symlinked workspace safety |
-| `test_paths.sh` | `_ctx-lib.sh` path resolution and extension contract, `ctx-setup` flags, and absolute paths |
+| `test_paths.sh` | `ctx-resolve` path resolution and extension contract, `ctx-setup` flags, and absolute paths |
 
 ### Dir Mode
 
@@ -74,7 +78,7 @@ tests/compare_bin.sh <baseline-rev>
 | Suite | Coverage |
 |---|---|
 | `test_install.sh` | `ctx-install` tool detection, optional modules, byte-exact hook JSON edits, uninstall safety, `README.md` exclusion, and skill frontmatter policies |
-| `test_fanout.sh` | `z-fix-fanout` (`fanout.sh`) issue/task parsing, branch validation, `fanout.d/*.sh` drop-in hooks, prompt rendering with `prompts/task-core.md`, and mock backend launch |
+| `test_fanout.sh` | `z-fix-fanout` (`bin/z-fanout`) issue/task parsing, branch validation, `fanout.d/*.py` drop-in hooks, prompt rendering with `prompts/task-core.md`, and mock backend launch |
 | `test_hook.sh` | `ctx-hook` (`SessionStart` and `turn` modes), `ctx-remind`, timeout handling, subagent skip, and bounded logging |
 | `test_lang.sh` | Global config defaults, `publish_confirm`, and global and workspace `reply_language` / `context_language` (`_ctx_lang.py`, `ctx-config`, `ctx-setup`, `ctx-remind`, `ctx-hook`, `ctx-status`, and uninstall preservation) |
 | `test_publish.sh` | Publish guard (`_ctx_publish.py`, `ctx-hook <tool> publish`, `publish.d` drop-ins, `PreToolUse` install, removal, and uninstall) |

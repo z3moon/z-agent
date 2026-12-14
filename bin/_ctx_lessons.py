@@ -14,8 +14,8 @@ Supported applies_if conditions (all must be true; arbitrary shell commands are 
   tree_has / tree_lacks: <path>             whether <path> exists in REV's tree
   tree_grep: <fixed string> in <path>       whether <path> in REV contains <fixed string>
   contains_commit / lacks_commit: <sha>     whether REV contains <sha>
-  host_has / host_lacks: <path or command>  file check when '/' is present, PATH lookup otherwise
-  os: linux | darwin
+  host_has / host_lacks: <path or command>  file check when a path separator or drive is present, PATH lookup otherwise
+  os: linux | darwin | windows
   applies_if: always                        always applies
 """
 # Evaluate tree conditions against commits so sparse-checkout omissions still match.
@@ -27,6 +27,9 @@ import shutil
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
 
 TREE_KINDS = ("tree_has", "tree_lacks", "tree_grep", "contains_commit", "lacks_commit")
 HOST_KINDS = ("os", "host_has", "host_lacks")
@@ -81,9 +84,9 @@ def save_cache(path, data):
         return
     tmp = "%s.%d.tmp" % (path, os.getpid())
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(data, f, separators=(",", ":"))
-        os.replace(tmp, path)
+        _ctx_compat.atomic_replace(tmp, path)
     except OSError:
         try:
             os.unlink(tmp)
@@ -125,7 +128,8 @@ def check(cond, repo, ref, ctx):
     if kind == "os":
         return platform.system().lower() == val.lower(), ""
     if kind in ("host_has", "host_lacks"):
-        found = os.path.exists(os.path.expanduser(val)) if "/" in val else shutil.which(val) is not None
+        is_path = "/" in val or "\\" in val or (len(val) >= 2 and val[1] == ":")
+        found = os.path.exists(_ctx_compat.expand_user(val)) if is_path else shutil.which(val) is not None
         return found == (kind == "host_has"), ""
     if kind not in TREE_KINDS:
         return None, "unknown condition %s" % kind
@@ -366,6 +370,7 @@ def render(lessons, label, ref, repo):
 
 
 def main():
+    _ctx_compat.ensure_utf8_stdio()
     args = sys.argv[1:]
     ref = "HEAD"
     if "--ref" in args:

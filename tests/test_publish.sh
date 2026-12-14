@@ -170,7 +170,7 @@ import json, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
 print(len(d), json.dumps(d[-1], sort_keys=True))' "$HOME/.claude/settings.json")
 want_agy='{"PreToolUse": [{"hooks": [{"command": "~/.config/z-agent/.code/bin/ctx-hook antigravity publish", "timeout": 6, "type": "command"}], "matcher": "run_command|call_mcp_tool"}]}'
-want_cl='2 {"hooks": [{"command": "~/.config/z-agent/.code/bin/ctx-hook claude publish", "timeout": 6, "type": "command"}], "matcher": "Bash|mcp__.*"}'
+want_cl='2 {"hooks": [{"command": "~/.config/z-agent/.code/bin/ctx-hook claude publish", "timeout": 6, "type": "command"}], "matcher": "Bash|PowerShell|mcp__.*"}'
 if [ $rc -eq 0 ] && [ "$agy_pub" = "$want_agy" ] && [ "$cl_pub" = "$want_cl" ] \
    && ! grep -q PreToolUse "$HOME/.codex/hooks.json" \
    && grep -qx 'FIX  Antigravity: ~/.gemini/config/hooks.json PreToolUse hook added' <<<"$out" \

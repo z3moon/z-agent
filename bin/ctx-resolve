@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Resolve the active z-agent context for external companion tools.
+
+Usage:
+  ctx-resolve [--topic <topic>] [--json]
+
+Prints CTX_DIR on line 1 and CTX_DATA on line 2 (or a JSON object with --json).
+Warnings and errors go to stderr only; stdout stays empty on failure.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+
+
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    as_json = False
+    topic, rest = _ctx_core.take_topic(argv)
+    for arg in rest:
+        if arg == "--json":
+            as_json = True
+        elif arg in ("-h", "--help"):
+            sys.stdout.write(__doc__)
+            return 0
+        else:
+            _ctx_core.die("unknown argument: %s" % arg)
+    paths = _ctx_core.load_paths()
+    res = _ctx_core.resolve_ctx(paths, topic_arg=topic)
+    if as_json:
+        print(json.dumps({
+            "ctx_dir": res.ctx_dir,
+            "ctx_data": paths.data,
+            "workspace": res.ws,
+            "ws_dir": res.ws_dir,
+            "branch_dir": res.branch_dir,
+            "mode": res.mode,
+            "topic": res.topic,
+            "checkout": res.checkout,
+        }, ensure_ascii=False))
+    else:
+        print(res.ctx_dir)
+        print(paths.data)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

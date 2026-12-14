@@ -544,7 +544,7 @@ kill_on() {
   local dir=$1 when=$2
   shift 2
   if [ "$when" = commit ]; then : >"$DMK/kill.commit"; else printf 'TERM %s\n' "$when" >"$DMK/kill.ln"; fi
-  (cd "$dir" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY PATH="$DMK/shim:$PATH" \
+  (cd "$dir" && env -u Z_AGENT_CONTEXT -u Z_AGENT_STRATEGY CTX_INIT_KILL_BIND="$DMK/kill.ln" PATH="$DMK/shim:$PATH" \
     "$REAL_PY" -c 'import subprocess, sys; p = subprocess.Popen(sys.argv[1:], start_new_session=True); sys.exit(p.wait())' \
     "$DMK/code/bin/ctx-init" --on "$@" >/dev/null 2>&1)
   krc=$?

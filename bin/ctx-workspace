@@ -1,27 +1,45 @@
-#!/usr/bin/env bash
-# Print the workspace AGENTS.md and applicable lessons for the current context without modifying files.
-#
-# Usage  ctx-workspace [--topic <topic>]
-set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/_ctx-lib.sh"
+#!/usr/bin/env python3
+"""Print the workspace AGENTS.md and applicable lessons for the current context without modifying files.
 
-ctx_take_topic "$@"
-ctx_resolve_ws "$CTX_TOPIC_ARG"
-f="$CTX_WS_DIR/AGENTS.md"
-echo "--- workspace AGENTS.md ($f) ---"
-if [ "$CTX_MODE" = dir ]; then
-  echo "Shared guidelines for this directory's workspace. Apply for the entire session."
-else
-  echo "Shared guidelines for this worktree's workspace. Apply for the entire session."
-fi
-echo
-if [ -f "$f" ]; then
-  cat "$f"
-else
-  echo "(none)"
-fi
+Usage  ctx-workspace [--topic <topic>]
+"""
+import os
+import sys
 
-lessons="$(python3 "$CTX_BIN/_ctx_lessons.py" render "$CTX_WS_DIR/_lessons" "$CTX_CHECKOUT")"
-if [ -n "$lessons" ]; then
-  printf '\n%s\n' "$lessons"
-fi
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_core  # noqa: E402
+import _ctx_lessons  # noqa: E402
+
+
+def main(argv):
+    _ctx_compat.ensure_utf8_stdio()
+    paths = _ctx_core.load_paths()
+    topic, _ = _ctx_core.take_topic(argv)
+    res = _ctx_core.resolve_ws(paths, topic_arg=topic)
+    f = os.path.join(res.ws_dir, "AGENTS.md")
+    print("--- workspace AGENTS.md (%s) ---" % f)
+    if res.mode == "dir":
+        print("Shared guidelines for this directory's workspace. Apply for the entire session.")
+    else:
+        print("Shared guidelines for this worktree's workspace. Apply for the entire session.")
+    print()
+    if os.path.isfile(f):
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        sys.stdout.write(text)
+        if text and not text.endswith("\n"):
+            sys.stdout.write("\n")
+    else:
+        print("(none)")
+
+    lessons_dir = os.path.join(res.ws_dir, "_lessons")
+    label = "/".join(os.path.normpath(lessons_dir).split(os.sep)[-3:])
+    lessons = _ctx_lessons.render(_ctx_lessons.load(lessons_dir, res.checkout, "HEAD"), label, "HEAD", res.checkout)
+    if lessons:
+        sys.stdout.write("\n" + lessons)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -23,7 +23,7 @@ The user may invoke this command in any of three ways (in Claude Code, arguments
 ## Steps
 
 1. Check `~/.config/z-agent/.code/.strategy`:
-   - If `.strategy` is not linked yet, ask the user for the strategy directory path using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`) with Option 1 `(Recommended) ~/z-agent-data/strategy`, then run `~/.config/z-agent/.code/bin/ctx-setup --strategy <path>`.
+   - If `.strategy` is not linked yet, ask the user for the strategy directory path using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`) with Option 1 `(Recommended) ~/z-agent-data/strategy`, then run `~/.config/z-agent/bin/ctx-setup --strategy <path>`.
    - If `STRATEGY.md` already exists and is non-empty, tell the user and suggest `/z-str-update` instead unless they explicitly want to overwrite it.
 2. Determine which layers to activate (`active_layers` in `STRATEGY.md` frontmatter):
    - `okr`: Company / Team / Personal goals or OKRs (`okr/YYYY-qN.md`). Omit empty hierarchy levels.
@@ -40,4 +40,4 @@ The user may invoke this command in any of three ways (in Claude Code, arguments
    - `principles.local.md` (optional): add only organization- or user-specific rules (e.g., internal tracker link formats). Universal principles live in `~/.config/z-agent/.code/_template_strategy/principles.md`.
    - `history/YYYY-MM-DD-init.md`: append-only log recording initial setup and verbatim user inputs.
 4. Show the drafted `STRATEGY.md` and file list to the user for confirmation before committing.
-5. Commit inside the strategy repo (`git -C "$(readlink -f ~/.config/z-agent/.code/.strategy)" add -A && git -C ... commit -m "strategy: initialize"`), verify `~/.config/z-agent/.code/bin/str-status` runs cleanly, and remind the user to enable the `strategy` rule module (`~/.config/z-agent/.code/bin/ctx-install --with strategy`) if not enabled yet.
+5. Commit inside the strategy repo (resolve the `~/.config/z-agent/.code/.strategy` symlink target, then run `git -C <strategy-dir> add -A` and `git -C <strategy-dir> commit -m "strategy: initialize"`), verify `~/.config/z-agent/bin/str-status` runs cleanly, and remind the user to enable the `strategy` rule module (`~/.config/z-agent/bin/ctx-install --with strategy`) if not enabled yet.

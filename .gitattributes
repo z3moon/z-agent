@@ -1,0 +1,6 @@
+# Keep shell scripts, Python entrypoints, git hooks, and test scripts LF across platforms.
+.githooks/* text eol=lf
+bin/* text eol=lf
+tests/* text eol=lf
+*.sh text eol=lf
+*.py text eol=lf

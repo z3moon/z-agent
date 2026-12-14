@@ -20,7 +20,9 @@ import re
 import sys
 from urllib.parse import unquote
 
-import _ctx_impact
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_impact  # noqa: E402
 
 REQUIRED = ("decider", "context", "rationale", "alternatives", "cost")
 FIELD_LABEL = {
@@ -79,7 +81,7 @@ def resolve(target, base):
     t = t[1:-1] if t.startswith("<") and t.endswith(">") else (t.split() or [""])[0]
     path = unquote(t.split("#", 1)[0])
     # Skip absolute paths and URLs because they vary by machine or are external.
-    if not path or SCHEME.match(t) or t.startswith("/"):
+    if not path or SCHEME.match(t) or t.startswith("/") or t.startswith("\\\\"):
         return None
     return os.path.normpath(os.path.join(base, path))
 
@@ -157,7 +159,7 @@ def handoff(ctx_dir, count, by):
                 continue
             if not os.path.exists(p):
                 found.append((no, "HANDOFF.md:%d broken link %s" % (no, t.strip())))
-            elif decisions and item is not None and not item[2] and os.path.isfile(p) and os.path.dirname(p) == hist:
+            elif decisions and item is not None and not item[2] and os.path.isfile(p) and _ctx_compat.same_path(os.path.dirname(p), hist):
                 linked.add(os.path.basename(p))
     found += [(n, "HANDOFF.md:%d Confirmed Decisions item has no link" % n) for n, has, _ in items if not has]
     for n, _, i in items:
@@ -230,6 +232,7 @@ def format_summary(s):
 
 
 def main():
+    _ctx_compat.ensure_utf8_stdio()
     args = sys.argv[1:]
     if not args or (args[0], len(args)) not in (("report", 4), ("summary", 3), ("warn", 3)):
         sys.exit(__doc__.strip())

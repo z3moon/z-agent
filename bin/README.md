@@ -1,8 +1,8 @@
 # `bin/`: CLI Commands and Internal Helpers
 
-All executable commands live in `bin/` and resolve the repository root from their own path, so no `PATH` changes are required. Installed rules, skills, and hooks invoke them through `~/.config/z-agent/.code/bin/`.
+All executable commands live in `bin/` as standard-library Python scripts and resolve the repository root from their own path, so no `PATH` changes are required. Installed rules and skills invoke them through `~/.config/z-agent/bin/` (a symlink to `.code/bin` on Linux/macOS, and a directory of `.cmd` shims on Windows).
 
-Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+ (standard library only; locking uses Python `fcntl.flock`, with no external `flock` CLI).
+Requirements: macOS, Linux, or Windows 11 (Developer Mode for unprivileged symlinks), `git` 2.31+, and Python 3.8+ (standard library only; locking uses `fcntl.flock` on POSIX and Win32 `LockFileEx` on Windows, with no external `flock` CLI).
 
 ## Setup and Installation
 
@@ -10,7 +10,7 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 |---|---|
 | `ctx-setup` | Check prerequisites, link `.context` and `.strategy` repos, set optional global settings (`--reply-lang`, `--context-lang`, `--publish-confirm`) and add missing config keys with their defaults, auto-wire `.githooks`, inspect/migrate local context bindings (`--migrate-links`), and optionally run `--install` and `--test` |
 | `ctx-config` | View or update global (`~/.config/z-agent/config.json`) and workspace (`workspace.json`) `reply_language` and `context_language` settings, plus global-only `publish_confirm` |
-| `ctx-install` | Link `~/.config/z-agent/.code` and install rules, skills, and hooks for Antigravity, Claude Code, and Codex (`--check`, `--uninstall`, `--tools`, `--with`, `--without`) |
+| `ctx-install` | Link `~/.config/z-agent/.code`, expose `~/.config/z-agent/bin` (symlink on POSIX, `.cmd` shims on Windows), and install rules, skills, and hooks for Antigravity, Claude Code, and Codex (`--check`, `--uninstall`, `--tools`, `--with`, `--without`) |
 
 ## Session Lifecycle and Hooks
 
@@ -37,34 +37,36 @@ Requirements: macOS 12.3+ or Linux, `bash` 3.2+, `git` 2.31+, and `python3` 3.7+
 | `ctx-backlog` | List and lint `_backlog/B<n>-*.md` (`--all` for every workspace), `take B<n>` into the active context (adding it to `TODO.md` and filling empty `HANDOFF.md` `metrics:` and `bug:`), or `drop B<n> "<reason>"` into `_archive/_dropped/` |
 | `ctx-impact` | Aggregate `## ★ Impact:` entries across all workspaces by goal ID, `rp:`, and branch, with `--since`, `--until`, and `--gaps` |
 | `str-status` | Print a standalone summary of `.strategy/STRATEGY.md` (focus, deadlines, non-goals, principles paths, rubric gaps) from any directory |
+| `ctx-resolve` | Print the active context directory (`CTX_DIR`) and context repo root (`CTX_DATA`) for external companion tools (`--topic`, `--json`) |
+| `z-fanout` | Fan out GitHub issue links, tracker extensions (`~/.config/z-agent/fanout.d/*.py`), or plain-text tasks into child herdr or Orca worktree workspaces and agent sessions |
 
 ## Internal Helpers
 
-Helper modules prefixed with `_` are sourced or invoked by the CLI scripts above and are not intended as user-facing commands.
+Helper modules prefixed with `_` are imported or invoked by the CLI scripts above and are not intended as user-facing commands.
 
 | File | Used by | Role |
 |---|---|---|
-| `_ctx-lib.sh` | Shell `ctx-*` scripts and `str-status` | Shared repo/context/topic path resolution, scoped git commits with `flock`, and the external extension contract |
+| `_ctx_compat.py` | All `bin/` scripts and helpers | Cross-platform primitives for POSIX and Windows (file locking, process trees, symlinks, canonical paths, atomic replacement, UTF-8 stdio) |
+| `_ctx_core.py` | All `ctx-*` scripts, `str-status`, `ctx-resolve` | Shared repo/context/topic path discovery and resolution, git helpers, workspace naming, frontmatter read/write, and scoped git commits under a lock |
 | `_ctx_backlog.py` | `ctx-backlog`, `ctx-status`, `ctx-save`, `ctx-start` | Parse, sort, number, and lint `B<n>-<slug>.md` backlog item files |
 | `_ctx_decisions.py` | `ctx-decide`, `ctx-status`, `ctx-save` | Parse and validate `## ✓ Decision:` records and `HANDOFF.md` decision bullets |
-| `_ctx_handoff.py` | `ctx-session`, `ctx-status`, `ctx-restore`, `_ctx-lib.sh`, `_ctx_backlog.py` | Locked, atomic `HANDOFF.md` frontmatter edits, `sessions:` parsing, and the Current Status first sentence for topic and archive lists |
+| `_ctx_handoff.py` | `ctx-session`, `ctx-status`, `ctx-restore`, `_ctx_core.py`, `_ctx_backlog.py` | Locked, atomic `HANDOFF.md` frontmatter edits, `sessions:` parsing, and the Current Status first sentence for topic and archive lists |
 | `_ctx_impact.py` | `ctx-impact`, `ctx-status`, `ctx-archive`, `_ctx_decisions.py` | Shared parser and linter for `## ★ Impact:` entries |
 | `_ctx_jsonspan.py` | `ctx-install` | Byte-preserving JSON member add, replace, and remove for tool hook configs |
 | `_ctx_lang.py` | `ctx-config`, `ctx-setup`, `ctx-install`, `ctx-remind`, `ctx-hook`, `ctx-status` | Global config defaults (`DEFAULTS`), `publish_confirm`, global and workspace `reply_language` / `context_language` validation and merging, and `[z-agent turn]` formatting |
 | `_ctx_lessons.py` | `ctx-lessons`, `ctx-workspace`, `ctx-status` | Evaluate `applies_if` conditions with OID caching and time budgets |
 | `_ctx_publish.py` | `ctx-hook`, `ctx-install` | Publish target detection for the PreToolUse guard (built-in `git push`/`gh` patterns plus `~/.config/z-agent/publish.d/*.json`) and per-tool ask output |
-| `_ctx_links.py` | `_ctx-lib.sh`, `ctx-init`, `ctx-hook`, `ctx-remind`, `ctx-start`, `ctx-status`, `ctx-archive`, `ctx-setup` | Locked local binding registry (`~/.local/state/z-agent/links.json`) for worktree and dir-mode contexts, the worktree `.z-context` shortcut, pruning, and legacy `.agent-context` migration |
-| `_ctx_strategy.py` | `str-status`, `ctx-status`, `ctx-impact`, `ctx-remind`, `_ctx_backlog.py`, `_ctx-lib.sh` | Shared `STRATEGY.md` frontmatter and layer reader |
+| `_ctx_links.py` | `_ctx_core.py`, `ctx-init`, `ctx-hook`, `ctx-remind`, `ctx-start`, `ctx-status`, `ctx-archive`, `ctx-setup` | Locked local binding registry (`~/.local/state/z-agent/links.json`) for worktree and dir-mode contexts, the worktree `.z-context` shortcut, pruning, and legacy `.agent-context` migration |
+| `_ctx_strategy.py` | `str-status`, `ctx-status`, `ctx-impact`, `ctx-remind`, `_ctx_backlog.py`, `_ctx_core.py` | Shared `STRATEGY.md` frontmatter and layer reader |
 | `_ctx_tiers.py` | `ctx-status`, `ctx-promote` | Full-tier directory guide text shared across scripts |
 | `_ctx_todo.py` | `ctx-remind`, `ctx-save` | Count open/done checklist items in `TODO.md` and warn when empty |
 
 ## Extension Contract
 
-External companion tools can reuse `z-agent` context resolution without duplicating worktree or dir-mode logic by sourcing `_ctx-lib.sh` in a subshell:
+External companion tools can reuse `z-agent` context resolution across Linux, macOS, and Windows without duplicating worktree or dir-mode logic by calling `ctx-resolve`:
 
 ```bash
-bash -c 'source "$1" && ctx_resolve_ctx "$2" && printf "%s\n%s\n" "$CTX_DIR" "$CTX_DATA"' _ \
-  ~/.config/z-agent/.code/bin/_ctx-lib.sh "$topic"
+~/.config/z-agent/bin/ctx-resolve [--topic <topic>] [--json]
 ```
 
-See [AGENTS.md](../AGENTS.md#extension-contract-bin_ctx-libsh) for stdout/stderr guarantees and full script behavior, or [README.md](../README.md) for the project overview.
+See [AGENTS.md](../AGENTS.md#extension-contract-binctx-resolve) for stdout/stderr guarantees and full script behavior, or [README.md](../README.md) for the project overview.

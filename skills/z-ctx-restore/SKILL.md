@@ -10,14 +10,14 @@ description: >-
 # z-ctx-restore
 
 Restoring moves `_archive/<name>` back to its original name, sets `status: active`, records the reason in today's history file, and commits it. For a worktree context it can also attach a checkout.
-Run it only when the user asks. `~/.config/z-agent/.code` is a symlink to the installed z-agent clone. Run the paths below verbatim.
+Run it only when the user asks. `~/.config/z-agent/bin` holds the installed z-agent commands. Run the paths below verbatim.
 
 ## Steps
 
 1. List the archives. Outside the workspace's checkouts or dir-mode directory, pass `-w <workspace>`.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-restore [-w <workspace>] --list
+   ~/.config/z-agent/bin/ctx-restore [-w <workspace>] --list
    ```
 
    Show the user the candidates (name, status, updated date, branch and where it would come from, Current Status sentence) and let them pick one, unless they already named it or picked Restore from a `ctx-start` prompt.
@@ -33,7 +33,7 @@ Run it only when the user asks. `~/.config/z-agent/.code` is a symlink to the in
 4. Run the restore.
 
    ```bash
-   ~/.config/z-agent/.code/bin/ctx-restore [-w <workspace>] <archive-name> --reason "<user's reason>" [--worktree <path>]
+   ~/.config/z-agent/bin/ctx-restore [-w <workspace>] <archive-name> --reason "<user's reason>" [--worktree <path>]
    ```
 
    If it stops, it has changed nothing, and a failed commit is undone too. Relay the reason, rerun once it is fixed, and never bypass it (for example by moving directories or editing `links.json` by hand).
@@ -42,5 +42,5 @@ Run it only when the user asks. `~/.config/z-agent/.code` is a symlink to the in
    - It deletes the archive's backup ref when the checkout already holds its commit, and otherwise moves it to `refs/z-agent/restored/...`. Pass on what it did, any reattached files that differ from the branch, and any remote branch note. Never delete a ref or files on your own.
    - Inside herdr it opens the checkout as a child of the repo's workspace. If it reports that herdr could not open it, pass on the printed command. Orca is not handled, so in Orca tell the user the checkout is not in its sidebar yet.
 6. Attach the context, following the `Next:` line.
-   - When this session runs in the attached checkout (for example after picking Restore from a `ctx-start` prompt), rerun `~/.config/z-agent/.code/bin/ctx-start --session <conversation ID>` and finish Session Start from its output.
+   - When this session runs in the attached checkout (for example after picking Restore from a `ctx-start` prompt), rerun `~/.config/z-agent/bin/ctx-start --session <conversation ID>` and finish Session Start from its output.
    - Otherwise tell the user to start a session in that checkout, or in the dir-mode directory with `--topic <name>` for a topic.
