@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Periodic multi-repo git synchronization CLI.
+
+Usage
+  z-sync add <path> [--remote R] [--branch B] [--mode M] [--push|--no-push]
+             [--interval D] [--adaptive|--no-adaptive] [--yes]
+  z-sync edit <path> [--remote R] [--branch B] [--mode M] [--push|--no-push]
+              [--interval D] [--adaptive|--no-adaptive]
+  z-sync remove <path> [--remote R] [--branch B]
+  z-sync status [--json]
+  z-sync run [--all | <path>...]
+  z-sync resume <path> [--remote R] [--branch B]
+  z-sync config [--show] [--tick D] [--max-per-tick N] [--max-parallel N]
+                [--max-parallel-per-host N] [--default-mode M] [--default-interval D]
+                [--adaptive-backoff on|off] [--backoff-threshold N] [--max-interval D]
+                [--error-max-backoff D] [--command-timeout N]
+                [--notify-desktop on|off] [--notify-cmd JSON|none]
+                [--ai-resolver JSON|none]
+  z-sync timer (install|uninstall|status) [--platform auto|systemd|launchd|taskscheduler|cron] [--dry-run]
+  z-sync merge-driver-handoff <base> <current> <other>
+  z-sync install-merge-driver <path>
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+import _ctx_sync  # noqa: E402
+import _ctx_sync_timer  # noqa: E402
+
+
+def _die(msg):
+    sys.stderr.write("z-sync: %s\n" % msg)
+    sys.exit(1)
+
+
+def _detect_remote_branch(repo, remote_arg, branch_arg):
+    rp = _ctx_compat.canon_path(repo)
+    if not os.path.isdir(rp) or not _ctx_sync.git_dirs(rp)[0]:
+        _die("%s is not a git repository." % repo)
+    remote = remote_arg
+    if not remote:
+        rc, out, _ = _ctx_sync.run_git(rp, ["remote"], timeout=10)
+        remotes = [r.strip() for r in out.splitlines() if r.strip()] if rc == 0 else []
+        if not remotes:
+            _die("%s has no git remotes configured." % repo)
+        remote = "origin" if "origin" in remotes else remotes[0]
+    branch = branch_arg
+    if not branch:
+        rc, out, _ = _ctx_sync.run_git(rp, ["symbolic-ref", "--short", "HEAD"], timeout=10)
+        if rc == 0 and out.strip():
+            branch = out.strip()
+        else:
+            rc2, out2, _ = _ctx_sync.run_git(rp, ["symbolic-ref", "--short", "refs/remotes/%s/HEAD" % remote], timeout=10)
+            if rc2 == 0 and out2.strip().startswith(remote + "/"):
+                branch = out2.strip()[len(remote) + 1:]
+            else:
+                branch = "main"
+    rc_u, url_out, _ = _ctx_sync.run_git(rp, ["remote", "get-url", remote], timeout=10)
+    if rc_u != 0 or not url_out.strip():
+        _die("remote %r does not exist in %s." % (remote, repo))
+    return rp, remote, branch, url_out.strip()
+
+
+def _parse_on_off(val, flag):
+    v = val.strip().lower()
+    if v in ("on", "true", "1", "yes"):
+        return True
+    if v in ("off", "false", "0", "no"):
+        return False
+    _die("%s expects on or off (got %r)." % (flag, val))
+
+
+def _parse_json_or_none(val, flag):
+    if val.strip().lower() in ("none", "null", "off", ""):
+        return None
+    try:
+        return json.loads(val)
+    except ValueError as e:
+        _die("%s expects valid JSON or 'none': %s" % (flag, e))
+
+
+def _confirm_push(remote, url, branch):
+    if not sys.stdin.isatty():
+        return True
+    sys.stdout.write("Enable automatic push to %s (%s) branch %s? [y/N] " % (remote, url, branch))
+    sys.stdout.flush()
+    ans = sys.stdin.readline().strip().lower()
+    return ans in ("y", "yes")
+
+
+def cmd_add(args):
+    cfg = _ctx_sync.load_config()
+    rp, remote, branch, url = _detect_remote_branch(args.path, args.remote, args.branch)
+    key = _ctx_sync.repo_key(rp, remote, branch)
+    for item in cfg["repos"]:
+        if _ctx_sync.repo_key(item["path"], item["remote"], item["branch"]) == key:
+            _die("already tracked: %s (%s/%s). Use 'z-sync edit' to update it." % (item["path"], remote, branch))
+    push_val = None
+    if args.push:
+        if not args.yes and not _confirm_push(remote, url, branch):
+            print("Cancelled.")
+            return 1
+        push_val = True
+    elif args.no_push:
+        push_val = False
+
+    entry = {"path": _ctx_compat.short_path(rp), "remote": remote, "branch": branch}
+    if args.mode is not None:
+        entry["mode"] = args.mode
+    if push_val is not None:
+        entry["push"] = push_val
+    if args.interval is not None:
+        entry["interval"] = args.interval
+    if args.adaptive:
+        entry["adaptive_backoff"] = True
+    elif args.no_adaptive:
+        entry["adaptive_backoff"] = False
+    cfg["repos"].append(entry)
+    try:
+        _ctx_sync.save_config(cfg)
+    except ValueError as e:
+        _die(str(e))
+    eff = _ctx_sync.effective(cfg, entry)
+    print(
+        "added %s (%s/%s, mode=%s, push=%s, interval=%s)"
+        % (entry["path"], remote, branch, eff["mode"], "on" if eff["push"] else "off", _ctx_sync.format_duration(eff["interval_sec"]))
+    )
+    if eff["push"]:
+        print("  push target: %s" % url)
+    return 0
+
+
+def cmd_edit(args):
+    cfg = _ctx_sync.load_config()
+    target_pk = _ctx_compat.path_key(args.path)
+    matches = [
+        item for item in cfg["repos"]
+        if _ctx_compat.path_key(item["path"]) == target_pk
+        and (args.remote is None or item["remote"] == args.remote)
+        and (args.branch is None or item["branch"] == args.branch)
+    ]
+    if not matches:
+        _die("no tracked entry matches %s." % args.path)
+    if len(matches) > 1:
+        _die("multiple entries match %s; pass --remote and/or --branch." % args.path)
+    item = matches[0]
+    if args.mode is not None:
+        item["mode"] = args.mode
+    if args.push:
+        rp = _ctx_compat.canon_path(item["path"])
+        _, url_out, _ = _ctx_sync.run_git(rp, ["remote", "get-url", item["remote"]], timeout=10)
+        if not args.yes and not _confirm_push(item["remote"], url_out.strip(), item["branch"]):
+            print("Cancelled.")
+            return 1
+        item["push"] = True
+    elif args.no_push:
+        item["push"] = False
+    if args.interval is not None:
+        item["interval"] = args.interval
+    if args.adaptive:
+        item["adaptive_backoff"] = True
+    elif args.no_adaptive:
+        item["adaptive_backoff"] = False
+    try:
+        _ctx_sync.save_config(cfg)
+    except ValueError as e:
+        _die(str(e))
+    eff = _ctx_sync.effective(cfg, item)
+    print(
+        "updated %s (%s/%s, mode=%s, push=%s, interval=%s)"
+        % (item["path"], item["remote"], item["branch"], eff["mode"], "on" if eff["push"] else "off", _ctx_sync.format_duration(eff["interval_sec"]))
+    )
+    return 0
+
+
+def cmd_remove(args):
+    cfg = _ctx_sync.load_config()
+    target_pk = _ctx_compat.path_key(args.path)
+    kept, removed = [], []
+    for item in cfg["repos"]:
+        hit = (
+            _ctx_compat.path_key(item["path"]) == target_pk
+            and (args.remote is None or item["remote"] == args.remote)
+            and (args.branch is None or item["branch"] == args.branch)
+        )
+        (removed if hit else kept).append(item)
+    if not removed:
+        _die("no tracked entry matches %s." % args.path)
+    cfg["repos"] = kept
+    _ctx_sync.save_config(cfg)
+    rem_keys = {_ctx_sync.repo_key(i["path"], i["remote"], i["branch"]) for i in removed}
+    if os.path.isfile(_ctx_sync.state_path()):
+        def _drop(data):
+            for k in rem_keys:
+                data["repos"].pop(k, None)
+        _ctx_sync.update_state(_drop)
+    for item in removed:
+        print("removed %s (%s/%s)" % (item["path"], item["remote"], item["branch"]))
+    return 0
+
+
+def cmd_status(args):
+    cfg = _ctx_sync.load_config()
+    state = _ctx_sync.load_state()
+    smap = state.get("repos") or {}
+    rows = []
+    for entry in cfg["repos"]:
+        k = _ctx_sync.repo_key(entry["path"], entry["remote"], entry["branch"])
+        eff = _ctx_sync.effective(cfg, entry)
+        st = smap.get(k) or {}
+        rows.append({
+            "path": entry["path"],
+            "remote": entry["remote"],
+            "branch": entry["branch"],
+            "mode": eff["mode"],
+            "push": eff["push"],
+            "interval": _ctx_sync.format_duration(st.get("current_interval") or eff["interval_sec"]),
+            "status": st.get("status", "pending"),
+            "reason": st.get("reason", ""),
+            "sticky_conflict": bool(st.get("sticky_conflict")),
+            "conflict_files": st.get("conflict_files") or [],
+            "backup_ref": st.get("backup_ref", ""),
+            "last_check": _ctx_sync.fmt_iso(st.get("last_check")),
+            "next_due": _ctx_sync.fmt_iso(st.get("next_due")),
+            "consecutive_errors": int(st.get("consecutive_errors") or 0),
+        })
+    if args.json:
+        print(json.dumps({"config": _ctx_compat.short_path(_ctx_sync.config_path()), "repos": rows}, indent=2))
+        return 0
+    if not rows:
+        print("No repositories configured. Run 'z-sync add <path>' or use /z-sync.")
+        return 0
+    for r in rows:
+        extra = []
+        if r["reason"]:
+            extra.append(r["reason"])
+        if r["sticky_conflict"]:
+            extra.append("sticky")
+        if r["push"]:
+            extra.append("push")
+        tag = " [%s]" % ", ".join(extra) if extra else ""
+        print(
+            "%-13s %-6s %s (%s/%s)  every %s  last=%s  next=%s%s"
+            % (r["status"], r["mode"], r["path"], r["remote"], r["branch"], r["interval"], r["last_check"], r["next_due"], tag)
+        )
+        if r["conflict_files"]:
+            print("  conflicts: %s" % ", ".join(r["conflict_files"]))
+            print("  backup   : %s" % (r["backup_ref"] or "-"))
+            print("  resolve  : git -C %s rebase %s/%s" % (r["path"], r["remote"], r["branch"]))
+    return 0
+
+
+def cmd_run(args):
+    try:
+        cfg = _ctx_sync.load_config()
+    except (OSError, ValueError) as e:
+        _die(str(e))
+    results, note = _ctx_sync.run_sync(cfg, run_all=args.all, filter_paths=args.paths)
+    if note == "already-running":
+        print("z-sync: another run is already in progress; skipped.")
+        return 0
+    for st in results:
+        reason = " (%s)" % st["reason"] if st.get("reason") else ""
+        print("%s %s/%s: %s%s" % (st["path"], st["remote"], st["branch"], st["status"], reason))
+    return 0
+
+
+def cmd_resume(args):
+    cfg = _ctx_sync.load_config()
+    target_pk = _ctx_compat.path_key(args.path)
+    matches = [
+        item for item in cfg["repos"]
+        if _ctx_compat.path_key(item["path"]) == target_pk
+        and (args.remote is None or item["remote"] == args.remote)
+        and (args.branch is None or item["branch"] == args.branch)
+    ]
+    if not matches:
+        _die("no tracked entry matches %s." % args.path)
+    keys = {_ctx_sync.repo_key(i["path"], i["remote"], i["branch"]) for i in matches}
+    now = _ctx_sync.now_ts()
+
+    def _clear(data):
+        count = 0
+        for k in keys:
+            st = data["repos"].get(k)
+            if st is not None:
+                st["sticky_conflict"] = False
+                st["conflict_files"] = []
+                st.pop("conflict_local", None)
+                st.pop("conflict_remote", None)
+                st["consecutive_errors"] = 0
+                st["next_due"] = now
+                st["alert_key"] = ""
+                if st.get("status") == "conflict":
+                    st["status"] = "pending"
+                    st["reason"] = "resumed"
+                count += 1
+        return count
+
+    n = _ctx_sync.update_state(_clear)
+    print("resumed %d entry(s); run 'z-sync run' to sync now." % n)
+    return 0
+
+
+def cmd_config(args):
+    cfg = _ctx_sync.load_config()
+    changed = False
+    if args.tick is not None:
+        cfg["tick"] = args.tick
+        changed = True
+    if args.max_per_tick is not None:
+        cfg["max_per_tick"] = args.max_per_tick
+        changed = True
+    if args.max_parallel is not None:
+        cfg["max_parallel"] = args.max_parallel
+        changed = True
+    if args.max_parallel_per_host is not None:
+        cfg["max_parallel_per_host"] = args.max_parallel_per_host
+        changed = True
+    if args.default_mode is not None:
+        cfg["defaults"]["mode"] = args.default_mode
+        changed = True
+    if args.default_interval is not None:
+        cfg["defaults"]["interval"] = args.default_interval
+        changed = True
+    if args.adaptive_backoff is not None:
+        cfg["defaults"]["adaptive_backoff"] = _parse_on_off(args.adaptive_backoff, "--adaptive-backoff")
+        changed = True
+    if args.backoff_threshold is not None:
+        cfg["defaults"]["backoff_threshold"] = args.backoff_threshold
+        changed = True
+    if args.max_interval is not None:
+        cfg["defaults"]["max_interval"] = args.max_interval
+        changed = True
+    if args.error_max_backoff is not None:
+        cfg["error_max_backoff"] = args.error_max_backoff
+        changed = True
+    if args.command_timeout is not None:
+        cfg["command_timeout"] = args.command_timeout
+        changed = True
+    if args.notify_desktop is not None:
+        cfg["notify_desktop"] = _parse_on_off(args.notify_desktop, "--notify-desktop")
+        changed = True
+    if args.notify_cmd is not None:
+        cfg["notify_cmd"] = _parse_json_or_none(args.notify_cmd, "--notify-cmd")
+        changed = True
+    if args.ai_resolver is not None:
+        cfg["ai_resolver"] = _parse_json_or_none(args.ai_resolver, "--ai-resolver")
+        changed = True
+    if changed:
+        try:
+            cfg = _ctx_sync.save_config(cfg)
+        except ValueError as e:
+            _die(str(e))
+        print("saved %s" % _ctx_compat.short_path(_ctx_sync.config_path()))
+    else:
+        print(json.dumps(cfg, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_timer(args):
+    cfg = _ctx_sync.load_config()
+    tick_sec = _ctx_sync.parse_duration(cfg["tick"], "tick")
+    if args.action == "install":
+        return _ctx_sync_timer.install(tick_sec, plat=args.platform, dry_run=args.dry_run)
+    if args.action == "uninstall":
+        return _ctx_sync_timer.uninstall(plat=args.platform, dry_run=args.dry_run)
+    return _ctx_sync_timer.status(tick_sec, plat=args.platform)
+
+
+def cmd_merge_driver(args):
+    return _ctx_sync.merge_driver_handoff(args.base, args.current, args.other)
+
+
+def cmd_install_merge_driver(args):
+    try:
+        attr = _ctx_sync.install_merge_driver(args.path, os.path.realpath(__file__))
+    except (ValueError, RuntimeError) as e:
+        _die(str(e))
+    print("installed HANDOFF.md merge driver (%s)" % _ctx_compat.short_path(attr))
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="z-sync", description="Periodic multi-repo git synchronization.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    pa = sub.add_parser("add", help="Add a repository to sync.json")
+    pa.add_argument("path")
+    pa.add_argument("--remote")
+    pa.add_argument("--branch")
+    pa.add_argument("--mode", choices=_ctx_sync.MODES)
+    pg = pa.add_mutually_exclusive_group()
+    pg.add_argument("--push", action="store_true")
+    pg.add_argument("--no-push", action="store_true")
+    pa.add_argument("--interval")
+    ag = pa.add_mutually_exclusive_group()
+    ag.add_argument("--adaptive", action="store_true")
+    ag.add_argument("--no-adaptive", action="store_true")
+    pa.add_argument("--yes", action="store_true")
+    pa.set_defaults(func=cmd_add)
+
+    pe = sub.add_parser("edit", help="Edit a tracked repository entry")
+    pe.add_argument("path")
+    pe.add_argument("--remote")
+    pe.add_argument("--branch")
+    pe.add_argument("--mode", choices=_ctx_sync.MODES)
+    epg = pe.add_mutually_exclusive_group()
+    epg.add_argument("--push", action="store_true")
+    epg.add_argument("--no-push", action="store_true")
+    pe.add_argument("--interval")
+    eag = pe.add_mutually_exclusive_group()
+    eag.add_argument("--adaptive", action="store_true")
+    eag.add_argument("--no-adaptive", action="store_true")
+    pe.add_argument("--yes", action="store_true")
+    pe.set_defaults(func=cmd_edit)
+
+    prm = sub.add_parser("remove", help="Remove a repository from sync.json")
+    prm.add_argument("path")
+    prm.add_argument("--remote")
+    prm.add_argument("--branch")
+    prm.set_defaults(func=cmd_remove)
+
+    ps = sub.add_parser("status", help="Show sync status for tracked repositories")
+    ps.add_argument("--json", action="store_true")
+    ps.set_defaults(func=cmd_status)
+
+    pr = sub.add_parser("run", help="Sync due repositories (or --all / specific paths)")
+    pr.add_argument("--all", action="store_true")
+    pr.add_argument("paths", nargs="*")
+    pr.set_defaults(func=cmd_run)
+
+    prs = sub.add_parser("resume", help="Clear sticky conflict and re-queue a repository")
+    prs.add_argument("path")
+    prs.add_argument("--remote")
+    prs.add_argument("--branch")
+    prs.set_defaults(func=cmd_resume)
+
+    pc = sub.add_parser("config", help="View or update global sync settings")
+    pc.add_argument("--show", action="store_true")
+    pc.add_argument("--tick")
+    pc.add_argument("--max-per-tick", type=int)
+    pc.add_argument("--max-parallel", type=int)
+    pc.add_argument("--max-parallel-per-host", type=int)
+    pc.add_argument("--default-mode", choices=_ctx_sync.MODES)
+    pc.add_argument("--default-interval")
+    pc.add_argument("--adaptive-backoff")
+    pc.add_argument("--backoff-threshold", type=int)
+    pc.add_argument("--max-interval")
+    pc.add_argument("--error-max-backoff")
+    pc.add_argument("--command-timeout", type=int)
+    pc.add_argument("--notify-desktop")
+    pc.add_argument("--notify-cmd")
+    pc.add_argument("--ai-resolver")
+    pc.set_defaults(func=cmd_config)
+
+    pt = sub.add_parser("timer", help="Install, uninstall, or inspect the OS timer")
+    pt.add_argument("action", choices=("install", "uninstall", "status"))
+    pt.add_argument("--platform", default="auto", choices=("auto",) + _ctx_sync_timer.PLATFORMS)
+    pt.add_argument("--dry-run", action="store_true")
+    pt.set_defaults(func=cmd_timer)
+
+    pm = sub.add_parser("merge-driver-handoff", help="Git merge driver for HANDOFF.md frontmatter")
+    pm.add_argument("base")
+    pm.add_argument("current")
+    pm.add_argument("other")
+    pm.set_defaults(func=cmd_merge_driver)
+
+    pi = sub.add_parser("install-merge-driver", help="Configure HANDOFF.md merge driver in a repo")
+    pi.add_argument("path")
+    pi.set_defaults(func=cmd_install_merge_driver)
+    return p
+
+
+def main(argv=None):
+    _ctx_compat.ensure_utf8_stdio()
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
