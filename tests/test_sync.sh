@@ -514,5 +514,22 @@ assert_contains "$out" '"id": "agy"' "detect-ai lists agy"
 assert_contains "$out" '"id": "claude"' "detect-ai lists claude"
 assert_contains "$out" '"id": "codex"' "detect-ai lists verified codex CLI"
 
+# AI_CANDIDATES and current-session prioritization (AI_CANDIDATES does not activate pick_ai_resolver)
+cat > "$S/sync.d/cand.py" <<'PY'
+AI_CANDIDATES = [lambda: {"id": "corp-ai", "name": "Corp AI", "cmd": ["/opt/corp-ai", "-p", "{prompt}"], "timeout": 300}]
+PY
+out_cur="$(CLAUDE_CODE_SESSION_ID=c-1 PATH="$S/aibin" "$PY_BIN" "$ZSYNC" detect-ai --json)"
+first_id="$(printf '%s' "$out_cur" | "$PY_BIN" -c 'import json, sys; d=json.load(sys.stdin)["detected"]; print(d[0]["id"], d[0]["current"])')"
+assert_eq "$first_id" "claude True" "detect-ai sorts current session tool first"
+assert_contains "$out_cur" '"id": "corp-ai"' "detect-ai lists AI_CANDIDATES"
+rm -f "$S/sync.d/custom.py"
+"$PY_BIN" - "$REPO" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "bin"))
+import _ctx_sync
+assert _ctx_sync.pick_ai_resolver({"ai_resolver": None}, "/tmp", "main", ["f.txt"]) is None
+PY
+assert_eq "$?" "0" "AI_CANDIDATES alone does not activate pick_ai_resolver"
+
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

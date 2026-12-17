@@ -394,7 +394,8 @@ def cmd_detect_ai(args):
         print("No supported headless AI CLI detected (checked sync.d, agy, claude, codex).")
         return 0
     for item in found:
-        print("%-24s  %s  (%s)" % (item["name"], item["path"], item["source"]))
+        tag = " [current]" if item.get("current") else ""
+        print("%-24s  %s  (%s)%s" % (item["name"], item["path"], item["source"], tag))
     return 0
 
 

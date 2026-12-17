@@ -518,7 +518,7 @@ def schedule_next(cfg, eff, st, now, changed, status):
     st["next_due"] = now + delay
 
 
-def _load_ext_resolvers():
+def _load_ext_attr(attr_name):
     d = ext_dir()
     if not os.path.isdir(d):
         return []
@@ -534,12 +534,26 @@ def _load_ext_resolvers():
             if spec and spec.loader:
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
-                for fn in getattr(mod, "AI_RESOLVERS", ()):
+                for fn in getattr(mod, attr_name, ()):
                     if callable(fn):
                         fns.append(fn)
         except Exception as e:
             log_line("ext error %s: %s" % (name, e))
     return fns
+
+
+def _load_ext_resolvers():
+    return _load_ext_attr("AI_RESOLVERS")
+
+
+def _current_tool_id():
+    if os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return "claude"
+    if os.environ.get("CODEX_THREAD_ID"):
+        return "codex"
+    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy"
+    return ""
 
 
 def pick_ai_resolver(eff, repo, branch, conflict_files):
@@ -571,12 +585,14 @@ def detect_ai_clis():
     """
     found = []
     seen_cmds = set()
+    cur_tool = _current_tool_id()
 
-    def _add(cid, name, bin_path, cmd, source="builtin", timeout=300):
+    def _add(cid, name, bin_path, cmd, source="builtin", timeout=300, current=False, tool=""):
         key = tuple(cmd)
         if key in seen_cmds:
             return
         seen_cmds.add(key)
+        is_cur = bool(current) or (bool(cur_tool) and (cid == cur_tool or tool == cur_tool))
         found.append({
             "id": cid,
             "name": name,
@@ -584,7 +600,27 @@ def detect_ai_clis():
             "cmd": list(cmd),
             "timeout": int(timeout),
             "source": source,
+            "current": is_cur,
         })
+
+    for fn in _load_ext_attr("AI_CANDIDATES"):
+        try:
+            res = fn()
+            if isinstance(res, dict) and res.get("cmd"):
+                val = validate_resolver(res, "sync.d candidate")
+                label = os.path.basename(val["cmd"][0])
+                _add(
+                    str(res.get("id") or ("ext-" + label)),
+                    str(res.get("name") or ("Extension (%s)" % label)),
+                    val["cmd"][0],
+                    val["cmd"],
+                    source="sync.d",
+                    timeout=val["timeout"],
+                    current=bool(res.get("current", False)),
+                    tool=str(res.get("tool") or ""),
+                )
+        except Exception as e:
+            log_line("ext candidate error: %s" % e)
 
     for fn in _load_ext_resolvers():
         try:
@@ -608,6 +644,7 @@ def detect_ai_clis():
     if codex and _is_codex_cli(codex):
         _add("codex", "Codex CLI (codex)", codex, [codex, "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"])
 
+    found.sort(key=lambda item: (0 if item["current"] else 1, 0 if item["source"] == "sync.d" else 1))
     return found
 
 

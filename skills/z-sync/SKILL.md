@@ -42,7 +42,7 @@ Ask what the user wants to do first:
 Actions to offer:
 1. Show status (`z-sync status`)
 2. Add a repository (`z-sync add`)
-3. Set up AI conflict resolver — include this top-level option **only** when `ai_resolver` in `sync.json` is `null` (and no `sync.d/*.py` resolver is configured)
+3. Set up AI conflict resolver — include this top-level option **only** when `ai_resolver` in `sync.json` is `null`
 4. Edit a tracked repository (`z-sync edit`)
 5. Remove a tracked repository (`z-sync remove`)
 6. Resume a paused conflict (`z-sync resume`) — only when at least one entry has `sticky_conflict: true`
@@ -91,7 +91,7 @@ Ask one step at a time:
 
    This checks `~/.config/z-agent/sync.d/*.py`, `agy`, `claude`, and `codex` (verifying `codex exec --help` so unrelated binaries named `codex` are skipped).
 2. Ask which AI CLI to connect:
-   - If one or more CLIs are detected: list each candidate (`<name> — <path>`) with the first marked `(Recommended)`. Explain in one line that it runs non-interactively with auto-approved permissions **only inside a temporary detached worktree** when a rebase hits a conflict, and relies on `Other` for a custom command.
+   - If one or more CLIs are detected: list each candidate (`<name> — <path>`, appending `(current)` when `"current": true`) with the first marked `(Recommended)` (the currently running tool is already sorted first). Explain in one line that it runs non-interactively with auto-approved permissions **only inside a temporary detached worktree** when a rebase hits a conflict, and relies on `Other` for a custom command.
    - If **none** are detected: tell the user none were found on `PATH` and ask them in plain text to enter a custom command argv JSON (for example `["/path/to/cli", "-p", "--dangerously-skip-permissions", "{prompt}"]`), install a `~/.config/z-agent/sync.d/*.py` extension, or cancel.
 3. Once the user picks an option:
    - Show the exact JSON object `{"cmd": [...], "timeout": 300}` that will be saved to `~/.config/z-agent/sync.json`.
