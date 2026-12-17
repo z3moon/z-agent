@@ -13,7 +13,7 @@ When the first line of the `ctx-start` output is a choice prompt, `ctx-start` ha
 - `ctx-start: confirm switching topic` occurs when this session is already bound to another topic. Report the current topic, the requested topic, and any uncommitted changes listed, then ask Yes or No.
 - `ctx-start: confirm starting fresh` occurs when an unlinked worktree has no same-name context but an archived context matches its path or branch. Report the archived context, then ask Yes or No, or offer the listed options in order when the output lists Restore.
 
-Ask using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`), or a numbered list if none is available, and wait for the answer.
+Ask using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`, each requiring at least two options), or a numbered list if none is available, and wait for the answer.
 Once the user answers, run the command from the `Next:` line (substituting the chosen `<topic>`) or the chosen option's command.
 For the option that archives the existing context, follow the `/z-ctx-archive` procedure, judging merged status against the existing context's branch rather than the current HEAD (ask the user if unsure).
 For `ctx-start: confirm switching topic`, if the user chooses Yes, commit uncommitted changes in the old topic first using the shown `ctx-save` command (when dirty) and then run the `--rebind` command; if No, keep the current topic and run nothing.

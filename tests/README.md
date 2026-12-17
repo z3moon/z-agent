@@ -86,6 +86,6 @@ tests/compare_bin.sh <baseline-rev>
 | `test_precommit.sh` | `.githooks/pre-commit` 5MB commit guard on unusual filenames and `ctx-save` |
 | `test_i18n_parsers.sh` | English canonical and legacy Korean alias parser compatibility, plus English templates and hook messages |
 | `test_public_strings.sh` | Scan tracked files for private or internal-only strings before public release |
-| `test_docs.sh` | Verify relative Markdown links and heading anchors, subdirectory `README.md` file coverage, template directory cleanliness, English-only public docs, and Mermaid fences |
+| `test_docs.sh` | Verify relative Markdown links and heading anchors, subdirectory `README.md` file coverage, template directory cleanliness, English-only public docs, Mermaid fences, and multiple-choice prompt minimums |
 
 See [README.md](../README.md) for the project overview and [AGENTS.md](../AGENTS.md#scripts) for the full script specification.

@@ -21,7 +21,7 @@ The user chose to enable agent-context in this directory. Enabling happens once 
 
 ## Steps
 
-1. If this session is already bound to a different topic `<old>` than the requested `<topic>` (`main` if omitted; names that normalize to `<old>`, such as `t/nodelete` for `t-nodelete`, are the same topic), confirm before creating or switching topics. Ask the user Yes or No using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`), stating `<old>` and `<topic>`.
+1. If this session is already bound to a different topic `<old>` than the requested `<topic>` (`main` if omitted; names that normalize to `<old>`, such as `t/nodelete` for `t-nodelete`, are the same topic), confirm before creating or switching topics. Ask the user Yes or No using a multiple-choice question tool (Antigravity `ask_question`, Claude Code `AskUserQuestion`, Codex `request_user_input`, each requiring at least two options), stating `<old>` and `<topic>`.
    - If No, stop without running `ctx-init` or `ctx-start`.
    - If Yes, save any uncommitted changes in `<old>` first (`~/.config/z-agent/bin/ctx-save --topic <old> "<summary>"`), then continue from step 2 and pass `--rebind` in step 4.
 2. Enable dir mode. Omit `--topic` if no name was given.

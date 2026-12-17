@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check public documentation links, heading anchors, subdirectory README coverage,
-# template cleanliness, English-only prose, and Mermaid fences.
+# template cleanliness, English-only prose, Mermaid fences, and prompt minimums.
 #
 # Usage  tests/test_docs.sh
 set -u
@@ -43,11 +43,15 @@ def strip_fences(text):
         m = re.match(r"^\s*(`{3,}|~{3,})", line)
         if m:
             tok = m.group(1)
+            rest = line[m.end():]
             if fence is None:
-                fence = tok[0] * len(tok)
+                if tok[0] == "`" and "`" in rest:
+                    out.append(line)
+                    continue
+                fence = tok
                 out.append("")
                 continue
-            elif tok[0] == fence[0] and len(tok) >= len(fence):
+            elif tok[0] == fence[0] and len(tok) >= len(fence) and not rest.strip():
                 fence = None
                 out.append("")
                 continue
@@ -247,7 +251,8 @@ for top in ("prompts", "skills"):
     base = os.path.join(repo, top)
     if not os.path.isdir(base):
         continue
-    for dirpath, _, filenames in os.walk(base):
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
         for fn in sorted(filenames):
             if fn.endswith((".md", ".sh")):
                 rel = os.path.relpath(os.path.join(dirpath, fn), repo)
@@ -323,6 +328,120 @@ if [ $rc -eq 0 ]; then
   ok "README.md Mermaid blocks are valid ($out)"
 else
   bad "README.md Mermaid check failed:"$'\n'"$out"
+fi
+
+# 6. Docs naming multiple-choice question tools state the two-option minimum and avoid lone Option 1 blocks.
+check_prompt_options() {
+  python3 - "$1" <<'PY'
+import os, re, sys
+
+root = os.path.realpath(sys.argv[1])
+docs = []
+for fn in ("README.md", "SETUP.md", "AGENTS.md"):
+    if os.path.isfile(os.path.join(root, fn)):
+        docs.append(fn)
+for top in ("prompts", "rules", "skills"):
+    base = os.path.join(root, top)
+    if not os.path.isdir(base):
+        continue
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
+        for fn in sorted(filenames):
+            if fn.endswith(".md"):
+                docs.append(os.path.relpath(os.path.join(dirpath, fn), root))
+
+def strip_fences(text):
+    out = []
+    fence = None
+    for line in text.splitlines():
+        m = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if m:
+            tok = m.group(1)
+            rest = line[m.end():]
+            if fence is None:
+                if tok[0] == "`" and "`" in rest:
+                    out.append(line)
+                    continue
+                fence = tok
+                out.append("")
+                continue
+            elif tok[0] == fence[0] and len(tok) >= len(fence) and not rest.strip():
+                fence = None
+                out.append("")
+                continue
+        out.append("" if fence is not None else line)
+    return "\n".join(out)
+
+tool_rx = re.compile(r"\b(?:ask_question|AskUserQuestion|request_user_input)\b")
+min_rx = re.compile(r"\b(?:at least two options|two or more options|at least 2 options|2 or more options)\b", re.I)
+opt1_rx = re.compile(r"\bOption 1\b")
+opt2_rx = re.compile(r"\bOption 2\b")
+opt1_item_rx = re.compile(r"^[ ]*(?:[-*+]|\d+\.)\s+Option 1\b")
+heading_rx = re.compile(r"^#{1,6}\s")
+item_rx = re.compile(r"^([ ]*)(?:[-*+]|\d+\.)\s")
+
+checked = 0
+errors = []
+for rel in docs:
+    with open(os.path.join(root, rel), encoding="utf-8") as f:
+        body = strip_fences(f.read())
+    if not tool_rx.search(body):
+        continue
+    checked += 1
+    if not min_rx.search(body):
+        errors.append(f"{rel}: mentions a multiple-choice question tool without stating the two-option minimum")
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        if not opt1_rx.search(line):
+            continue
+        if opt2_rx.search(line):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        is_opt1_item = bool(opt1_item_rx.match(line))
+        found = False
+        for nxt in lines[i + 1:]:
+            if not nxt.strip() or heading_rx.match(nxt) or opt1_rx.search(nxt):
+                break
+            m = item_rx.match(nxt)
+            if m and (len(m.group(1)) < indent if is_opt1_item else len(m.group(1)) <= indent):
+                break
+            if opt2_rx.search(nxt):
+                found = True
+                break
+        if not found:
+            errors.append(f"{rel}:{i + 1}: Option 1 without matching Option 2 in the same prompt")
+
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+print(f"checked {checked} prompt-tool docs")
+PY
+}
+
+mkdir -p "$S/prompts_bad/skills/a" "$S/prompts_bad/skills/b" "$S/prompts_bad/skills/c" "$S/prompts_bad/skills/d" "$S/prompts_bad/skills/e" "$S/prompts_bad/skills/f"
+printf 'Use `ask_question` to pick.\n' > "$S/prompts_bad/skills/a/SKILL.md"
+printf 'Use `ask_question` (at least two options).\n1. First:\n   - Option 1: only\n2. Second:\n   - Option 2: wrong block\n' > "$S/prompts_bad/skills/b/SKILL.md"
+printf '```text\nask_question\n- Option 1: fenced\n```\n' > "$S/prompts_bad/skills/c/SKILL.md"
+printf 'Use `ask_question` (at least two options).\n- Option 1: one\n- Option 2: two\nPick Option 1 or Option 2 inline.\n' > "$S/prompts_bad/skills/d/SKILL.md"
+printf 'Use `ask_question` (at least two options).\n- Option 1: first\n- Option 1: second\n- Option 2: for second\n' > "$S/prompts_bad/skills/e/SKILL.md"
+printf '```inline```\nUse `ask_question` without minimum.\n' > "$S/prompts_bad/skills/f/SKILL.md"
+out=$(check_prompt_options "$S/prompts_bad" 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -q 'skills/a/SKILL.md:.*two-option minimum' <<<"$out" \
+   && grep -q 'skills/b/SKILL.md:3: Option 1 without matching Option 2' <<<"$out" \
+   && grep -q 'skills/e/SKILL.md:2: Option 1 without matching Option 2' <<<"$out" \
+   && grep -q 'skills/f/SKILL.md:.*two-option minimum' <<<"$out" \
+   && ! grep -q 'skills/c/SKILL.md' <<<"$out" \
+   && ! grep -q 'skills/d/SKILL.md' <<<"$out"; then
+  ok "prompt-option checker self-check catches missing minimums and lone Option 1 blocks"
+else
+  bad "prompt-option checker self-check rc=$rc out=[$out]"
+fi
+
+out=$(check_prompt_options "$REPO" 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! grep -q '^checked 0 ' <<<"$out"; then
+  ok "multiple-choice prompt docs enforce the two-option minimum ($out)"
+else
+  bad "multiple-choice prompt doc check failed:"$'\n'"$out"
 fi
 
 echo "pass=$pass fail=$fail"
