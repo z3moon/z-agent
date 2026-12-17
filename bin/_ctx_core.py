@@ -420,6 +420,141 @@ def warn_standalone_remote(paths):
     )
 
 
+def _remove_quiet(path):
+    try:
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
+def _index_lock_matches_marker(index_lock, m_mtime):
+    try:
+        l_mtime = os.stat(index_lock).st_mtime
+    except OSError:
+        return False
+    return (m_mtime - 2.0) <= l_mtime <= (m_mtime + 60.0)
+
+
+def _read_marker_pid(marker):
+    try:
+        with open(marker, encoding="utf-8", errors="replace") as mf:
+            for line in mf:
+                if line.startswith("git_pid="):
+                    return int(line.split("=", 1)[1].strip())
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def recover_ctx_index_lock(git_dir, root, lock_wait=2.0):
+    """Recover a stale index.lock left by an interrupted marked git command.
+
+    Returns an error message if the recorded git process is still alive after lock_wait, else None.
+    """
+    marker = os.path.join(git_dir, "ctx-git.in-progress")
+    index_lock = os.path.join(git_dir, "index.lock")
+    if not os.path.exists(marker):
+        return None
+    try:
+        m_mtime = os.stat(marker).st_mtime
+    except OSError:
+        return None
+    git_pid = _read_marker_pid(marker)
+    if git_pid:
+        end = time.time() + lock_wait
+        while _ctx_compat.pid_alive(git_pid):
+            if time.time() >= end:
+                return "git process %d from a previous ctx commit is still running in %s. Retry shortly." % (git_pid, root)
+            time.sleep(0.1)
+    elif os.path.exists(index_lock):
+        end = time.time() + min(lock_wait, 0.5)
+        while os.path.exists(index_lock) and time.time() < end:
+            time.sleep(0.1)
+    if os.path.exists(index_lock) and _index_lock_matches_marker(index_lock, m_mtime):
+        if _remove_quiet(index_lock):
+            sys.stderr.write("ctx: removed stale index.lock from an interrupted ctx commit\n")
+    if git_pid:
+        _remove_quiet(os.path.join(git_dir, "next-index-%d.lock" % git_pid))
+    _remove_quiet(marker)
+    return None
+
+
+def wait_foreign_index_lock(git_dir, root, lock_wait=2.0):
+    """Wait briefly for an unmarked index.lock; return an error message if it remains."""
+    index_lock = os.path.join(git_dir, "index.lock")
+    if not os.path.exists(index_lock):
+        return None
+    end = time.time() + lock_wait
+    while os.path.exists(index_lock) and time.time() < end:
+        time.sleep(0.1)
+    if os.path.exists(index_lock):
+        return (
+            "%s exists (not from an interrupted ctx commit).\n"
+            "  Another git process may be running in %s. Wait for it to finish, or if no git process is running, remove the stale lock and retry:\n"
+            "    rm -f %s" % (index_lock, root, index_lock)
+        )
+    return None
+
+
+def run_git_marked(git_dir, root, args, check=True, env=None, capture=False, timeout=None):
+    """Run git while recording its PID in ctx-git.in-progress for stale index.lock recovery."""
+    marker = os.path.join(git_dir, "ctx-git.in-progress")
+    index_lock = os.path.join(git_dir, "index.lock")
+    cmd = ["git", "-C", root] + list(args)
+    with open(marker, "w", encoding="utf-8", newline="\n") as mf:
+        mf.write("parent=%d\n" % os.getpid())
+    popen_kw = {"env": env}
+    if capture:
+        popen_kw["stdout"] = subprocess.PIPE
+        popen_kw["stderr"] = subprocess.PIPE
+    if timeout is not None:
+        popen_kw.update(_ctx_compat.popen_group_kwargs())
+    try:
+        p = subprocess.Popen(cmd, **popen_kw)
+    except OSError:
+        _remove_quiet(marker)
+        raise
+    with open(marker, "w", encoding="utf-8", newline="\n") as mf:
+        mf.write("parent=%d\ngit_pid=%d\n" % (os.getpid(), p.pid))
+    m_mtime = os.stat(marker).st_mtime
+    out, err = b"", b""
+    try:
+        if capture:
+            out, err = p.communicate(timeout=timeout)
+        else:
+            p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _ctx_compat.terminate_tree(p)
+        if capture:
+            try:
+                out, err = p.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                out, err = b"", b""
+        if _index_lock_matches_marker(index_lock, m_mtime):
+            _remove_quiet(index_lock)
+        _remove_quiet(os.path.join(git_dir, "next-index-%d.lock" % p.pid))
+        _remove_quiet(marker)
+        raise
+    rc = p.returncode
+    # Clean up lock files left if our child git died abnormally.
+    if rc < 0 or (_ctx_compat.IS_WINDOWS and rc != 0 and os.path.exists(index_lock)):
+        if _index_lock_matches_marker(index_lock, m_mtime):
+            _remove_quiet(index_lock)
+        _remove_quiet(os.path.join(git_dir, "next-index-%d.lock" % p.pid))
+    _remove_quiet(marker)
+    if capture:
+        stdout = out.decode("utf-8", "replace")
+        stderr = err.decode("utf-8", "replace")
+        res = subprocess.CompletedProcess(cmd, rc, stdout, stderr)
+        if check and rc != 0:
+            raise subprocess.CalledProcessError(rc, cmd, output=stdout, stderr=stderr)
+        return res
+    if check and rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd)
+    return rc
+
+
 def git_commit_scoped(paths, scope, msg, extra_paths=()):
     """Stage and commit only scope (plus extra_paths) under .git/ctx.lock with literal pathspecs."""
     root = paths.data
@@ -432,8 +567,6 @@ def git_commit_scoped(paths, scope, msg, extra_paths=()):
     norm_scope = scope.replace("\\", "/")
     scopes = [":(literal)" + p.replace("\\", "/") for p in [norm_scope] + list(extra_paths)]
     git = ["git", "-C", root]
-    index_lock = os.path.join(git_dir, "index.lock")
-    marker = os.path.join(git_dir, "ctx-git.in-progress")
     try:
         lock_wait = float(os.environ.get("CTX_INDEX_LOCK_WAIT", "2"))
         if lock_wait < 0:
@@ -441,86 +574,8 @@ def git_commit_scoped(paths, scope, msg, extra_paths=()):
     except ValueError:
         lock_wait = 2.0
 
-    def remove_quiet(path):
-        try:
-            os.unlink(path)
-            return True
-        except OSError:
-            return False
-
-    def lock_matches_marker(m_mtime):
-        try:
-            l_mtime = os.stat(index_lock).st_mtime
-        except OSError:
-            return False
-        return (m_mtime - 2.0) <= l_mtime <= (m_mtime + 60.0)
-
-    def read_marker_pid():
-        try:
-            with open(marker, encoding="utf-8", errors="replace") as mf:
-                for line in mf:
-                    if line.startswith("git_pid="):
-                        return int(line.split("=", 1)[1].strip())
-        except (OSError, ValueError):
-            pass
-        return 0
-
-    def recover_ctx_lock():
-        if not os.path.exists(marker):
-            return
-        try:
-            m_mtime = os.stat(marker).st_mtime
-        except OSError:
-            return
-        git_pid = read_marker_pid()
-        if git_pid:
-            end = time.time() + lock_wait
-            while _ctx_compat.pid_alive(git_pid):
-                if time.time() >= end:
-                    die("git process %d from a previous ctx commit is still running in %s. Retry shortly." % (git_pid, root))
-                time.sleep(0.1)
-        elif os.path.exists(index_lock):
-            end = time.time() + min(lock_wait, 0.5)
-            while os.path.exists(index_lock) and time.time() < end:
-                time.sleep(0.1)
-        if os.path.exists(index_lock) and lock_matches_marker(m_mtime):
-            if remove_quiet(index_lock):
-                sys.stderr.write("ctx: removed stale index.lock from an interrupted ctx commit\n")
-        if git_pid:
-            remove_quiet(os.path.join(git_dir, "next-index-%d.lock" % git_pid))
-        remove_quiet(marker)
-
-    def wait_foreign_lock():
-        if not os.path.exists(index_lock):
-            return
-        end = time.time() + lock_wait
-        while os.path.exists(index_lock) and time.time() < end:
-            time.sleep(0.1)
-        if os.path.exists(index_lock):
-            die(
-                "%s exists (not from an interrupted ctx commit).\n"
-                "  Another git process may be running in %s. Wait for it to finish, or if no git process is running, remove the stale lock and retry:\n"
-                "    rm -f %s" % (index_lock, root, index_lock)
-            )
-
     def run_git_locked(args, check=True):
-        with open(marker, "w", encoding="utf-8", newline="\n") as mf:
-            mf.write("parent=%d\n" % os.getpid())
-        m_mtime = os.stat(marker).st_mtime
-        p = subprocess.Popen(git + args)
-        with open(marker, "w", encoding="utf-8", newline="\n") as mf:
-            mf.write("parent=%d\ngit_pid=%d\n" % (os.getpid(), p.pid))
-        m_mtime = os.stat(marker).st_mtime
-        rc = p.wait()
-        # Clean up lock files left if our child git died abnormally.
-        if rc < 0 or (_ctx_compat.IS_WINDOWS and rc != 0 and os.path.exists(index_lock)):
-            if lock_matches_marker(m_mtime):
-                remove_quiet(index_lock)
-            remove_quiet(os.path.join(git_dir, "next-index-%d.lock" % p.pid))
-        remove_quiet(marker)
-        if check and rc != 0:
-            raise subprocess.CalledProcessError(rc, git + args)
-        return rc
+        return run_git_marked(git_dir, root, args, check=check)
 
     lock_file = os.path.join(git_dir, "ctx.lock")
     try:
@@ -532,7 +587,9 @@ def git_commit_scoped(paths, scope, msg, extra_paths=()):
             % lock_file
         )
     try:
-        recover_ctx_lock()
+        err = recover_ctx_index_lock(git_dir, root, lock_wait=lock_wait)
+        if err:
+            die(err)
         st = subprocess.run(
             git + ["--no-optional-locks", "status", "--porcelain", "--"] + scopes,
             check=True, stdout=subprocess.PIPE, encoding="utf-8", errors="replace",
@@ -540,7 +597,9 @@ def git_commit_scoped(paths, scope, msg, extra_paths=()):
         if not st.strip():
             print("ctx-save: no changes (%s)" % norm_scope)
             return False
-        wait_foreign_lock()
+        err = wait_foreign_index_lock(git_dir, root, lock_wait=lock_wait)
+        if err:
+            die(err)
         committed = False
         try:
             run_git_locked(["add", "-A", "--"] + scopes)
