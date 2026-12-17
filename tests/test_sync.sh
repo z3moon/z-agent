@@ -531,5 +531,100 @@ assert _ctx_sync.pick_ai_resolver({"ai_resolver": None}, "/tmp", "main", ["f.txt
 PY
 assert_eq "$?" "0" "AI_CANDIDATES alone does not activate pick_ai_resolver"
 
+# sync.log tracing, idle suppression, stale reason clearing, error collapse, redaction, and trim
+LOG_FILE="$S/state/sync.log"
+rm -f "$LOG_FILE"
+make_pair "logt"
+"$ZSYNC" add "$S/logt-a" --mode ff --push --yes >/dev/null
+"$ZSYNC" run "$S/logt-a" >/dev/null
+log1="$(cat "$LOG_FILE")"
+assert_contains "$log1" "logt-a origin/main -> up-to-date" "initial run logs summary line"
+assert_contains "$log1" "ls-remote" "initial run includes ls-remote trace"
+assert_not_contains "$(printf '%s' "$log1" | head -n 1)" "Z " "sync.log uses local timezone instead of UTC Z"
+lines1="$(wc -l < "$LOG_FILE" | tr -d ' ')"
+
+# Idle re-run produces no new log lines.
+"$ZSYNC" run "$S/logt-a" >/dev/null
+lines2="$(wc -l < "$LOG_FILE" | tr -d ' ')"
+assert_eq "$lines2" "$lines1" "idle re-run does not append to sync.log"
+
+# Push logs git push trace; next idle run clears stale 'pushed' reason and does not log.
+(cd "$S/logt-a" && echo "v2" > f.txt && git commit -qam "v2")
+"$ZSYNC" run "$S/logt-a" >/dev/null
+log_push="$(cat "$LOG_FILE")"
+assert_contains "$log_push" "-> up-to-date (pushed)" "push logs pushed status"
+assert_contains "$log_push" "  \$ git -C" "push logs indented git command"
+assert_contains "$log_push" "push origin main:main [rc=0" "push logs git push args and rc"
+lines_push="$(wc -l < "$LOG_FILE" | tr -d ' ')"
+"$ZSYNC" run "$S/logt-a" >/dev/null
+assert_eq "$(status_field "$S/logt-a" reason)" "" "idle run clears stale pushed reason"
+assert_eq "$(wc -l < "$LOG_FILE" | tr -d ' ')" "$lines_push" "idle run after push writes nothing"
+
+# Repeated identical error logs trace once, then collapses to one line with [err #2].
+rm -rf "$S/logt-remote.git"
+rm -f "$LOG_FILE"
+"$ZSYNC" run "$S/logt-a" >/dev/null
+assert_contains "$(cat "$LOG_FILE")" "  \$ git -C" "first error logs command trace"
+err_lines1="$(wc -l < "$LOG_FILE" | tr -d ' ')"
+"$ZSYNC" run "$S/logt-a" >/dev/null
+err_lines2="$(wc -l < "$LOG_FILE" | tr -d ' ')"
+assert_eq "$((err_lines2 - err_lines1))" "1" "repeated identical error appends only one line"
+assert_contains "$(tail -n 1 "$LOG_FILE")" "[err #2]" "repeated error line records error count"
+
+# AI resolver trace replaces prompt body with byte-count placeholder.
+rm -f "$LOG_FILE"
+make_pair "loga"
+cat > "$S/loga-ai.sh" <<'SH'
+#!/bin/sh
+echo "resolved-by-ai" > f.txt
+echo "ai-stdout-line"
+SH
+chmod +x "$S/loga-ai.sh"
+(cd "$S/loga-a" && echo "local" > f.txt && git commit -qam "local")
+(cd "$S/loga-b" && echo "remote" > f.txt && git commit -qam "remote" && git push -q)
+"$ZSYNC" config --ai-resolver "[\"$S/loga-ai.sh\", \"{prompt}\"]" >/dev/null
+"$ZSYNC" add "$S/loga-a" --mode rebase --push --yes >/dev/null
+"$ZSYNC" run "$S/loga-a" >/dev/null
+log_ai="$(cat "$LOG_FILE")"
+assert_contains "$log_ai" "loga-ai.sh" "AI resolver invocation is traced"
+assert_contains "$log_ai" "<prompt:" "AI resolver prompt is replaced with placeholder"
+assert_contains "$log_ai" "ai-stdout-line" "AI resolver stdout is captured"
+assert_not_contains "$log_ai" "Resolve the git cherry-pick conflicts" "raw AI prompt body is not logged"
+"$ZSYNC" config --ai-resolver none >/dev/null
+
+# Unit checks for redaction, output truncation, and trim header boundary.
+"$PY_BIN" - "$REPO" "$S/state" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "bin"))
+import _ctx_sync
+os.environ["Z_SYNC_STATE_DIR"] = sys.argv[2]
+
+assert _ctx_sync._redact("https://alice:s3cr3t@example.com/r.git") == "https://alice:***@example.com/r.git"
+assert _ctx_sync._redact("https://alice@example.com/r.git") == "https://alice@example.com/r.git"
+
+many = "\n".join("line-%d" % i for i in range(50))
+fmt = _ctx_sync._format_cmd_output(many, "")
+assert fmt[0] == "... (truncated)" and fmt[-1] == "line-49" and len(fmt) == 31, fmt
+
+big = "x" * 5000
+fmt_big = _ctx_sync._format_cmd_output("", big)
+assert fmt_big[0] == "... (truncated)" and len(fmt_big[1]) == _ctx_sync._LOG_CMD_MAX_BYTES
+
+lp = os.path.join(sys.argv[2], "sync.log")
+if os.path.exists(lp):
+    os.remove(lp)
+orig_max = _ctx_sync._LOG_MAX
+_ctx_sync._LOG_MAX = 1024
+try:
+    for i in range(30):
+        _ctx_sync.log_entry("entry-%d" % i, [(["git", "push"], 0, 5, "out-%d" % i, "")])
+finally:
+    _ctx_sync._LOG_MAX = orig_max
+with open(lp, "r", encoding="utf-8") as fh:
+    first = fh.readline()
+assert first and not first.startswith((" ", "\t")), repr(first)
+PY
+assert_eq "$?" "0" "redaction, truncation, and header-aligned trim work"
+
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

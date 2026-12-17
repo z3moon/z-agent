@@ -64,9 +64,13 @@ _AUTH_RE = re.compile(
 _MARKER_RE = re.compile(rb"^(?:<<<<<<< |=======\r?$|>>>>>>> )", re.M)
 _SCP_RE = re.compile(r"^(?:[^@]+@)?([^:/]+):")
 _LOG_MAX = 256 * 1024
+_LOG_CMD_MAX_BYTES = 2048
+_LOG_CMD_MAX_LINES = 30
+_CRED_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+):[^/\s@]+@")
 _SEEN_TTL = 7 * 86400
 _BACKUP_PREFIX = "refs/z-agent/sync-backup/"
 _LOG_LOCK = threading.Lock()
+_TRACE_TLS = threading.local()
 
 
 def now_ts():
@@ -339,23 +343,118 @@ def update_state(fn):
         return result
 
 
-def log_line(msg):
+def _fmt_log_ts(ts=None):
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now_ts() if ts is None else ts))
+
+
+def _redact(text):
+    return _CRED_RE.sub(r"\1:***@", text)
+
+
+def _format_cmd_output(out, err):
+    out_s = (out or "").rstrip("\r\n")
+    err_s = (err or "").rstrip("\r\n")
+    if out_s and err_s:
+        combined = out_s + "\n" + err_s
+    else:
+        combined = out_s or err_s
+    if not combined:
+        return []
+    combined = _redact(combined)
+    lines = [ln.rsplit("\r", 1)[-1] for ln in combined.replace("\r\n", "\n").split("\n")]
+    truncated = False
+    if len(lines) > _LOG_CMD_MAX_LINES:
+        lines = lines[-_LOG_CMD_MAX_LINES:]
+        truncated = True
+    kept = []
+    used = 0
+    for ln in reversed(lines):
+        raw = ln.encode("utf-8", "replace")
+        cost = len(raw) + 1
+        if kept and used + cost > _LOG_CMD_MAX_BYTES:
+            truncated = True
+            break
+        if not kept and len(raw) > _LOG_CMD_MAX_BYTES:
+            ln = raw[-_LOG_CMD_MAX_BYTES:].decode("utf-8", "ignore")
+            truncated = True
+        kept.append(ln)
+        used += cost
+    kept.reverse()
+    if truncated:
+        kept.insert(0, "... (truncated)")
+    return kept
+
+
+def _record_trace(argv, rc, ms, out, err):
+    buf = getattr(_TRACE_TLS, "buf", None)
+    if buf is not None:
+        buf.append((list(argv), rc, ms, out, err))
+
+
+def _is_traced_git(args):
+    i = 0
+    n = len(args)
+    while i < n:
+        tok = args[i]
+        if tok in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if tok == "worktree":
+            return i + 1 < n and args[i + 1] in ("add", "remove", "prune")
+        return tok in ("ls-remote", "fetch", "push", "merge", "cherry-pick", "reset", "update-ref", "add")
+    return False
+
+
+def _fmt_sha_summary(prev_st, new_st):
+    prev_l = ((prev_st or {}).get("local_sha") or "")[:7]
+    prev_r = ((prev_st or {}).get("remote_sha") or "")[:7]
+    new_l = (new_st.get("local_sha") or "")[:7]
+    new_r = (new_st.get("remote_sha") or "")[:7]
+    if prev_l and new_l and prev_l != new_l:
+        return "%s..%s" % (prev_l, new_l)
+    if prev_r and new_r and prev_r != new_r and new_l == new_r:
+        return "%s..%s" % (prev_r, new_r)
+    if new_l and new_r and new_l != new_r:
+        return "local=%s remote=%s" % (new_l, new_r)
+    return new_l or new_r
+
+
+def log_entry(header, traces=None):
     sd = state_dir()
     lp = os.path.join(sd, "sync.log")
-    line = "%s %s\n" % (fmt_iso(now_ts()), msg)
+    parts = ["%s %s\n" % (_fmt_log_ts(), _redact(header))]
+    for argv, rc, ms, out, err in (traces or ()):
+        cmd_s = " ".join(shlex.quote(_redact(str(a))) for a in argv)
+        parts.append("  $ %s [rc=%d %dms]\n" % (cmd_s, rc, ms))
+        for ln in _format_cmd_output(out, err):
+            parts.append("    %s\n" % ln)
+    block = "".join(parts)
     with _LOG_LOCK:
         try:
             os.makedirs(sd, exist_ok=True)
             with open(lp, "a", encoding="utf-8", newline="\n") as fh:
-                fh.write(line)
+                fh.write(block)
             if os.path.getsize(lp) > _LOG_MAX:
                 with open(lp, "rb") as fh:
                     fh.seek(-(_LOG_MAX // 2), os.SEEK_END)
                     tail = fh.read()
+                nl = tail.find(b"\n")
+                tail = tail[nl + 1:] if nl >= 0 else b""
+                # Advance to the next header line so trimming never leaves an orphan indented line.
+                while tail.startswith((b" ", b"\t")):
+                    nl = tail.find(b"\n")
+                    tail = tail[nl + 1:] if nl >= 0 else b""
                 with open(lp, "wb") as fh:
-                    fh.write(tail[tail.find(b"\n") + 1:])
+                    fh.write(tail)
         except OSError:
             pass
+
+
+def log_line(msg):
+    log_entry(msg)
 
 
 def noninteractive_env(extra=None):
@@ -369,7 +468,9 @@ def noninteractive_env(extra=None):
     return env
 
 
-def run_cmd(argv, cwd=None, timeout=60, env=None):
+def run_cmd(argv, cwd=None, timeout=60, env=None, display_argv=None, always_trace=False, expected_rc=(0,)):
+    t0 = time.monotonic()
+    shown = display_argv if display_argv is not None else argv
     try:
         p = subprocess.Popen(
             argv,
@@ -381,6 +482,9 @@ def run_cmd(argv, cwd=None, timeout=60, env=None):
             **_ctx_compat.popen_group_kwargs(),
         )
     except OSError as e:
+        ms = int(round((time.monotonic() - t0) * 1000))
+        if always_trace or 127 not in expected_rc:
+            _record_trace(shown, 127, ms, "", str(e))
         return 127, "", str(e)
     try:
         out, err = p.communicate(timeout=timeout)
@@ -390,12 +494,57 @@ def run_cmd(argv, cwd=None, timeout=60, env=None):
             out, err = p.communicate(timeout=2)
         except subprocess.TimeoutExpired:
             out, err = b"", b""
-        return 124, out.decode("utf-8", "replace"), "timed out after %ds" % timeout
-    return p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        ms = int(round((time.monotonic() - t0) * 1000))
+        out_s = out.decode("utf-8", "replace")
+        err_s = "timed out after %ds" % timeout
+        if always_trace or 124 not in expected_rc:
+            _record_trace(shown, 124, ms, out_s, err_s)
+        return 124, out_s, err_s
+    ms = int(round((time.monotonic() - t0) * 1000))
+    out_s = out.decode("utf-8", "replace")
+    err_s = err.decode("utf-8", "replace")
+    if always_trace or p.returncode not in expected_rc:
+        _record_trace(shown, p.returncode, ms, out_s, err_s)
+    return p.returncode, out_s, err_s
 
 
-def run_git(repo, args, timeout=60, env=None):
-    return run_cmd(["git", "-C", repo] + list(args), timeout=timeout, env=noninteractive_env(env))
+def run_git(repo, args, timeout=60, env=None, expected_rc=(0,)):
+    arg_list = list(args)
+    return run_cmd(
+        ["git", "-C", repo] + arg_list,
+        timeout=timeout,
+        env=noninteractive_env(env),
+        always_trace=_is_traced_git(arg_list),
+        expected_rc=expected_rc,
+    )
+
+
+def _run_git_marked_traced(git_dir, root, args, timeout):
+    argv = ["git", "-C", root] + list(args)
+    t0 = time.monotonic()
+    try:
+        res = _ctx_core.run_git_marked(
+            git_dir,
+            root,
+            args,
+            check=False,
+            env=noninteractive_env(),
+            capture=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        ms = int(round((time.monotonic() - t0) * 1000))
+        _record_trace(argv, 124, ms, "", "timed out after %ds" % timeout)
+        raise
+    except OSError as e:
+        ms = int(round((time.monotonic() - t0) * 1000))
+        _record_trace(argv, 127, ms, "", str(e))
+        raise
+    ms = int(round((time.monotonic() - t0) * 1000))
+    out_s = res.stdout.decode("utf-8", "replace") if isinstance(res.stdout, bytes) else (res.stdout or "")
+    err_s = res.stderr.decode("utf-8", "replace") if isinstance(res.stderr, bytes) else (res.stderr or "")
+    _record_trace(argv, res.returncode, ms, out_s, err_s)
+    return res
 
 
 def is_auth_error(stderr):
@@ -450,7 +599,7 @@ def in_progress_op(repo, gdir):
         if os.path.exists(os.path.join(gdir, name)):
             return name
     for ref in _IN_PROGRESS_REFS:
-        if run_git(repo, ["rev-parse", "-q", "--verify", ref], timeout=10)[0] == 0:
+        if run_git(repo, ["rev-parse", "-q", "--verify", ref], timeout=10, expected_rc=(0, 1, 128))[0] == 0:
             return ref
     return None
 
@@ -652,7 +801,7 @@ def _create_backup_ref(repo, branch, sha, retention_days, timeout):
     ts = datetime.datetime.fromtimestamp(now_ts(), tz=datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     base_ref = "%s%s/%s" % (_BACKUP_PREFIX, branch, ts)
     ref = base_ref
-    if run_git(repo, ["rev-parse", "-q", "--verify", ref], timeout=10)[0] == 0:
+    if run_git(repo, ["rev-parse", "-q", "--verify", ref], timeout=10, expected_rc=(0, 1, 128))[0] == 0:
         ref = "%s-%04x" % (base_ref, random.getrandbits(16))
     rc, _, _ = run_git(repo, ["update-ref", ref, sha], timeout=timeout)
     if rc != 0:
@@ -737,10 +886,13 @@ def _run_ai_resolve(resolver, wt_dir, repo, branch, commit_sha, prev_head, confl
     prompt_file = None
     try:
         argv = []
+        display_argv = []
+        prompt_tag = "<prompt:%d bytes>" % len(prompt.encode("utf-8"))
         used_prompt = False
         for tok in resolver["cmd"]:
             if tok == "{prompt}":
                 argv.append(prompt)
+                display_argv.append(prompt_tag)
                 used_prompt = True
             elif tok == "{prompt_file}":
                 if not prompt_file:
@@ -748,11 +900,14 @@ def _run_ai_resolve(resolver, wt_dir, repo, branch, commit_sha, prev_head, confl
                     os.close(fd)
                     _ctx_compat.write_text_lf(prompt_file, prompt)
                 argv.append(prompt_file)
+                display_argv.append(prompt_file)
                 used_prompt = True
             else:
                 argv.append(tok)
+                display_argv.append(tok)
         if not used_prompt:
             argv.append(prompt)
+            display_argv.append(prompt_tag)
 
         extra_env = {
             "Z_SYNC_REPO": repo,
@@ -765,12 +920,19 @@ def _run_ai_resolve(resolver, wt_dir, repo, branch, commit_sha, prev_head, confl
         pre_snap = _snapshot_non_conflict(wt_dir, allowed)
         if pre_snap is None:
             return False, "ai-pre-snapshot-failed"
-        rc, _, err = run_cmd(argv, cwd=wt_dir, timeout=resolver["timeout"], env=noninteractive_env(extra_env))
+        rc, _, err = run_cmd(
+            argv,
+            cwd=wt_dir,
+            timeout=resolver["timeout"],
+            env=noninteractive_env(extra_env),
+            display_argv=display_argv,
+            always_trace=True,
+        )
         if rc != 0:
             return False, "ai-exit-%d: %s" % (rc, (err or "").strip().splitlines()[-1] if (err or "").strip() else "")
 
         # Reject if the AI aborted or committed directly because the prompt forbids committing.
-        in_cp = run_git(wt_dir, ["rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"], timeout=10)[0] == 0
+        in_cp = run_git(wt_dir, ["rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"], timeout=10, expected_rc=(0, 1, 128))[0] == 0
         if not in_cp:
             return False, "ai-did-not-finish-cherry-pick"
 
@@ -802,7 +964,7 @@ def _run_ai_resolve(resolver, wt_dir, repo, branch, commit_sha, prev_head, confl
         if unmerged2 is None or unmerged2:
             return False, "ai-still-unmerged"
 
-        rc_empty = run_git(wt_dir, ["diff", "--cached", "--quiet"], timeout=15)[0]
+        rc_empty = run_git(wt_dir, ["diff", "--cached", "--quiet"], timeout=15, expected_rc=(0, 1))[0]
         if rc_empty == 0:
             rc_c, _, err_c = run_git(wt_dir, ["cherry-pick", "--skip"], timeout=30)
             if rc_c != 0:
@@ -849,7 +1011,7 @@ def _rebase_in_temp_worktree(repo, common_dir, branch, base_sha, local_sha, remo
                 continue
             cfiles = _unmerged_files(wt_dir) or []
             if not cfiles:
-                if run_git(wt_dir, ["diff", "--cached", "--quiet"], timeout=15)[0] == 0:
+                if run_git(wt_dir, ["diff", "--cached", "--quiet"], timeout=15, expected_rc=(0, 1))[0] == 0:
                     run_git(wt_dir, ["cherry-pick", "--skip"], timeout=15)
                     continue
                 run_git(wt_dir, ["cherry-pick", "--abort"], timeout=15)
@@ -980,10 +1142,11 @@ def _sync_one(cfg, entry, prev_state, remote_sha, ls_err, paths):
         and not (prev_status == "behind" and mode in ("fetch", "ff", "rebase"))
         and not (prev_status == "diverged" and mode == "rebase")
     ):
-        return finish(prev_status, st.get("reason", ""), changed=False)
+        keep_reason = "" if prev_status == "up-to-date" else st.get("reason", "")
+        return finish(prev_status, keep_reason, changed=False)
 
     # Fetch outside ctx.lock only when remote_sha is absent locally.
-    rc_e, _, _ = run_git(repo, ["cat-file", "-e", remote_sha + "^{commit}"], timeout=10)
+    rc_e, _, _ = run_git(repo, ["cat-file", "-e", remote_sha + "^{commit}"], timeout=10, expected_rc=(0, 1))
     fetched = False
     if rc_e != 0 and mode in ("fetch", "ff", "rebase"):
         rc_f, _, err_f = run_git(
@@ -999,13 +1162,13 @@ def _sync_one(cfg, entry, prev_state, remote_sha, ls_err, paths):
     if local_sha == remote_sha:
         return finish("up-to-date", "", changed=fetched or prev_remote != remote_sha or prev_local != local_sha)
 
-    rc_e2, _, _ = run_git(repo, ["cat-file", "-e", remote_sha + "^{commit}"], timeout=10)
+    rc_e2, _, _ = run_git(repo, ["cat-file", "-e", remote_sha + "^{commit}"], timeout=10, expected_rc=(0, 1))
     if rc_e2 != 0:
         # In notify mode we do not fetch, so compare against remote_sha only.
         return finish("behind", "notify-only", changed=prev_remote != remote_sha)
 
-    l_anc_r = run_git(repo, ["merge-base", "--is-ancestor", local_sha, remote_sha], timeout=10)[0] == 0
-    r_anc_l = run_git(repo, ["merge-base", "--is-ancestor", remote_sha, local_sha], timeout=10)[0] == 0
+    l_anc_r = run_git(repo, ["merge-base", "--is-ancestor", local_sha, remote_sha], timeout=10, expected_rc=(0, 1))[0] == 0
+    r_anc_l = run_git(repo, ["merge-base", "--is-ancestor", remote_sha, local_sha], timeout=10, expected_rc=(0, 1))[0] == 0
 
     if l_anc_r:
         if mode in ("notify", "fetch"):
@@ -1025,7 +1188,7 @@ def _sync_one(cfg, entry, prev_state, remote_sha, ls_err, paths):
             if _ctx_core.wait_foreign_index_lock(target_gdir or common_dir, target_root, lock_wait=1.0):
                 return finish("skipped", "foreign-index-lock")
             if wt:
-                rc_sym, sym_out, _ = run_git(wt, ["symbolic-ref", "-q", "HEAD"], timeout=10)
+                rc_sym, sym_out, _ = run_git(wt, ["symbolic-ref", "-q", "HEAD"], timeout=10, expected_rc=(0, 1))
                 rc_hd, hd_out, _ = run_git(wt, ["rev-parse", "--verify", "HEAD"], timeout=10)
                 if rc_sym != 0 or sym_out.strip() != "refs/heads/" + branch or rc_hd != 0 or hd_out.strip() != local_sha:
                     return finish("skipped", "tip-changed")
@@ -1033,14 +1196,11 @@ def _sync_one(cfg, entry, prev_state, remote_sha, ls_err, paths):
                 if op_wt:
                     return finish("skipped", "in-progress:" + op_wt)
                 try:
-                    res = _ctx_core.run_git_marked(
+                    res = _run_git_marked_traced(
                         target_gdir or common_dir,
                         wt,
                         ["merge", "--ff-only", remote_sha],
-                        check=False,
-                        env=noninteractive_env(),
-                        capture=True,
-                        timeout=timeout,
+                        timeout,
                     )
                 except (subprocess.TimeoutExpired, OSError) as e:
                     return finish("error", str(e))
@@ -1048,14 +1208,11 @@ def _sync_one(cfg, entry, prev_state, remote_sha, ls_err, paths):
                     return finish("blocked-dirty", "ff-only-rejected", changed=fetched)
             else:
                 try:
-                    res = _ctx_core.run_git_marked(
+                    res = _run_git_marked_traced(
                         common_dir,
                         repo,
                         ["update-ref", "refs/heads/" + branch, remote_sha, local_sha],
-                        check=False,
-                        env=noninteractive_env(),
-                        capture=True,
-                        timeout=timeout,
+                        timeout,
                     )
                 except (subprocess.TimeoutExpired, OSError) as e:
                     return finish("error", str(e))
@@ -1126,7 +1283,7 @@ def _sync_one(cfg, entry, prev_state, remote_sha, ls_err, paths):
         if _ctx_core.wait_foreign_index_lock(target_gdir or common_dir, target_root, lock_wait=1.0):
             return finish("skipped", "foreign-index-lock")
         if wt:
-            rc_sym, sym_out, _ = run_git(wt, ["symbolic-ref", "-q", "HEAD"], timeout=10)
+            rc_sym, sym_out, _ = run_git(wt, ["symbolic-ref", "-q", "HEAD"], timeout=10, expected_rc=(0, 1))
             rc_hd, hd_out, _ = run_git(wt, ["rev-parse", "--verify", "HEAD"], timeout=10)
             if rc_sym != 0 or sym_out.strip() != "refs/heads/" + branch or rc_hd != 0 or hd_out.strip() != local_sha:
                 return finish("skipped", "tip-changed")
@@ -1134,14 +1291,11 @@ def _sync_one(cfg, entry, prev_state, remote_sha, ls_err, paths):
             if op_wt:
                 return finish("skipped", "in-progress:" + op_wt)
             try:
-                res = _ctx_core.run_git_marked(
+                res = _run_git_marked_traced(
                     target_gdir or common_dir,
                     wt,
                     ["reset", "--keep", new_sha],
-                    check=False,
-                    env=noninteractive_env(),
-                    capture=True,
-                    timeout=timeout,
+                    timeout,
                 )
             except (subprocess.TimeoutExpired, OSError) as e:
                 return finish("error", str(e))
@@ -1149,14 +1303,11 @@ def _sync_one(cfg, entry, prev_state, remote_sha, ls_err, paths):
                 return finish("blocked-dirty", "reset-keep-rejected", changed=fetched)
         else:
             try:
-                res = _ctx_core.run_git_marked(
+                res = _run_git_marked_traced(
                     common_dir,
                     repo,
                     ["update-ref", "refs/heads/" + branch, new_sha, local_sha],
-                    check=False,
-                    env=noninteractive_env(),
-                    capture=True,
-                    timeout=timeout,
+                    timeout,
                 )
             except (subprocess.TimeoutExpired, OSError) as e:
                 return finish("error", str(e))
@@ -1331,13 +1482,24 @@ def run_sync(cfg, run_all=False, filter_paths=()):
             sem = _sem_for(host)
             out_items = []
             with sem:
+                ls_trace = []
+                ls_ms = 0
                 if os.path.isdir(rp) and git_dirs(rp)[0]:
-                    found, ls_err = _batch_ls_remote(rp, remote, branches, cfg["command_timeout"])
+                    t_ls = time.monotonic()
+                    _TRACE_TLS.buf = ls_trace
+                    try:
+                        found, ls_err = _batch_ls_remote(rp, remote, branches, cfg["command_timeout"])
+                    finally:
+                        _TRACE_TLS.buf = None
+                    ls_ms = int(round((time.monotonic() - t_ls) * 1000))
                 else:
                     found, ls_err = {}, None
                 for k, entry, prev_st in grp["items"]:
                     old_alert = prev_st.get("alert_key", "")
                     eff = effective(cfg, entry)
+                    repo_trace = []
+                    t_repo = time.monotonic()
+                    _TRACE_TLS.buf = repo_trace
                     try:
                         new_st, changed = _sync_one(cfg, entry, prev_st, found.get(entry["branch"], ""), ls_err, paths)
                     except Exception as e:
@@ -1353,15 +1515,43 @@ def run_sync(cfg, run_all=False, filter_paths=()):
                         })
                         new_st["alert_key"] = compute_alert_key(eff["mode"], new_st)
                         changed = False
+                    finally:
+                        _TRACE_TLS.buf = None
+                    total_ms = ls_ms + int(round((time.monotonic() - t_repo) * 1000))
                     schedule_next(cfg, eff, new_st, now_ts(), changed, new_st["status"])
                     maybe_notify(cfg, old_alert, new_st.get("alert_key", ""), new_st)
-                    log_line("%s %s/%s -> %s%s" % (
-                        entry["path"],
-                        remote,
-                        entry["branch"],
-                        new_st["status"],
-                        (" (%s)" % new_st["reason"]) if new_st.get("reason") else "",
-                    ))
+                    status = new_st["status"]
+                    reason = new_st.get("reason") or ""
+                    prev_status = (prev_st or {}).get("status") or ""
+                    prev_reason = (prev_st or {}).get("reason") or ""
+                    is_error = status in ("error", "auth-error")
+                    same_error = is_error and prev_status == status and prev_reason == reason
+                    same_idle = (
+                        not changed
+                        and not repo_trace
+                        and prev_status == status
+                        and status in ("up-to-date", "behind", "ahead", "diverged", "conflict")
+                    )
+                    if not same_idle:
+                        sha_s = _fmt_sha_summary(prev_st, new_st)
+                        suffix = (" (%s)" % reason) if reason else ""
+                        if same_error:
+                            errs = int(new_st.get("consecutive_errors") or 1)
+                            header = "%s %s/%s -> %s%s [err #%d]" % (
+                                entry["path"], remote, entry["branch"], status, suffix, errs
+                            )
+                            log_entry(header)
+                        else:
+                            header = "%s %s/%s -> %s%s%s %dms" % (
+                                entry["path"],
+                                remote,
+                                entry["branch"],
+                                status,
+                                suffix,
+                                (" " + sha_s) if sha_s else "",
+                                total_ms,
+                            )
+                            log_entry(header, ls_trace + repo_trace)
                     out_items.append((k, new_st))
             return out_items
 
