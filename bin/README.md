@@ -39,7 +39,7 @@ Requirements: macOS, Linux, or Windows 11 (Developer Mode for unprivileged symli
 | `str-status` | Print a standalone summary of `.strategy/STRATEGY.md` (focus, deadlines, non-goals, principles paths, rubric gaps) from any directory |
 | `ctx-resolve` | Print the active context directory (`CTX_DIR`) and context repo root (`CTX_DATA`) for external companion tools (`--topic`, `--json`) |
 | `z-fanout` | Fan out GitHub issue links, tracker extensions (`~/.config/z-agent/fanout.d/*.py`), or plain-text tasks into child herdr or Orca worktree workspaces and agent sessions |
-| `z-sync` | Periodically check and sync tracked git repositories (`add`, `edit`, `remove`, `status`, `run`, `resume`, `config`, `timer`, `merge-driver-handoff`, `install-merge-driver`) |
+| `z-sync` | Periodically check and sync tracked git repositories (`add`, `edit`, `remove`, `status`, `run`, `resume`, `config`, `timer`, `merge-driver-handoff`, `install-merge-driver`, `detect-ai`) |
 
 ## Internal Helpers
 

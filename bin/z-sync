@@ -19,6 +19,7 @@ Usage
   z-sync timer (install|uninstall|status) [--platform auto|systemd|launchd|taskscheduler|cron] [--dry-run]
   z-sync merge-driver-handoff <base> <current> <other>
   z-sync install-merge-driver <path>
+  z-sync detect-ai [--json]
 """
 import argparse
 import json
@@ -384,6 +385,19 @@ def cmd_install_merge_driver(args):
     return 0
 
 
+def cmd_detect_ai(args):
+    found = _ctx_sync.detect_ai_clis()
+    if args.json:
+        print(json.dumps({"detected": found}, indent=2))
+        return 0
+    if not found:
+        print("No supported headless AI CLI detected (checked sync.d, agy, claude, codex).")
+        return 0
+    for item in found:
+        print("%-24s  %s  (%s)" % (item["name"], item["path"], item["source"]))
+    return 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="z-sync", description="Periodic multi-repo git synchronization.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -472,6 +486,10 @@ def build_parser():
     pi = sub.add_parser("install-merge-driver", help="Configure HANDOFF.md merge driver in a repo")
     pi.add_argument("path")
     pi.set_defaults(func=cmd_install_merge_driver)
+
+    pd = sub.add_parser("detect-ai", help="Detect installed headless AI CLIs for interactive setup")
+    pd.add_argument("--json", action="store_true")
+    pd.set_defaults(func=cmd_detect_ai)
     return p
 
 

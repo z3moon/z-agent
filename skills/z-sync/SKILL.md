@@ -21,6 +21,7 @@ Run these read-only checks quietly in one shell call:
 
 ```bash
 ~/.config/z-agent/bin/z-sync status --json 2>/dev/null || true
+~/.config/z-agent/bin/z-sync config --show 2>/dev/null || true
 git rev-parse --is-inside-work-tree --show-toplevel --git-common-dir 2>/dev/null || true
 git symbolic-ref --short HEAD 2>/dev/null || true
 git remote 2>/dev/null || true
@@ -41,11 +42,12 @@ Ask what the user wants to do first:
 Actions to offer:
 1. Show status (`z-sync status`)
 2. Add a repository (`z-sync add`)
-3. Edit a tracked repository (`z-sync edit`)
-4. Remove a tracked repository (`z-sync remove`)
-5. Resume a paused conflict (`z-sync resume`) — only when at least one entry has `sticky_conflict: true`
-6. Run sync now (`z-sync run --all` or a chosen repo)
-7. Global settings, AI conflict resolver, notifications, or OS timer (`z-sync config` / `z-sync timer`)
+3. Set up AI conflict resolver — include this top-level option **only** when `ai_resolver` in `sync.json` is `null` (and no `sync.d/*.py` resolver is configured)
+4. Edit a tracked repository (`z-sync edit`)
+5. Remove a tracked repository (`z-sync remove`)
+6. Resume a paused conflict (`z-sync resume`) — only when at least one entry has `sticky_conflict: true`
+7. Run sync now (`z-sync run --all` or a chosen repo)
+8. Global settings, AI conflict resolver, notifications, or OS timer (`z-sync config` / `z-sync timer`)
 
 ## Step 2: Action Flows
 
@@ -78,6 +80,29 @@ Ask one step at a time:
    - `On` — after 3 consecutive checks with no changes, step up the interval (`15m -> 30m -> 1h`, capped at `1h`), resetting immediately when a change appears.
 8. Run `z-sync add ...` (passing `--yes` only after the user explicitly confirmed push above), show the output, and if this is the first tracked repo or no timer is installed yet, ask whether to install the OS timer now.
    - Also mention `z-sync install-merge-driver <path>` if the user wants automatic `HANDOFF.md` frontmatter merging (`sessions:` union of newest 5, `updated:` max).
+
+### Set up AI Conflict Resolver
+
+1. Scan for installed headless AI CLIs on this machine:
+
+   ```bash
+   ~/.config/z-agent/bin/z-sync detect-ai --json
+   ```
+
+   This checks `~/.config/z-agent/sync.d/*.py`, `agy`, `claude`, and `codex` (verifying `codex exec --help` so unrelated binaries named `codex` are skipped).
+2. Ask which AI CLI to connect:
+   - If one or more CLIs are detected: list each candidate (`<name> — <path>`) with the first marked `(Recommended)`. Explain in one line that it runs non-interactively with auto-approved permissions **only inside a temporary detached worktree** when a rebase hits a conflict, and relies on `Other` for a custom command.
+   - If **none** are detected: tell the user none were found on `PATH` and ask them in plain text to enter a custom command argv JSON (for example `["/path/to/cli", "-p", "--dangerously-skip-permissions", "{prompt}"]`), install a `~/.config/z-agent/sync.d/*.py` extension, or cancel.
+3. Once the user picks an option:
+   - Show the exact JSON object `{"cmd": [...], "timeout": 300}` that will be saved to `~/.config/z-agent/sync.json`.
+   - Save it with:
+
+     ```bash
+     ~/.config/z-agent/bin/z-sync config --ai-resolver '<json>'
+     ```
+
+   - Note that `z-sync run` never auto-detects an AI CLI on its own; only the command saved here (or returned by `sync.d/*.py`) is invoked.
+   - If a repo was previously paused on a conflict, offer to run `z-sync resume <path>` and `z-sync run <path>`.
 
 ### Edit / Remove / Resume
 

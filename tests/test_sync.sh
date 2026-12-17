@@ -477,5 +477,42 @@ python3 "$ZSYNC" add "$S/fref-a" --mode rebase --push --yes >/dev/null
 python3 "$ZSYNC" run --all >/dev/null
 assert_eq "$(status_field "$S/fref-a" status)" "up-to-date" "AI resolve works on files ref-format too"
 
+# 21. detect-ai finds agy/claude/codex/sync.d and skips unrelated codex binary
+reset_sync
+mkdir -p "$S/aibin"
+cat > "$S/aibin/codex" <<'SH'
+#!/bin/sh
+echo "unrelated file format printer"
+exit 1
+SH
+chmod +x "$S/aibin/codex"
+PY_BIN="$(command -v python3)"
+out="$(PATH="$S/aibin" "$PY_BIN" "$ZSYNC" detect-ai --json)"
+assert_eq "$out" "$(printf '{\n  "detected": []\n}')" "detect-ai skips unrelated codex binary"
+
+cat > "$S/aibin/claude" <<'SH'
+#!/bin/sh
+exit 0
+SH
+cat > "$S/aibin/agy" <<'SH'
+#!/bin/sh
+exit 0
+SH
+cat > "$S/aibin/codex" <<'SH'
+#!/bin/sh
+echo "usage: codex exec --dangerously-bypass-approvals-and-sandbox"
+exit 0
+SH
+chmod +x "$S/aibin/claude" "$S/aibin/agy" "$S/aibin/codex"
+cat > "$S/sync.d/custom.py" <<'PY'
+AI_RESOLVERS = [lambda r, b, f: {"cmd": ["/opt/my-ai", "-p", "{prompt}"], "timeout": 120}]
+PY
+PY_BIN="$(command -v python3)"
+out="$(PATH="$S/aibin" "$PY_BIN" "$ZSYNC" detect-ai --json)"
+assert_contains "$out" '"id": "ext-my-ai"' "detect-ai lists sync.d resolver"
+assert_contains "$out" '"id": "agy"' "detect-ai lists agy"
+assert_contains "$out" '"id": "claude"' "detect-ai lists claude"
+assert_contains "$out" '"id": "codex"' "detect-ai lists verified codex CLI"
+
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

@@ -555,6 +555,62 @@ def pick_ai_resolver(eff, repo, branch, conflict_files):
     return None
 
 
+def _is_codex_cli(path):
+    """Return True when path looks like Codex CLI rather than an unrelated binary named codex."""
+    rc, out, err = run_cmd([path, "exec", "--help"], timeout=3)
+    if rc != 0:
+        return False
+    combined = (out or "") + "\n" + (err or "")
+    return "--dangerously-bypass-approvals-and-sandbox" in combined or "--full-auto" in combined
+
+
+def detect_ai_clis():
+    """Return installed headless AI CLI candidates on this machine without mutating config.
+
+    Intended for interactive setup only; z-sync run never auto-detects or invokes unconfigured CLIs.
+    """
+    found = []
+    seen_cmds = set()
+
+    def _add(cid, name, bin_path, cmd, source="builtin", timeout=300):
+        key = tuple(cmd)
+        if key in seen_cmds:
+            return
+        seen_cmds.add(key)
+        found.append({
+            "id": cid,
+            "name": name,
+            "path": bin_path,
+            "cmd": list(cmd),
+            "timeout": int(timeout),
+            "source": source,
+        })
+
+    for fn in _load_ext_resolvers():
+        try:
+            res = fn("", "", [])
+            if res:
+                val = validate_resolver(res, "sync.d resolver")
+                label = os.path.basename(val["cmd"][0])
+                _add("ext-" + label, "Extension (%s)" % label, val["cmd"][0], val["cmd"], source="sync.d", timeout=val["timeout"])
+        except Exception as e:
+            log_line("ext detect error: %s" % e)
+
+    agy = shutil.which("agy")
+    if agy:
+        _add("agy", "Antigravity (agy)", agy, [agy, "-p", "--dangerously-skip-permissions", "{prompt}"])
+
+    claude = shutil.which("claude")
+    if claude:
+        _add("claude", "Claude Code (claude)", claude, [claude, "-p", "--dangerously-skip-permissions", "{prompt}"])
+
+    codex = shutil.which("codex")
+    if codex and _is_codex_cli(codex):
+        _add("codex", "Codex CLI (codex)", codex, [codex, "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"])
+
+    return found
+
+
 def _create_backup_ref(repo, branch, sha, retention_days, timeout):
     ts = datetime.datetime.fromtimestamp(now_ts(), tz=datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     base_ref = "%s%s/%s" % (_BACKUP_PREFIX, branch, ts)
