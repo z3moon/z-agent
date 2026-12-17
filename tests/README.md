@@ -79,6 +79,7 @@ tests/compare_bin.sh <baseline-rev>
 |---|---|
 | `test_install.sh` | `ctx-install` tool detection, optional modules, byte-exact hook JSON edits, uninstall safety, `README.md` exclusion, and skill frontmatter policies |
 | `test_fanout.sh` | `z-fix-fanout` (`bin/z-fanout`) issue/task parsing, branch validation, `fanout.d/*.py` drop-in hooks, prompt rendering with `prompts/task-core.md`, and mock backend launch |
+| `test_sync.sh` | `z-sync` (`bin/_ctx_sync.py`, `bin/_ctx_sync_timer.py`) CLI, `notify`/`fetch`/`ff`/`rebase`/`push`, temporary-worktree conflict handling, AI resolver & `sync.d/*.py`, lock/tip-recheck concurrency, scheduling/backoff, `HANDOFF.md` merge driver, OS timers, and hook alert dedup |
 | `test_hook.sh` | `ctx-hook` (`SessionStart` and `turn` modes), `ctx-remind`, timeout handling, subagent skip, and bounded logging |
 | `test_lang.sh` | Global config defaults, `publish_confirm`, and global and workspace `reply_language` / `context_language` (`_ctx_lang.py`, `ctx-config`, `ctx-setup`, `ctx-remind`, `ctx-hook`, `ctx-status`, and uninstall preservation) |
 | `test_publish.sh` | Publish guard (`_ctx_publish.py`, `ctx-hook <tool> publish`, `publish.d` drop-ins, `PreToolUse` install, removal, and uninstall) |

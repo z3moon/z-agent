@@ -33,6 +33,7 @@ All workflow skills share the per-task procedure in [`prompts/task-core.md`](../
 | `z-fix` | User or natural language | Fix one issue link or plain-text task end to end in the current session (analyze, brief, fix, verify, cold review, local commit, report) |
 | `z-fix-fanout` | User or natural language | Fan out GitHub issue URLs (or trackers added via `~/.config/z-agent/fanout.d/*.py`) or plain-text tasks into child herdr/Orca worktrees and yolo-mode agent sessions |
 | `z-task-relay` | User or natural language | Run a repository's task list sequentially by handing one task at a time to a fresh subagent, verifying commits, and judging improvement proposals |
+| `z-sync` | User or natural language | Interactively configure and manage periodic git repository sync (`z-sync`), AI conflict resolution, notifications, and OS timers |
 
 ## Invocation Guardrails
 

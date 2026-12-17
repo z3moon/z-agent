@@ -34,7 +34,7 @@ Scripts handle everything deterministic; ask the user only for choices that requ
 | GitHub SSH key | n/a | Needed only for `git push`; optional for local-only use |
 
 **No external dependencies** on dotfiles repos, worktree managers, bash, or the `flock` CLI.
-Cross-machine sync (`git pull`/`push`) is managed by the user.
+Cross-machine sync (`git pull`/`push`) is managed by the user, or optionally automated with `z-sync` (and the interactive `/z-sync` skill). On Linux user timers, ensure `SSH_AUTH_SOCK` is available to the timer service (or use a credential helper) and enable `loginctl enable-linger` if sync should keep running after logout. Timer-driven pushes (`push: true`, opt-in per repo) run outside interactive agent tool calls and are not checked by the PreToolUse `publish_confirm` guard.
 
 ### Windows Notes
 

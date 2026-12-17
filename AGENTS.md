@@ -465,6 +465,8 @@ A run killed with SIGKILL skips its cleanup and leaves its temporary directory i
 Parallel session starts therefore keep every session ID, and no reader sees a half-written `HANDOFF.md`. Hand edits and agent tool edits do not take this lock.
 A writer killed before its rename leaves `HANDOFF.md.<pid>.tmp`; the next writer removes it while holding the lock, since a live writer's temp file exists only under the lock.
 
+`z-sync` shares the same `.git/ctx.lock` and `.git/ctx-git.in-progress` marker contract across every tracked repository (and takes `.git/ctx-handoff.lock` before `.git/ctx.lock` when updating a checked-out worktree) with a 5-second timeout so background ticks yield to active `ctx-save` or `ctx-session` runs. Network calls (`ls-remote`, `fetch`, `push`) and diverged rebases (executed inside a temporary detached worktree under `.git/`, optionally invoking a configured headless AI resolver on conflict) run outside the locks, and the branch tip is re-checked under the lock before `git reset --keep` or `git update-ref`.
+
 ---
 
 ## Scripts

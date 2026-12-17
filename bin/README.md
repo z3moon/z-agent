@@ -39,6 +39,7 @@ Requirements: macOS, Linux, or Windows 11 (Developer Mode for unprivileged symli
 | `str-status` | Print a standalone summary of `.strategy/STRATEGY.md` (focus, deadlines, non-goals, principles paths, rubric gaps) from any directory |
 | `ctx-resolve` | Print the active context directory (`CTX_DIR`) and context repo root (`CTX_DATA`) for external companion tools (`--topic`, `--json`) |
 | `z-fanout` | Fan out GitHub issue links, tracker extensions (`~/.config/z-agent/fanout.d/*.py`), or plain-text tasks into child herdr or Orca worktree workspaces and agent sessions |
+| `z-sync` | Periodically check and sync tracked git repositories (`add`, `edit`, `remove`, `status`, `run`, `resume`, `config`, `timer`, `merge-driver-handoff`, `install-merge-driver`) |
 
 ## Internal Helpers
 
@@ -58,6 +59,8 @@ Helper modules prefixed with `_` are imported or invoked by the CLI scripts abov
 | `_ctx_publish.py` | `ctx-hook`, `ctx-install` | Publish target detection for the PreToolUse guard (built-in `git push`/`gh` patterns plus `~/.config/z-agent/publish.d/*.json`) and per-tool ask output |
 | `_ctx_links.py` | `_ctx_core.py`, `ctx-init`, `ctx-hook`, `ctx-remind`, `ctx-start`, `ctx-status`, `ctx-archive`, `ctx-setup` | Locked local binding registry (`~/.local/state/z-agent/links.json`) for worktree and dir-mode contexts, the worktree `.z-context` shortcut, pruning, and legacy `.agent-context` migration |
 | `_ctx_strategy.py` | `str-status`, `ctx-status`, `ctx-impact`, `ctx-remind`, `_ctx_backlog.py`, `_ctx_core.py` | Shared `STRATEGY.md` frontmatter and layer reader |
+| `_ctx_sync.py` | `z-sync`, `_ctx_sync_timer.py`, `ctx-remind`, `ctx-start` | Periodic sync config/state, scheduling, non-interactive git runner, temporary-worktree rebase, optional AI conflict resolver (`sync.d/*.py`), `HANDOFF.md` merge driver, and per-session alert dedup |
+| `_ctx_sync_timer.py` | `z-sync` | OS timer template generation, installation, removal, and status (`systemd`, `launchd`, Windows Task Scheduler, and `cron` fallback) |
 | `_ctx_tiers.py` | `ctx-status`, `ctx-promote` | Full-tier directory guide text shared across scripts |
 | `_ctx_todo.py` | `ctx-remind`, `ctx-save` | Count open/done checklist items in `TODO.md` and warn when empty |
 
