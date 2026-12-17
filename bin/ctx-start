@@ -21,6 +21,7 @@ import _ctx_backlog  # noqa: E402
 import _ctx_compat  # noqa: E402
 import _ctx_core  # noqa: E402
 import _ctx_links  # noqa: E402
+import _ctx_sync  # noqa: E402
 
 BUDGET_BYTES = 9000
 BUDGET_LINES = 240
@@ -400,6 +401,9 @@ def main(argv):
         suffix = "-" + safe_sid if safe_sid else ""
         return os.path.join(spill_dir, "ctx-start-%s-%s%s.txt" % (safe_scope, kind, suffix))
 
+    sync_line = _ctx_sync.alert_line(cwd=os.getcwd(), sid=sid, mark_seen=bool(sid), show_all=True)
+    if sync_line:
+        warn += sync_line + "\n"
     head = ["ctx-start: %s\n" % name, warn]
     head += [t.rstrip("\r\n") + "\n" for t in (init_out, sess_out) if t]
     handoff = os.path.join(base, "HANDOFF.md")

@@ -18,6 +18,7 @@ import _ctx_core  # noqa: E402
 import _ctx_lang  # noqa: E402
 import _ctx_links  # noqa: E402
 import _ctx_strategy  # noqa: E402
+import _ctx_sync  # noqa: E402
 import _ctx_todo  # noqa: E402
 
 
@@ -72,7 +73,10 @@ def main():
     )
     # ctx-hook prints the off-only form itself, so keep its OFF in sync with this line.
     out = ["[z-agent turn] End every reply, even a trivial one, with this exact last line: " + status]
+    sync_line = _ctx_sync.alert_line(cwd=os.getcwd(), sid=_ctx_core.session_id(), mark_seen=True, show_all=False)
     if not has_ctx and not has_str:
+        if sync_line:
+            out.append(sync_line)
         if lang_line:
             out.append(lang_line)
         print("\n".join(out))
@@ -118,6 +122,8 @@ def main():
                 "- TODO: no open items in %s. Write the task there before the first file edit (one line is enough)."
                 % todo_label
             )
+    if sync_line:
+        out.append(sync_line)
     if lang_line:
         out.append(lang_line)
     print("\n".join(out))

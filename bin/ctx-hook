@@ -237,7 +237,12 @@ def decide(tool, f, turn):
         if tool == "antigravity" and not new_turn(sid, data):
             raise Skip("same")
         # Plain non-git directories cannot resolve a workspace, so handle global reply language inline.
-        if surely_skip(d) and not os.path.isfile(STRATEGY):
+        sync_alerts = os.path.join(
+            _ctx_compat.expand_user(os.environ["Z_SYNC_STATE_DIR"]) if os.environ.get("Z_SYNC_STATE_DIR")
+            else os.path.join(_ctx_compat.home_dir(), ".local", "state", "z-agent", "sync"),
+            "has-alerts",
+        )
+        if surely_skip(d) and not os.path.isfile(STRATEGY) and not os.path.isfile(sync_alerts):
             lang_line = _ctx_lang.turn_line(_ctx_lang.resolve(None), include_context=False)
             return (OFF + "\n" + lang_line + "\n" if lang_line else OFF + "\n"), "turn"
         return run_remind(d, sid, env_name)
