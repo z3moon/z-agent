@@ -75,10 +75,9 @@ def render_systemd(tick_sec):
         "[Unit]\n"
         "Description=Run z-agent periodic git repository sync\n\n"
         "[Timer]\n"
-        "OnBootSec=30s\n"
+        "OnStartupSec=30s\n"
         "OnUnitActiveSec=%ds\n"
-        "AccuracySec=5s\n"
-        "Persistent=true\n\n"
+        "AccuracySec=5s\n\n"
         "[Install]\n"
         "WantedBy=timers.target\n" % tick_sec
     )
@@ -249,8 +248,22 @@ def status(tick_sec, plat="auto"):
         exists = os.path.isfile(os.path.join(base, UNIT_NAME + ".timer"))
         print("platform: systemd (%s)" % ("installed" if exists else "not installed"))
         if exists and shutil.which("systemctl"):
-            _, out, _ = _run(["systemctl", "--user", "is-active", UNIT_NAME + ".timer"])
-            print("active: " + (out.strip() or "unknown"))
+            rc, out, _ = _run([
+                "systemctl", "--user", "show",
+                "-p", "ActiveState", "-p", "SubState",
+                UNIT_NAME + ".timer",
+            ])
+            props = {}
+            if rc == 0:
+                for line in out.splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        props[k] = v.strip()
+            state = props.get("ActiveState") or "unknown"
+            sub = props.get("SubState")
+            print("active: %s (%s)" % (state, sub) if sub else "active: " + state)
+            if state == "active" and sub == "elapsed":
+                print("next: n/a (run `systemctl --user start %s.service` to re-arm)" % UNIT_NAME)
         return 0
     if p == "launchd":
         fp = os.path.join(_ctx_compat.home_dir(), "Library", "LaunchAgents", LAUNCHD_LABEL + ".plist")

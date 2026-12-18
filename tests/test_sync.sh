@@ -333,7 +333,11 @@ for plat in systemd launchd taskscheduler cron; do
   out="$(python3 "$ZSYNC" timer install --platform "$plat" --dry-run 2>&1)"
   assert_eq "$?" "0" "timer install --dry-run ($plat)"
 done
-assert_contains "$(python3 "$ZSYNC" timer install --platform systemd --dry-run)" "OnUnitActiveSec=60s" "systemd timer uses 60s tick"
+systemd_dry="$(python3 "$ZSYNC" timer install --platform systemd --dry-run)"
+assert_contains "$systemd_dry" "OnStartupSec=30s" "systemd timer uses OnStartupSec"
+assert_contains "$systemd_dry" "OnUnitActiveSec=60s" "systemd timer uses 60s tick"
+assert_not_contains "$systemd_dry" "OnBootSec=" "systemd timer omits OnBootSec"
+assert_not_contains "$systemd_dry" "Persistent=" "systemd timer omits Persistent"
 assert_contains "$(python3 "$ZSYNC" timer install --platform launchd --dry-run)" "<integer>60</integer>" "launchd uses 60s StartInterval"
 assert_contains "$(python3 "$ZSYNC" timer install --platform taskscheduler --dry-run)" "/SC MINUTE /MO 1" "taskscheduler uses 1 minute"
 
@@ -350,6 +354,15 @@ if [ -f "$HOME/.config/systemd/user/z-sync.timer" ] && [ -f "$HOME/.config/syste
 else
   bad "systemd unit files missing"
 fi
+cat > "$S/fakebin/systemctl" <<'SH'
+#!/bin/sh
+echo "ActiveState=active"
+echo "SubState=elapsed"
+SH
+chmod +x "$S/fakebin/systemctl"
+st_out="$(PATH="$S/fakebin:$PATH" python3 "$ZSYNC" timer status --platform systemd)"
+assert_contains "$st_out" "active: active (elapsed)" "timer status shows SubState"
+assert_contains "$st_out" "next: n/a" "timer status flags elapsed timer"
 PATH="$S/fakebin:$PATH" python3 "$ZSYNC" timer uninstall --platform systemd >/dev/null
 if [ ! -f "$HOME/.config/systemd/user/z-sync.timer" ] && [ ! -f "$HOME/.config/systemd/user/z-sync.service" ]; then
   ok "systemd unit files removed"
