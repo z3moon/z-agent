@@ -783,7 +783,7 @@ def detect_ai_clis():
 
     agy = shutil.which("agy")
     if agy:
-        _add("agy", "Antigravity (agy)", agy, [agy, "-p", "--dangerously-skip-permissions", "{prompt}"])
+        _add("agy", "Antigravity (agy)", agy, [agy, "--dangerously-skip-permissions", "-p", "{prompt}"])
 
     claude = shutil.which("claude")
     if claude:

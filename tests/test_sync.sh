@@ -524,6 +524,8 @@ PY_BIN="$(command -v python3)"
 out="$(PATH="$S/aibin" "$PY_BIN" "$ZSYNC" detect-ai --json)"
 assert_contains "$out" '"id": "ext-my-ai"' "detect-ai lists sync.d resolver"
 assert_contains "$out" '"id": "agy"' "detect-ai lists agy"
+agy_cmd="$(printf '%s' "$out" | "$PY_BIN" -c 'import json, sys; items=[d for d in json.load(sys.stdin)["detected"] if d["id"]=="agy"]; print(" ".join(items[0]["cmd"][1:]))')"
+assert_eq "$agy_cmd" "--dangerously-skip-permissions -p {prompt}" "detect-ai places agy -p right before {prompt}"
 assert_contains "$out" '"id": "claude"' "detect-ai lists claude"
 assert_contains "$out" '"id": "codex"' "detect-ai lists verified codex CLI"
 
