@@ -30,7 +30,7 @@ TIMEOUT_S = 120
 # agy skills are missing here because no known option hides their names and descriptions.
 INSTRUCTIONS = {
     "claude": [".claude/CLAUDE.md", ".claude/rules/rule.md"],
-    "codex": [".codex/AGENTS.md", ".agents/skills/rule/SKILL.md"],
+    "codex": [".codex/AGENTS.md", ".codex/skills/rule/SKILL.md"],
     "agy": [".gemini/GEMINI.md", ".gemini/config/rules/rule.md"],
 }
 
@@ -113,11 +113,12 @@ def prepare(tool, isolated, home, work, url, env):
         write(os.path.join(codex_home, "config.toml"), CODEX_CONFIG % url)
         write(os.path.join(codex_home, "auth.json"), json.dumps({"OPENAI_API_KEY": FAKE_KEY}))
         if isolated:
-            # HOME moves too because Codex reads ~/.agents/skills no matter where CODEX_HOME points.
-            clean_home = os.path.join(work, "home")
-            os.makedirs(clean_home)
-            env.update(HOME=clean_home, USERPROFILE=clean_home)
-            shutil.copyfile(os.path.join(codex_home, "config.toml"), os.path.join(clean_home, "config.toml"))
+            clean_home = os.path.join(home, "codex-isolated")
+            # Codex also reads ~/.agents/skills, and on Windows it ignores HOME and USERPROFILE to find it.
+            # This copy checks that the config setting hides skills wherever they are.
+            shutil.copytree(os.path.join(codex_home, "skills"), os.path.join(clean_home, "skills"))
+            write(os.path.join(clean_home, "config.toml"),
+                  CODEX_CONFIG % url + "\n[skills]\ninclude_instructions = false\n")
             _ctx_compat.create_symlink(os.path.join(codex_home, "auth.json"), os.path.join(clean_home, "auth.json"))
             codex_home = clean_home
         env["CODEX_HOME"] = codex_home
