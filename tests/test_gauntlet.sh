@@ -202,6 +202,12 @@ class GauntletUnitTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gauntlet.validate_spec(bad_cmd, root)
 
+            for criteria in (None, "Which?", ["Detail?", "Light?"]):
+                gauntlet.validate_spec({"goal": "Test", "pieces": [{**base_piece, "judge_criteria": criteria}]}, root)
+            for criteria in ([], ["Which?", " "], ["Which?", None], 3):
+                with self.assertRaises(ValueError):
+                    gauntlet.validate_spec({"goal": "Test", "pieces": [{**base_piece, "judge_criteria": criteria}]}, root)
+
     def test_schedule_balances_slots_per_backend(self) -> None:
         sched = gauntlet.build_critic_schedule(["agy", "claude", "codex"], 4)
         self.assertEqual(len(sched), 12)
@@ -386,6 +392,123 @@ class GauntletUnitTests(unittest.TestCase):
             self.assertEqual(final.rounds[0].actual_winner, "bar")
             self.assertEqual(final.rounds[1].actual_winner, "ours")
             self.assertIn("codex gap from round 1", builder.seen_gaps[0])
+
+    def test_piece_must_win_every_question_in_the_same_round(self) -> None:
+        class PickyCritic(FakeAdapter):
+            wins = {"DETAIL?": {1, 3}, "LIGHT?": {2, 3}}
+
+            def run_critic(self, prompt, **kwargs):
+                (question,) = [q for q in self.wins if q in prompt]
+                round_num = int(prompt.split("ours draft round ")[1].split()[0])
+                self.win_on_round = round_num if round_num in self.wins[question] else 99
+                res = super().run_critic(prompt, **kwargs)
+                res.structured["biggest_gap"] = f"{question} gap {round_num}"
+                return res
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("strong bar\n", encoding="utf-8")
+            state = gauntlet.PieceState("p1", "Piece 1")
+            fake = PickyCritic("fake", win_on_round=1)
+            writer = gauntlet.StateWriter(root, "G", "fake", ["fake"], 3, "overall", [state])
+            final = gauntlet.run_piece_loop(
+                goal="G",
+                piece={
+                    "id": "p1",
+                    "title": "Piece 1",
+                    "instructions": "Do it",
+                    "artifact_path": "out/piece.md",
+                    "bar_path": "bar.md",
+                    "judge_criteria": ["DETAIL?", "LIGHT?"],
+                },
+                state=state,
+                workdir=root,
+                schema_path=root / "schema.json",
+                builder=fake,
+                critics=[fake],
+                critics_per_backend=3,
+                critic_workers=1,
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=4,
+                deadline=None,
+                timeout_s=30,
+                writer=writer,
+            )
+            self.assertEqual(final.status, "won")
+            self.assertEqual([r.actual_winner for r in final.rounds], ["bar", "bar", "ours"])
+            self.assertEqual([(r.ours_votes, r.bar_votes) for r in final.rounds], [(3, 3), (3, 3), (6, 0)])
+            self.assertEqual(fake.critic_calls, 18)
+            # Only the lost question reaches the builder.
+            self.assertIn("LIGHT? gap 1", fake.seen_gaps[0])
+            self.assertNotIn("DETAIL?", fake.seen_gaps[0])
+            self.assertIn("DETAIL? gap 2", fake.seen_gaps[1])
+            self.assertNotIn("LIGHT?", fake.seen_gaps[1])
+            page = (root / "progress.html").read_text(encoding="utf-8")
+            self.assertIn("Q1 fake 3:0 | Q2 fake 0:3", page)
+            self.assertIn("3 per question", page)
+
+    def test_queued_critics_do_not_outlive_the_deadline(self) -> None:
+        class HangingCritic(FakeAdapter):
+            def run_critic(self, prompt, *, timeout_s, **kwargs):
+                self.critic_calls += 1
+                time.sleep(timeout_s)
+                return gauntlet.RunResult(False, error="timeout")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("strong bar\n", encoding="utf-8")
+            state = gauntlet.PieceState("p1", "Piece 1")
+            fake = HangingCritic("fake", win_on_round=1)
+            final = gauntlet.run_piece_loop(
+                goal="G",
+                piece={
+                    "id": "p1",
+                    "title": "Piece 1",
+                    "instructions": "Do it",
+                    "artifact_path": "out/piece.md",
+                    "bar_path": "bar.md",
+                    "judge_criteria": ["Detail?", "Light?"],
+                },
+                state=state,
+                workdir=root,
+                schema_path=root / "schema.json",
+                builder=fake,
+                critics=[fake],
+                critics_per_backend=3,
+                critic_workers=1,
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=None,
+                deadline=time.monotonic() + 1.2,
+                timeout_s=30,
+                writer=gauntlet.StateWriter(root, "G", "fake", ["fake"], 3, "overall", [state]),
+            )
+            self.assertEqual((final.status, final.last_error), ("stopped", "Time limit reached"))
+            self.assertLess(fake.critic_calls, 4)
+
+    def test_evaluate_round_combines_questions(self) -> None:
+        def votes(question, *actuals):
+            return [
+                {"question": question, "backend": "claude", "actual": a, "gap": f"gap {question}", "error": "timeout"}
+                for a in actuals
+            ]
+
+        won, lost, failed = ("ours",) * 3, ("bar",) * 3, ("error",) * 3
+        for first, second, expected in (
+            (won, won, ("ours", 6, 0, 0)),
+            (won, lost, ("bar", 3, 3, 0)),
+            (won, failed, ("error", 3, 0, 3)),
+            (failed, lost, ("bar", 0, 3, 3)),
+        ):
+            result = gauntlet.evaluate_round(votes(1, *first) + votes(2, *second), ["claude"], 3, "overall")
+            self.assertEqual(result[:4], expected)
+        self.assertNotIn("timeout", result[4])
+        both_lost = gauntlet.evaluate_round(votes(1, *lost) + votes(2, *lost), ["claude"], 3, "overall")[4]
+        self.assertIn("gap 1", both_lost)
+        self.assertIn("gap 2", both_lost)
 
     def test_unchanged_artifact_triggers_builder_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1212,6 +1335,7 @@ class GauntletUnitTests(unittest.TestCase):
                         rc = gauntlet.main(["run", str(spec_path), "--builder", "claude"])
                 self.assertEqual(rc, 0)
                 self.assertIn(f"Progress page: {progress_url}", run_buf.getvalue())
+                self.assertIn("critics=claude x3 (3 per question, overall)", run_buf.getvalue())
                 self.assertIn(f"Progress: {progress_url}", run_buf.getvalue())
 
                 int_buf = io.StringIO()
@@ -1287,6 +1411,15 @@ class GauntletUnitTests(unittest.TestCase):
             with mock.patch.object(Reviewer, "run_critic", interrupted):
                 self.assertEqual(review("--critic", "claude"), (130, ""))
             self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
+            spec["pieces"][0]["judge_criteria"] = ["First?", "Second?"]
+            (root / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+            calls.clear()
+            rc, out = review("--critic", "claude", "--critic-model", "m1")
+            self.assertEqual((rc, list(json.loads(out))), (0, ["text question 1", "text question 2", "image"]))
+            asked = [prompt for _, prompt, images, _ in calls if not images]
+            self.assertEqual(sorted("First?" in p for p in asked), [False, True])
+            self.assertEqual(sorted("Second?" in p for p in asked), [False, True])
 
             spec["pieces"] = spec["pieces"][2:]
             (root / "spec.json").write_text(json.dumps(spec), encoding="utf-8")

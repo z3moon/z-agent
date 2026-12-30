@@ -1405,10 +1405,16 @@ def validate_spec(spec: Any, workdir: Path) -> list[dict[str, Any]]:
             val = piece.get(key)
             if not isinstance(val, str) or not val.strip():
                 raise ValueError(f"pieces[{idx}] requires a non-empty string {key!r}.")
-        for opt_key in ("capture_cmd", "check_cmd", "measurable_bar", "judge_criteria"):
+        for opt_key in ("capture_cmd", "check_cmd", "measurable_bar"):
             opt_val = piece.get(opt_key)
             if opt_val is not None and not isinstance(opt_val, str):
                 raise ValueError(f"pieces[{idx}].{opt_key} must be a string or null.")
+        criteria = piece.get("judge_criteria")
+        if isinstance(criteria, list):
+            if not criteria or not all(isinstance(q, str) and q.strip() for q in criteria):
+                raise ValueError(f"pieces[{idx}].judge_criteria list must hold one or more non-empty strings.")
+        elif criteria is not None and not isinstance(criteria, str):
+            raise ValueError(f"pieces[{idx}].judge_criteria must be a string, a list of strings, or null.")
         pid = piece["id"]
         if pid in (".", "..") or not PIECE_ID_RE.match(pid):
             raise ValueError(
@@ -1431,6 +1437,13 @@ def validate_spec(spec: Any, workdir: Path) -> list[dict[str, Any]]:
                 f"pieces[{idx}] artifact_path and bar_path resolve to the same file: {artifact_resolved}"
             )
     return pieces
+
+
+def split_by_question(piece: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return one copy of the piece per judging question."""
+    criteria = piece.get("judge_criteria")
+    questions = criteria if isinstance(criteria, list) else [criteria]
+    return [{**piece, "judge_criteria": q} for q in questions]
 
 
 def build_critic_schedule(
@@ -1510,17 +1523,41 @@ def evaluate_panel_votes(
     return "bar", ours_votes, bar_votes, error_votes, combined_gap
 
 
+def evaluate_round(
+    votes: list[dict[str, Any]],
+    critic_backends: list[str],
+    critics_per_backend: int,
+    win_rule: str,
+) -> tuple[str, int, int, int, str]:
+    """Judge each question's panel on its own. Ours wins the round only by winning every question."""
+    questions = sorted({v["question"] for v in votes})
+    panels = [
+        evaluate_panel_votes(
+            [v for v in votes if v["question"] == q], critic_backends, critics_per_backend, win_rule
+        )
+        for q in questions
+    ]
+    # One lost question settles the round, even if another panel failed.
+    outcomes = {p[0] for p in panels}
+    actual = next(o for o in ("bar", "error", "ours") if o in outcomes)
+    gap = "\n".join(p[4] for p in panels if p[0] == actual and p[4])
+    return actual, sum(p[1] for p in panels), sum(p[2] for p in panels), sum(p[3] for p in panels), gap
+
+
 def _format_vote_breakdown(votes: list[dict[str, Any]], critic_backends: list[str]) -> str:
-    if len(critic_backends) <= 1:
+    questions = sorted({v.get("question", 1) for v in votes})
+    if len(critic_backends) <= 1 and len(questions) <= 1:
         return ""
-    parts = []
-    for b in critic_backends:
-        bo = sum(1 for v in votes if v["backend"] == b and v["actual"] == "ours")
-        bb = sum(1 for v in votes if v["backend"] == b and v["actual"] == "bar")
-        be = sum(1 for v in votes if v["backend"] == b and v["actual"] == "error")
-        suffix = f"/{be}err" if be else ""
-        parts.append(f"{b} {bo}:{bb}{suffix}")
-    return " | " + ", ".join(parts)
+    out = ""
+    for q in questions:
+        parts = []
+        for b in critic_backends:
+            picks = [v["actual"] for v in votes if v["backend"] == b and v.get("question", 1) == q]
+            be = picks.count("error")
+            suffix = f"/{be}err" if be else ""
+            parts.append(f"{b} {picks.count('ours')}:{picks.count('bar')}{suffix}")
+        out += " | " + (f"Q{q} " if len(questions) > 1 else "") + ", ".join(parts)
+    return out
 
 
 def render_progress_html(
@@ -1537,7 +1574,7 @@ def render_progress_html(
     all_done = all(s.status in ("won", "stopped", "error") for s in states)
     refresh_meta = "" if all_done else '<meta http-equiv="refresh" content="5">'
     total_critics = len(critic_backends) * critics_per_backend
-    critic_label = f"{','.join(critic_backends)} × {critics_per_backend} ({total_critics}/round, {win_rule})"
+    critic_label = f"{','.join(critic_backends)} × {critics_per_backend} ({total_critics} per question, {win_rule})"
     rows: list[str] = []
     for st in states:
         round_items = []
@@ -1783,6 +1820,8 @@ def run_piece_loop(
                     builder_s,
                     critic_s,
                     error=msg,
+                    ours_votes=sum(v["actual"] == "ours" for v in votes or []),
+                    bar_votes=sum(v["actual"] == "bar" for v in votes or []),
                     error_votes=error_votes,
                     votes=votes or [],
                 )
@@ -1793,7 +1832,22 @@ def run_piece_loop(
         writer.update(_mutate)
         return consecutive_errors >= 3
 
-    def _run_one_critic(backend_name: str, ours_slot: str, call_timeout: int) -> dict[str, Any]:
+    asked = split_by_question(piece)
+
+    def _run_one_critic(question: int, backend_name: str, ours_slot: str) -> dict[str, Any]:
+        # A critic can wait for a free worker, so the time left is read when it starts.
+        call_timeout = _effective_timeout(timeout_s, deadline)
+        if call_timeout is None:
+            return {
+                "question": question,
+                "backend": backend_name,
+                "ours_slot": ours_slot,
+                "pick": "-",
+                "actual": "error",
+                "gap": "",
+                "duration_s": 0.0,
+                "error": "Time limit reached",
+            }
         blind_dir = Path(tempfile.mkdtemp(prefix="cmp_"))
         try:
             _, cand_a, cand_b = prepare_blind_pair(
@@ -1804,7 +1858,7 @@ def run_piece_loop(
                 artifact_type=artifact_type,
             )
             c_prompt = build_critic_prompt(
-                piece=piece,
+                piece=asked[question - 1],
                 artifact_type=artifact_type,
                 cand_a=cand_a,
                 cand_b=cand_b,
@@ -1824,6 +1878,7 @@ def run_piece_loop(
 
         if not c_res.ok or not c_res.structured:
             return {
+                "question": question,
                 "backend": backend_name,
                 "ours_slot": ours_slot,
                 "pick": "-",
@@ -1836,6 +1891,7 @@ def run_piece_loop(
         gap = str(c_res.structured.get("biggest_gap", "")).strip()
         if pick not in ("A", "B"):
             return {
+                "question": question,
                 "backend": backend_name,
                 "ours_slot": ours_slot,
                 "pick": pick,
@@ -1846,6 +1902,7 @@ def run_piece_loop(
             }
         actual = resolve_actual_winner(ours_slot, pick)
         return {
+            "question": question,
             "backend": backend_name,
             "ours_slot": ours_slot,
             "pick": pick,
@@ -2005,24 +2062,24 @@ def run_piece_loop(
                     print(f"[{piece['id']}] Round {round_num}: check_cmd failed -> retrying", flush=True)
                     continue
 
-        call_timeout = _effective_timeout(timeout_s, deadline)
-        if call_timeout is None:
+        if _deadline_reached():
             return _stop_state("Time limit reached")
 
-        schedule = build_critic_schedule(critic_backends, critics_per_backend)
+        schedule = [
+            (question, b_name, slot)
+            for question in range(1, len(asked) + 1)
+            for b_name, slot in build_critic_schedule(critic_backends, critics_per_backend)
+        ]
         panel_desc = f"{','.join(critic_backends)} x{critics_per_backend} ({len(schedule)} total)"
         print(f"[{piece['id']}] Round {round_num}: running blind critic panel ({panel_desc})...", flush=True)
 
         c_t0 = time.monotonic()
         if len(schedule) == 1:
-            votes = [_run_one_critic(schedule[0][0], schedule[0][1], call_timeout)]
+            votes = [_run_one_critic(*schedule[0])]
         else:
             max_w = max(1, min(critic_workers, len(schedule)))
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as cpool:
-                futs = [
-                    cpool.submit(_run_one_critic, b_name, slot, call_timeout)
-                    for b_name, slot in schedule
-                ]
+                futs = [cpool.submit(_run_one_critic, *job) for job in schedule]
                 votes = [f.result() for f in futs]
         critic_wall_s = time.monotonic() - c_t0
 
@@ -2031,7 +2088,7 @@ def run_piece_loop(
         if _deadline_reached():
             return _stop_state("Time limit reached")
 
-        actual, ours_votes, bar_votes, err_votes, combined_gap = evaluate_panel_votes(
+        actual, ours_votes, bar_votes, err_votes, combined_gap = evaluate_round(
             votes, critic_backends, critics_per_backend, win_rule
         )
         if actual == "error":
@@ -2178,6 +2235,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "- artifact_type is 'text' (default) or 'image' (optional capture_cmd renders artifact_path).\n"
         "- measurable_bar is builder-only and never sent to blind critics.\n"
         "- After inspecting the fetched bar, prefer setting judge_criteria to a short judging question naming 2-3 concrete, transferable craft qualities the bar demonstrates that fit the goal (avoid generic phrasing and bar-specific layout or style tells), keeping it topic-neutral when the bar covers a different subject or brand.\n"
+        "- judge_criteria can also be a list of questions. Each one gets its own critic panel, and the piece wins only by winning all of them in the same round. Use it for qualities that hide each other, such as detail and lighting in a game scene.\n"
         "- Before the run, review judge_criteria once with '~/.config/z-agent/bin/z-gauntlet review-criteria <spec_path> --critic <csv>', and change only wording that at least two critic models flag (if only one model was asked or replied, what you agree with). Keep the qualities themselves.\n"
         "- Omit unused optional fields or leave them null.",
         flush=True,
@@ -2311,14 +2369,19 @@ def cmd_review_criteria(args: argparse.Namespace) -> int:
             return {"error": res.error or "no issues list in the reply"}
         return {"issues": issues}
 
-    jobs = [(p, b) for p in pieces if (p.get("judge_criteria") or "").strip() for b in backends]
+    jobs = []
+    for piece in pieces:
+        asked = [q for q in split_by_question(piece) if (q["judge_criteria"] or "").strip()]
+        for number, question in enumerate(asked, 1):
+            label = piece["id"] if len(asked) == 1 else f"{piece['id']} question {number}"
+            jobs.extend((label, question, b) for b in backends)
     if not jobs:
         print("Error: no piece has judge_criteria to review.", file=sys.stderr)
         return 2
     received_signal, restore_signals = _stop_on_signals(control)
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            results = list(pool.map(lambda job: _review(*job), jobs))
+            results = list(pool.map(lambda job: _review(*job[1:]), jobs))
     except KeyboardInterrupt:
         control.request_stop("interrupted", force=True)
     finally:
@@ -2327,8 +2390,8 @@ def cmd_review_criteria(args: argparse.Namespace) -> int:
         print("Interrupted by user.", file=sys.stderr)
         return 130
     report: dict[str, dict[str, Any]] = {}
-    for (piece, backend), result in zip(jobs, results):
-        report.setdefault(piece["id"], {})[backend] = result
+    for (label, _, backend), result in zip(jobs, results):
+        report.setdefault(label, {})[backend] = result
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 1 if any("error" in r for r in results) else 0
 
@@ -2423,7 +2486,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"Stop file: {stop_file}", flush=True)
     print(
         f"Running {len(pieces)} piece(s) | builder={builder_name}({builder_mode}) "
-        f"critics={','.join(critic_backends)} x{args.critics} ({total_critics}/round, {args.win_rule})",
+        f"critics={','.join(critic_backends)} x{args.critics} ({total_critics} per question, {args.win_rule})",
         flush=True,
     )
 
@@ -2557,8 +2620,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument(
         "--critics",
         type=int,
-        default=1,
-        help="Number of blind critics spawned per enabled critic backend each round",
+        default=3,
+        help="Number of blind critics spawned per enabled critic backend for each judging question every round (default 3)",
     )
     p_run.add_argument(
         "--win-rule",

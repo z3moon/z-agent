@@ -28,11 +28,12 @@ On Windows in Git Bash, append `.cmd` to commands under `~/.config/z-agent/bin/`
      - **Critic models** *(omit if only 1 CLI is installed)*:
        - On hosts with multi-select Ask UI (`AskUserQuestion` in Claude Code, `ask_question` in Antigravity): use **multi-select checkboxes** (`multiSelect: true` / `is_multi_select: true`) listing every installed CLI (`agy`, `claude`, `codex`), putting the current tool first with `(Recommended)`. Require at least 1 model selected; if the user submits none, re-ask until at least 1 is chosen.
        - On hosts with single-select-only Ask UI (`request_user_input` in Codex, 2-3 options): offer practical single-select presets built from the detected CLIs - e.g. `Current tool only (Recommended)`, `Current + cross-model (e.g. codex,claude)`, and `All installed CLIs (e.g. agy,claude,codex)` (users can choose Other to specify any comma-separated subset).
-     - **Critics per model**: single-select for how many blind critics to spawn **per enabled critic model** each round (`1 - fast, best for visual/image bars (Recommended)`, `3 - clear majority (2 of 3)`, `5 - high-confidence panel (3 of 5)`). Rely on the host Ask UI's built-in final `Other` / free-text option for custom counts (do not duplicate `"Other"` in `options` on hosts that add it automatically; in plain-text fallback, list `4) Custom count` as the last option).
+     - **Critics per model**: single-select for how many blind critics to spawn **per enabled critic model for each judging question** every round (`3 - clear majority, 2 of 3 (Recommended)`, `1 - fast, but one wrong vote decides`, `5 - high-confidence panel (3 of 5)`). Rely on the host Ask UI's built-in final `Other` / free-text option for custom counts (do not duplicate `"Other"` in `options` on hosts that add it automatically; in plain-text fallback, list `4) Custom count` as the last option).
+     - For a game or 3D goal, say in the critic count question that the final scene is judged on two questions, which doubles its critic calls.
      - **Max rounds**: single-select (`Unlimited - until our work wins blind (Recommended)`, `3 rounds`, `5 rounds`; users can pick Other for any custom cap). Never emit `--max-rounds` unless the user explicitly selects a capped option.
    - **Follow-up question (only if 2+ critic models were checked):** ask one single-select question via Ask UI for the **Win rule**:
-     - `Overall majority (Recommended)` - win when total votes across all critics exceed 50% (simpler and faster, e.g. 4 of 6)
-     - `Per-model majority` - must win >50% within every selected critic model (stricter; catches blind spots that one model misses)
+     - `Overall majority (Recommended)` - win when total votes across all critics exceed 50% on each judging question (simpler and faster, e.g. 4 of 6)
+     - `Per-model majority` - must win >50% within every selected critic model on each judging question (stricter; catches blind spots that one model misses)
    - Do not write the prompt until all questions are answered.
 3. **Write the prompt.** One block, paste-ready, no preamble, no headings inside it, no narration after it. Bake the user's chosen flags (`--builder`, `--critic`, `--critics`, `--win-rule` when 2+ models, `--max-rounds` only if capped) into the runner line so pasting into a fresh session runs immediately with those exact settings.
 4. **Offer to run it.** One flat line under the prompt: "I can run this here." Not a question.
@@ -88,6 +89,7 @@ Rules for what you fill in:
 - Replace `[RUNNER_FLAGS]` with the exact flags from the user's Ask UI answers, e.g. `--builder claude --critic claude,codex --critics 3 --win-rule per-model` (add `--max-rounds N` only if the user selected a round cap; omit `--win-rule` when only 1 critic model is selected).
 - Change `z-gauntlet init` to `z-gauntlet init --workdir "<absolute project path>"` only when the deliverable belongs in that project (code, a page of its site). Otherwise it goes to `out/` in the run directory.
 - Add a budget or cost ceiling line **only if the user named one**. No default cap.
+- For a game or 3D goal, add one sentence saying that the last piece is the whole scene captured in the running game, and that it must win on both rendering detail and lighting.
 - Add tool names only if the goal needs them (image or video generation, a browser, a deploy target).
 - Everything else stays out. No architecture, no file layout, no decomposition, no stack choice unless the user demanded it. The agent decides those, and it decides better than a spec written before the work started.
 
@@ -101,7 +103,7 @@ Plain sentences. No bullet lists inside the prompt. It should read like someone 
 
 **Visual goal.** Host: `claude`. User: "landing page for my running brand, athletic, green and dark, has to feel alive."
 
-Ask UI choices: Bar = A) Nike's current running campaign page (offered alongside B) On Running's homepage and C) Gymshark's product landing page); Critic models = `claude`; Critics per model = `1`; Max rounds = `Unlimited`.
+Ask UI choices: Bar = A) Nike's current running campaign page (offered alongside B) On Running's homepage and C) Gymshark's product landing page); Critic models = `claude`; Critics per model = `3`; Max rounds = `Unlimited`.
 
 ```
 Build a landing page for a running brand. Athletic, green and dark, energetic, interactive, and visually unmistakable.
@@ -112,7 +114,7 @@ Break this into the smallest pieces that can be improved and judged on their own
 
 The critic should be a harsh critic. Praise is not useful. If ours does not win, it keeps going.
 
-Run `~/.config/z-agent/bin/z-gauntlet init` (and `schema` if needed), save the bars and `spec.json` in that run directory, then drive the loop with `~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder claude --critic claude --critics 1` until it wins blind.
+Run `~/.config/z-agent/bin/z-gauntlet init` (and `schema` if needed), save the bars and `spec.json` in that run directory, then drive the loop with `~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder claude --critic claude --critics 3` until it wins blind.
 
 At run start and in the final summary, print `progress_url` (`file:///...`) as plain text on its own line (no Markdown link, backticks, relative path, or short label) so I can click or paste it into a browser.
 ```
@@ -166,12 +168,14 @@ When executing a gauntlet prompt (either after "I can run this here." or when a 
    - `"measurable_bar"` is builder-only and never sent to blind critics.
    - The builder starts in `workdir`, so give absolute paths in `"instructions"` for any project files it must read elsewhere.
    - After inspecting the fetched bar, prefer setting `"judge_criteria"` to a short judging question naming 2-3 concrete, transferable craft qualities the bar demonstrates that fit the goal (avoid generic "better overall" phrasing and bar-specific layout or style tells), keeping it topic-neutral when the bar covers a different subject or brand so the blind critic cannot identify which candidate matches the goal.
+   - `"judge_criteria"` can also be a list of questions. Each one gets its own critic panel, and the piece wins only by winning all of them in the same round, so critic calls grow with the number of questions. Use one question unless the bar has qualities that hide each other, such as detail and lighting in a game scene.
+   - For games and 3D, follow [Games and 3D](#games-and-3d).
    - Omit optional keys or leave them `null` if unused.
 4. **Have the critic models review the judging question once.** Run this with the same `--critic` list as the runner command, then edit `"judge_criteria"` in `spec.json`:
    ```bash
    ~/.config/z-agent/bin/z-gauntlet review-criteria <spec_path> --critic <csv>
    ```
-   - It prints each model's issues as JSON after a few minutes, so allow for that in the shell timeout.
+   - It prints each model's issues as JSON after a few minutes, or longer with many pieces and questions, so allow for that in the shell timeout.
    - Apply an issue only when at least two models raise the same problem. If only one model was asked or replied, apply the ones you agree with. If all fail, keep the draft.
    - Fix wording only. Keep the qualities you took from the bar, weigh them equally unless the user said otherwise, keep the question topic-neutral, and do not review again after editing.
 5. **Run the deterministic runner.** Execute the exact command baked into the prompt with `<spec_path>` replaced by `spec_path` from `init`:
@@ -181,6 +185,23 @@ When executing a gauntlet prompt (either after "I can run this here." or when a 
    - By default, the builder runs with each CLI's yolo flag (`claude --dangerously-skip-permissions`, `codex exec --dangerously-bypass-approvals-and-sandbox`, `agy --dangerously-skip-permissions`) while critics stay read-only and sandboxed, and run without the user's global instructions. Mention this when starting the run, and pass `--no-yolo` if the user wants restricted builder permissions (for example, with untrusted reference bars).
 6. **Surface the live progress page.** At run start and again in your final summary, print the exact `progress_url` (`file:///...`) from `z-gauntlet init` (or the URL on the `Progress page:` line from `z-gauntlet run`) as plain text on its own line without Markdown links, backticks, relative paths (such as `.gauntlet/progress.html`), or short link labels, so it stays clickable and browser copy-pasteable across Claude Code, Codex, and Antigravity. Tell the user they can stop anytime with Ctrl-C or `touch <stop_file>`.
 7. **Hand over the output.** In the final summary, give the full path from the `Output directory:` line of `z-gauntlet run`. If the runner says the directory gets deleted, tell the user and offer to copy all of it where they want.
+
+## Games and 3D
+
+The goal is met when the scene the player sees matches or beats the reference image, so judge frames captured in the running game. A Blender viewport or a generated image proves nothing until the asset is in the game.
+
+- **End on the whole scene.** Asset pieces (a weapon, a wall, foliage) come first and compare a close in-game shot with the matching crop of the reference. The last piece compares the full frame with the full reference. Winning every asset piece does not win the scene.
+- **Match the shot.** Use the same kind of place, art style, time of day, camera distance, and resolution as the reference, with no HUD. Otherwise critics vote for the scene they like. Never swap out a reference the user gave. Cropping it for asset pieces is fine.
+- **Fix the capture.** Write the `capture_cmd` script before the run with a set camera, resolution, and quality settings, and tell the builder in `instructions` that this script writes `artifact_path` and must not be changed. Take one frame and quit, because an engine left running slows the machine and the next rounds.
+- **Ask two questions about the whole scene.** Asked one mixed question, critics often pick the plainer image because fog and light shafts hide detail. Asked only about light, they miss blurry textures. Start from these two and swap in qualities the reference shows. An asset piece usually needs only the first one, without the qualities its crop cannot show, such as distance haze:
+  ```json
+  "judge_criteria": [
+    "Judge only rendering quality as visible in the image. Weigh equally: (1) geometry, meaning how detailed and complete shapes, edges and foliage are; (2) surfaces, meaning how sharp and convincing textures and materials are; (3) light, meaning how convincingly light sources, shadows, light scattering and distance haze behave and affect the surfaces around them. Fog, light shafts, glow or darkness that hide detail are not a weakness when they follow from the light sources and distance in the scene. They are a weakness when they lie over the whole image as a uniform veil. Ignore the subject, characters, poses, small object placement, framing, image size and art style. In biggest_gap, name the region of the losing image that shows its most serious weakness and what is wrong there.",
+    "Judge only rendering quality as visible in the image. Weigh equally: (1) light sources, meaning whether the sun, sky, lamps and windows visibly light the surfaces around them and shine through thin materials; (2) depth, meaning whether haze and light scattering build up with distance and separate near, middle and far layers; (3) shadow, meaning whether shadows and occlusion give forms volume. Detail hidden by haze, glow or darkness is not a weakness when it follows from the light sources and distance in the scene. It is a weakness when a uniform veil lies over the whole image. Ignore the subject, characters, poses, small object placement, framing, image size and art style. In biggest_gap, name the region of the losing image that shows its most serious weakness and what is wrong there."
+  ]
+  ```
+- **Pick the tool by the symptom.** Critics name what looks wrong, not the cause. Missing solid shape needs a mesh (Blender). Flat pixels such as sprites and texture maps can come from image generation. For everything else, check shaders, lighting, and engine settings first.
+- **Measure what a picture cannot show.** Put frame time, polygon count, or output resolution in `check_cmd`. Still images do not cover motion such as animation, water, or flicker, so say in the final summary that motion was not judged.
 
 ## What breaks a gauntlet loop
 
