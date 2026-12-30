@@ -5,7 +5,8 @@ Usage  ctx-hook antigravity|claude|codex [turn|publish]   (stdin receives the to
 
   When injecting  Prepends the MARK line so rules skip re-running ctx-start.
                   Antigravity receives {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]};
-                  Claude and Codex receive plain text. Injects ctx-start: skip (logged as skip) so
+                  Codex receives {"hookSpecificOutput": {"hookEventName": "SessionStart"|"UserPromptSubmit", "additionalContext": ...}};
+                  Claude receives plain text. Injects ctx-start: skip (logged as skip) so
                   the rule does not run ctx-start again, and ctx-start: warning when a skipped
                   directory sits under an enabled ancestor context or git rejects the repository
                   for dubious ownership (logged as warn). Clears other tools' inherited session ID
@@ -254,10 +255,17 @@ def decide(tool, f, turn):
     return run_start(d, sid, env_name)
 
 
-def emit(tool, text):
+def emit(tool, text, turn=False):
     if tool == "antigravity":
         data = json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]} if text else {},
                           ensure_ascii=False)
+    elif tool == "codex" and text:
+        # Codex parses stdout starting with [ as JSON, so wrap it in hookSpecificOutput.
+        event = "UserPromptSubmit" if turn else "SessionStart"
+        data = json.dumps(
+            {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}},
+            ensure_ascii=False,
+        )
     elif tool in TOOLS and text:
         data = text
     else:
@@ -336,7 +344,7 @@ def main():
         action = e.args[0]
     except Exception:
         action = "error"
-    emit(tool, text)
+    emit(tool, text, turn)
     if action not in QUIET:
         # Both modes share the log, so the prefix tells a turn failure from a SessionStart one.
         log(tool, "turn-" + action if turn else action, f, t0)

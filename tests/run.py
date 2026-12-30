@@ -517,6 +517,18 @@ class WorktreeAndDirLifecycleTests(IsolatedTestCase):
         self.assertIn("[z-agent turn]", p_turn.stdout)
         self.assertIn("z-agent: on ", p_turn.stdout)
 
+        p_cx = self.run_code_bin("ctx-hook", ["codex"], cwd=plain_dir, stdin_text=turn_in)
+        self.assertEqual(p_cx.returncode, 0)
+        cx_out = json.loads(p_cx.stdout)
+        self.assertEqual(cx_out["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertIn("[z-agent hook]", cx_out["hookSpecificOutput"]["additionalContext"])
+
+        p_cx_turn = self.run_code_bin("ctx-hook", ["codex", "turn"], cwd=plain_dir, stdin_text=turn_in)
+        self.assertEqual(p_cx_turn.returncode, 0)
+        cx_turn_out = json.loads(p_cx_turn.stdout)
+        self.assertEqual(cx_turn_out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn("[z-agent turn]", cx_turn_out["hookSpecificOutput"]["additionalContext"])
+
         self.run_code_bin("ctx-config", ["--global", "--publish-confirm", "ask"], cwd=plain_dir)
         pub_in = json.dumps({
             "tool_name": "PowerShell",

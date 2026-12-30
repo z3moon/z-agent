@@ -46,6 +46,17 @@ d = json.loads(sys.stdin.read())
 assert isinstance(d, dict) and set(d) <= {"injectSteps"}
 sys.stdout.write("".join(s["systemMessage"]["systemMessage"] for s in d.get("injectSteps", [])))' <<<"$1"
 }
+cmsg() {
+  python3 -c '
+import json, sys
+want = sys.argv[1]
+d = json.loads(sys.stdin.read())
+assert isinstance(d, dict) and set(d) == {"hookSpecificOutput"}, d
+h = d["hookSpecificOutput"]
+assert isinstance(h, dict) and set(h) == {"hookEventName", "additionalContext"}, h
+assert h["hookEventName"] == want and isinstance(h["additionalContext"], str), h
+sys.stdout.write(h["additionalContext"])' "$2" <<<"$1"
+}
 marked() { case "$1" in "$MARK"*) return 0 ;; esac; return 1; }
 lastlog() { tail -n 1 "$LOG" 2>/dev/null; }
 nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
@@ -54,9 +65,8 @@ nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
 skipped() { marked "$1" && grep -q "^ctx-start: skip (not a linked worktree) $2\$" <<<"$1"; }
 good=1
 for d in "$HOME/repo" "$S/plain"; do
-  for t in claude codex; do
-    hk $t "$(std sid-n "$d")"; [ $rc -eq 0 ] && skipped "$out" "$d" || good=0
-  done
+  hk claude "$(std sid-n "$d")"; [ $rc -eq 0 ] && skipped "$out" "$d" || good=0
+  hk codex "$(std sid-n "$d")"; [ $rc -eq 0 ] && skipped "$(cmsg "$out" SessionStart)" "$d" || good=0
   hk antigravity "$(agy sid-n "$d")"; [ $rc -eq 0 ] && skipped "$(amsg "$out")" "$d" || good=0
 done
 if [ $good -eq 1 ] && grep -q ' antigravity skip ' "$LOG" && grep -q ' codex skip ' "$LOG"; then
@@ -78,8 +88,9 @@ if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && marked "$msg" && grep -qx 'ctx-session: si
   ok "Antigravity wraps output in injectSteps systemMessage"; else bad "worktree antigravity rc=$rc/$jrc $out"; fi
 
 hk codex "$(std sid-x "$WT")"
-if [ $rc -eq 0 ] && marked "$out" && grep -qx 'ctx-session: sid-x added' <<<"$out" && lastlog | grep -q ' codex start '; then
-  ok "Codex emits plain text"; else bad "worktree codex rc=$rc $out"; fi
+msg=$(cmsg "$out" SessionStart); jrc=$?
+if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && marked "$msg" && grep -qx 'ctx-session: sid-x added' <<<"$msg" && lastlog | grep -q ' codex start '; then
+  ok "Codex wraps output in hookSpecificOutput JSON"; else bad "worktree codex rc=$rc/$jrc $out"; fi
 
 # Dir mode
 N=$HOME/notes; mkdir -p "$N"
@@ -94,24 +105,27 @@ N1=$HOME/one; mkdir -p "$N1"
 (cd "$N1" && "$C/bin/ctx-init" --on >/dev/null 2>&1)
 H1=$S/data/workspaces/one/main/HANDOFF.md
 hk codex "$(std sid-q "$N1")"
-if [ $rc -eq 0 ] && marked "$out" && grep -qF -- '--session sid-q --no-topic' <<<"$out" && ! grep -qx '  - sid-q' "$H1"; then
-  ok "single topic asks instead of binding"; else bad "dir mode single rc=$rc $out"; fi
+msg=$(cmsg "$out" SessionStart); jrc=$?
+if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && marked "$msg" && grep -qF -- '--session sid-q --no-topic' <<<"$msg" && ! grep -qx '  - sid-q' "$H1"; then
+  ok "single topic asks instead of binding"; else bad "dir mode single rc=$rc/$jrc $out"; fi
 
 (cd "$N1" && "$C/bin/ctx-start" --session sid-q --no-topic >/dev/null 2>&1)
 hk codex "$(std sid-q "$N1")"
-if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: skip (no topic for this session)' <<<"$out" \
+msg=$(cmsg "$out" SessionStart); jrc=$?
+if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && marked "$msg" && grep -q '^ctx-start: skip (no topic for this session)' <<<"$msg" \
    && lastlog | grep -q ' codex skip parent=- sid=sid-q '; then
-  ok "session that chose no topic gets the skip line on the next start"; else bad "no-topic hook rc=$rc $out $(lastlog)"; fi
+  ok "session that chose no topic gets the skip line on the next start"; else bad "no-topic hook rc=$rc/$jrc $out $(lastlog)"; fi
 
 out=$(std sid-e "$N1" | ANTIGRAVITY_CONVERSATION_ID=other "$C/bin/ctx-hook" codex 2>/dev/null); rc=$?
+msg_cx=$(cmsg "$out" SessionStart 2>/dev/null); jrc_cx=$?
 out_cl=$(std sid-e2 "$N1" | ANTIGRAVITY_CONVERSATION_ID=other CODEX_THREAD_ID=other2 "$C/bin/ctx-hook" claude 2>/dev/null); rc_cl=$?
 out_ag=$(agy sid-e3 "$N1" | CLAUDE_CODE_SESSION_ID=other CODEX_THREAD_ID=other2 "$C/bin/ctx-hook" antigravity 2>/dev/null); rc_ag=$?
 msg_ag=$(amsg "$out_ag" 2>/dev/null); jrc_ag=$?
-if [ $rc -eq 0 ] && marked "$out" && grep -qF -- '--session sid-e --topic <topic>' <<<"$out" \
+if [ $rc -eq 0 ] && [ $jrc_cx -eq 0 ] && marked "$msg_cx" && grep -qF -- '--session sid-e --topic <topic>' <<<"$msg_cx" \
    && [ $rc_cl -eq 0 ] && marked "$out_cl" && grep -qF -- '--session sid-e2 --topic <topic>' <<<"$out_cl" \
    && [ $rc_ag -eq 0 ] && [ $jrc_ag -eq 0 ] && marked "$msg_ag" && grep -qF -- '--session sid-e3 --topic <topic>' <<<"$msg_ag"; then
   ok "hook clears foreign tools' inherited session env vars in dir mode"
-else bad "foreign env rc=$rc/$rc_cl/$rc_ag/$jrc_ag out=[$out] cl=[$out_cl] ag=[$out_ag] $(lastlog)"; fi
+else bad "foreign env rc=$rc/$jrc_cx/$rc_cl/$rc_ag/$jrc_ag out=[$out] cl=[$out_cl] ag=[$out_ag] $(lastlog)"; fi
 
 # Subagent
 before=$(cat "$H")
@@ -256,10 +270,11 @@ git -C "$HOME/wsuper/sw" -c protocol.file.allow=always submodule -q update --ini
 hk claude "$(std sid-sw0 "$HOME/wsuper/sw")"
 before_sw=$(cat "$S/data/workspaces/super/sw/HANDOFF.md")
 hk codex "$(std sid-sw1 "$HOME/wsuper/sw/sub")"
-if [ $rc -eq 0 ] && marked "$out" && grep -q '^ctx-start: warning ' <<<"$out" \
-   && grep -qF '~/wsuper/sw (worktree, offset ./sub)' <<<"$out" \
+msg=$(cmsg "$out" SessionStart); jrc=$?
+if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && marked "$msg" && grep -q '^ctx-start: warning ' <<<"$msg" \
+   && grep -qF '~/wsuper/sw (worktree, offset ./sub)' <<<"$msg" \
    && [ "$(cat "$S/data/workspaces/super/sw/HANDOFF.md")" = "$before_sw" ] && lastlog | grep -q ' codex warn '; then
-  ok "hook injects ancestor warning for submodule inside linked worktree (Codex)"; else bad "hook submod rc=$rc [$out] $(lastlog)"; fi
+  ok "hook injects ancestor warning for submodule inside linked worktree (Codex)"; else bad "hook submod rc=$rc/$jrc [$out] $(lastlog)"; fi
 
 # Multiple ancestors both appear in injected hook warning, while a regular subdir of an enabled sub-git-repo attaches normally
 (cd "$AOSP/pkgs/core" && "$C/bin/ctx-init" --on --nested >/dev/null 2>&1)
@@ -479,12 +494,13 @@ s = open(p).read()
 open(p, "w").write(re.sub(r"(?m)^metrics:.*$", "metrics: [G1]", s, count=1))
 PY
 hkt codex "$(std sid-t3 "$WT")"
-if [ $rc -eq 0 ] && grep -q '^- Goal: metrics G1\. Stay within the focus below' <<<"$out" \
-   && grep -qx '  1\. G1 first goal' <<<"$out" && grep -qx '  - G3 third' <<<"$out" \
-   && ! grep -q 'G4\|detail' <<<"$out" \
-   && grep -qxF -- "- TODO: 2 open in $TODO, next \"T1 first task\". Add new work there before its first file edit." <<<"$out" \
-   && [ "$(nbytes "$out")" -le 1000 ]; then
-  ok "turn hook shows goal, three focus lines, and the next open TODO ($(nbytes "$out") bytes)"; else bad "turn full rc=$rc [$out]"; fi
+msg=$(cmsg "$out" UserPromptSubmit); jrc=$?
+if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && grep -q '^- Goal: metrics G1\. Stay within the focus below' <<<"$msg" \
+   && grep -qx '  1\. G1 first goal' <<<"$msg" && grep -qx '  - G3 third' <<<"$msg" \
+   && ! grep -q 'G4\|detail' <<<"$msg" \
+   && grep -qxF -- "- TODO: 2 open in $TODO, next \"T1 first task\". Add new work there before its first file edit." <<<"$msg" \
+   && [ "$(nbytes "$msg")" -le 1000 ]; then
+  ok "turn hook shows goal, three focus lines, and the next open TODO ($(nbytes "$msg") bytes)"; else bad "turn full rc=$rc/$jrc [$out]"; fi
 
 hkt claude "$(std sid-t4 "$S/plain")"
 if [ $rc -eq 0 ] && [ "$(sed -n 1p <<<"$out")" = "$OFF" ] && grep -q '^- Goal: stay within the focus below' <<<"$out" \
