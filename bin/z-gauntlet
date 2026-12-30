@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _ctx_compat  # noqa: E402
@@ -66,6 +66,8 @@ SUPPORTED_BACKENDS = ("claude", "codex", "agy")
 SUPPORTED_ARTIFACT_TYPES = ("text", "image")
 WIN_RULES = ("overall", "per-model")
 PIECE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+DEFAULT_RETENTION_DAYS = 14
+LEGACY_ACTIVE_GRACE_S = 24 * 3600
 
 
 @dataclass
@@ -221,7 +223,6 @@ def _project_slug(workdir: Path) -> str:
 
 def create_run_dir(workdir: Path, name: str | None = None) -> Path:
     project_dir = gauntlet_state_root() / _project_slug(workdir)
-    project_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     label = ""
     if name:
@@ -229,14 +230,237 @@ def create_run_dir(workdir: Path, name: str | None = None) -> Path:
         if cleaned:
             label = f"-{cleaned}"
     for _ in range(16):
+        project_dir.mkdir(parents=True, exist_ok=True)
         run_dir = project_dir / f"{stamp}{label}-{secrets.token_hex(2)}"
         try:
             run_dir.mkdir(parents=False, exist_ok=False)
             (run_dir / "bar").mkdir(exist_ok=True)
             return run_dir.resolve()
-        except FileExistsError:
+        except (FileExistsError, FileNotFoundError):
             continue
     raise RuntimeError(f"Could not allocate unique gauntlet run directory under {project_dir}")
+
+
+def retention_days_from_env() -> float:
+    raw = os.environ.get("Z_GAUNTLET_RETENTION_DAYS")
+    if raw is None or not raw.strip():
+        return float(DEFAULT_RETENTION_DAYS)
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        print(
+            f"Warning: ignoring invalid Z_GAUNTLET_RETENTION_DAYS={raw!r}; using {DEFAULT_RETENTION_DAYS} days.",
+            file=sys.stderr,
+        )
+        return float(DEFAULT_RETENTION_DAYS)
+    if not math.isfinite(val):
+        print(
+            f"Warning: ignoring non-finite Z_GAUNTLET_RETENTION_DAYS={raw!r}; using {DEFAULT_RETENTION_DAYS} days.",
+            file=sys.stderr,
+        )
+        return float(DEFAULT_RETENTION_DAYS)
+    return 0.0 if val <= 0 else val
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    return (
+        _ctx_compat.same_path(str(a), str(b))
+        or _is_strictly_under(a, b)
+        or _is_strictly_under(b, a)
+    )
+
+
+def _looks_like_run_dir(run_dir: Path) -> bool:
+    for name in ("state.json", "spec.json", "progress.html", "critic_schema.json", "STOP"):
+        p = run_dir / name
+        if p.is_file() and not _ctx_compat.is_link(str(p)):
+            return True
+    bar_dir = run_dir / "bar"
+    return bar_dir.is_dir() and not _ctx_compat.is_link(str(bar_dir))
+
+
+def _dir_stats(path: Path) -> tuple[float, int] | None:
+    """Return (latest_mtime, total_bytes) under path without following links."""
+    try:
+        latest = path.lstat().st_mtime
+    except OSError:
+        return None
+    total_bytes = 0
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if _ctx_compat.is_link(entry.path):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if st.st_mtime > latest:
+                        latest = st.st_mtime
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        total_bytes += st.st_size
+        except OSError:
+            continue
+    return latest, total_bytes
+
+
+def _safe_rmtree(path: Path) -> None:
+    if _ctx_compat.is_link(str(path)):
+        return
+    if _ctx_compat.IS_WINDOWS:
+        # Remove nested links first so older Windows Python never follows junctions in rmtree.
+        for root_str, dirnames, filenames in os.walk(str(path), topdown=True, followlinks=False):
+            for name in list(dirnames):
+                child = os.path.join(root_str, name)
+                if _ctx_compat.is_link(child):
+                    _ctx_compat.remove_link(child)
+                    dirnames.remove(name)
+            for name in filenames:
+                child = os.path.join(root_str, name)
+                if _ctx_compat.is_link(child):
+                    _ctx_compat.remove_link(child)
+    shutil.rmtree(path)
+
+
+def _is_run_active(run_dir: Path, *, latest_mtime: float, now: float) -> bool:
+    state_file = run_dir / "state.json"
+    if _ctx_compat.is_link(str(state_file)) or not state_file.is_file():
+        return False
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    pieces = data.get("pieces")
+    has_live_piece = isinstance(pieces, list) and any(
+        isinstance(p, dict) and p.get("status") in ("running", "pending")
+        for p in pieces
+    )
+    if not has_live_piece:
+        return False
+    pid = data.get("pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        return _ctx_compat.pid_alive(pid)
+    # Fall back to a recency guard for state files created before pid tracking.
+    return (now - latest_mtime) < LEGACY_ACTIVE_GRACE_S
+
+
+def _format_bytes(num_bytes: int) -> str:
+    size = float(max(0, num_bytes))
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024.0 or unit == "GB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{num_bytes} B"
+
+
+def prune_runs(
+    days: float,
+    *,
+    dry_run: bool = False,
+    exclude: Path | Iterable[Path] | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    state_root = gauntlet_state_root()
+    now_ts = time.time() if now is None else now
+    cutoff = now_ts - (days * 86400.0)
+    if exclude is None:
+        excluded: list[Path] = []
+    elif isinstance(exclude, Path):
+        excluded = [exclude]
+    else:
+        excluded = list(exclude)
+
+    removed: list[str] = []
+    skipped_active: list[str] = []
+    failed: list[str] = []
+    freed_bytes = 0
+
+    if not state_root.is_dir():
+        return {
+            "state_root": str(state_root),
+            "days": days,
+            "dry_run": dry_run,
+            "removed": removed,
+            "skipped_active": skipped_active,
+            "failed": failed,
+            "freed_bytes": freed_bytes,
+        }
+
+    try:
+        with os.scandir(state_root) as it:
+            project_entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        project_entries = []
+
+    for proj_entry in project_entries:
+        if _ctx_compat.is_link(proj_entry.path) or not proj_entry.is_dir(follow_symlinks=False):
+            continue
+        proj_dir = Path(proj_entry.path)
+        try:
+            with os.scandir(proj_dir) as it:
+                run_entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for run_entry in run_entries:
+            if _ctx_compat.is_link(run_entry.path) or not run_entry.is_dir(follow_symlinks=False):
+                continue
+            run_dir = Path(run_entry.path)
+            if any(_paths_overlap(run_dir, ex) for ex in excluded):
+                continue
+            if not _looks_like_run_dir(run_dir):
+                continue
+            stats = _dir_stats(run_dir)
+            if stats is None:
+                continue
+            latest_mtime, size_bytes = stats
+            if _is_run_active(run_dir, latest_mtime=latest_mtime, now=now_ts):
+                skipped_active.append(str(run_dir))
+                continue
+            if days > 0 and latest_mtime >= cutoff:
+                continue
+            if not dry_run:
+                try:
+                    _safe_rmtree(run_dir)
+                except OSError:
+                    failed.append(str(run_dir))
+                    continue
+            removed.append(str(run_dir))
+            freed_bytes += size_bytes
+
+        if not dry_run and not any(_paths_overlap(proj_dir, ex) for ex in excluded):
+            try:
+                proj_dir.rmdir()
+            except OSError:
+                pass
+
+    return {
+        "state_root": str(state_root),
+        "days": days,
+        "dry_run": dry_run,
+        "removed": removed,
+        "skipped_active": skipped_active,
+        "failed": failed,
+        "freed_bytes": freed_bytes,
+    }
+
+
+def _auto_sweep_runs(*, exclude: Path | Iterable[Path] | None = None) -> None:
+    days = retention_days_from_env()
+    if days <= 0:
+        return
+    try:
+        prune_runs(days, dry_run=False, exclude=exclude)
+    except OSError:
+        pass
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -1223,6 +1447,7 @@ class StateWriter:
     def _flush_locked(self) -> None:
         self.gauntlet_dir.mkdir(parents=True, exist_ok=True)
         state_json = {
+            "pid": os.getpid(),
             "goal": self.goal,
             "builder": self.builder_name,
             "critics": self.critic_backends,
@@ -1702,6 +1927,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         print(f"Error: workdir does not exist or is not a directory: {workdir}", file=sys.stderr)
         return 2
     run_dir = create_run_dir(workdir, name=args.name)
+    _auto_sweep_runs(exclude=run_dir)
     payload = {
         "run_dir": str(run_dir),
         "spec_path": str(run_dir / "spec.json"),
@@ -1712,6 +1938,45 @@ def cmd_init(args: argparse.Namespace) -> int:
     }
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     return 0
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    if args.days is None:
+        env_days = retention_days_from_env()
+        days = env_days if env_days > 0 else float(DEFAULT_RETENTION_DAYS)
+    else:
+        if not math.isfinite(args.days) or args.days < 0:
+            print("Error: --days must be a finite number >= 0.", file=sys.stderr)
+            return 2
+        days = 0.0 if args.days == 0 else float(args.days)
+
+    result = prune_runs(days, dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 1 if result["failed"] else 0
+
+    verb = "Would remove" if args.dry_run else "Removed"
+    for path in result["removed"]:
+        print(f"{verb}: {path}")
+    for path in result["failed"]:
+        print(f"Warning: failed to remove {path}", file=sys.stderr)
+    count = len(result["removed"])
+    skipped = len(result["skipped_active"])
+    failed_count = len(result["failed"])
+    size_str = _format_bytes(result["freed_bytes"])
+    notes = []
+    if skipped:
+        notes.append(f"skipped {skipped} active")
+    if failed_count:
+        notes.append(f"{failed_count} failed")
+    note_str = f" ({', '.join(notes)})" if notes else ""
+    if count == 0:
+        print(f"Nothing to prune{note_str}.")
+    elif args.dry_run:
+        print(f"Dry run: would prune {count} run(s), freeing {size_str}{note_str}.")
+    else:
+        print(f"Pruned {count} run(s), freed {size_str}{note_str}.")
+    return 1 if failed_count else 0
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
@@ -1853,6 +2118,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         states,
     )
     writer.flush()
+    _auto_sweep_runs(exclude=[gauntlet_dir, spec_path.parent])
 
     total_critics = len(critic_backends) * args.critics
     builder_mode = "yolo" if args.yolo else "restricted"
@@ -1963,6 +2229,20 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--workdir", default=None, help="Target project directory (default: current directory)")
     p_init.add_argument("--name", default=None, help="Optional short slug included in the run directory name")
     p_init.set_defaults(func=cmd_init)
+
+    p_prune = sub.add_parser(
+        "prune",
+        help="Remove expired inactive run directories under ~/.local/state/z-agent/gauntlet/",
+    )
+    p_prune.add_argument(
+        "--days",
+        type=float,
+        default=None,
+        help="Delete inactive runs older than N days (default: positive Z_GAUNTLET_RETENTION_DAYS or 14; 0 removes all inactive)",
+    )
+    p_prune.add_argument("--dry-run", action="store_true", help="List runs that would be removed without deleting")
+    p_prune.add_argument("--json", action="store_true", help="Print prune summary as JSON")
+    p_prune.set_defaults(func=cmd_prune)
 
     p_schema = sub.add_parser("schema", help="Print a minimal spec.json template and field notes")
     p_schema.set_defaults(func=cmd_schema)

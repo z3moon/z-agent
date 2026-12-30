@@ -677,6 +677,12 @@ class StrategyAndFanoutTests(IsolatedTestCase):
         self.assertEqual(p_detect.returncode, 0, p_detect.stdout + "\n" + p_detect.stderr)
         self.assertIsInstance(json.loads(p_detect.stdout).get("installed"), list)
 
+        p_prune = self.run_code_bin("z-gauntlet", ["prune", "--dry-run", "--json"], env=env)
+        self.assertEqual(p_prune.returncode, 0, p_prune.stdout + "\n" + p_prune.stderr)
+        prune_info = json.loads(p_prune.stdout)
+        self.assertEqual(prune_info["removed"], [])
+        self.assertTrue(prune_info["dry_run"])
+
 
 def main():
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
