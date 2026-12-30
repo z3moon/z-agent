@@ -89,6 +89,7 @@ SUPPORTED_ARTIFACT_TYPES = ("text", "image")
 WIN_RULES = ("overall", "per-model")
 PIECE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DEFAULT_RETENTION_COUNT = 5
+DEFAULT_BUILDER_TIMEOUT_S = 1800
 LEGACY_ACTIVE_GRACE_S = 24 * 3600
 
 
@@ -1731,6 +1732,7 @@ def run_piece_loop(
     max_rounds: int | None,
     deadline: float | None,
     timeout_s: int,
+    builder_timeout_s: int = DEFAULT_BUILDER_TIMEOUT_S,
     writer: StateWriter,
     control: RunControl | None = None,
 ) -> PieceState:
@@ -1915,8 +1917,8 @@ def run_piece_loop(
     while True:
         if control.is_stopped():
             return _stop_state()
-        call_timeout = _effective_timeout(timeout_s, deadline)
-        if call_timeout is None:
+        builder_timeout = _effective_timeout(builder_timeout_s, deadline)
+        if builder_timeout is None:
             return _stop_state("Time limit reached")
         if max_rounds is not None and judged_rounds >= max_rounds:
             return _stop_state(f"Reached user-specified max_rounds={max_rounds}")
@@ -1942,7 +1944,7 @@ def run_piece_loop(
                 cwd=workdir,
                 model=builder_model,
                 yolo=yolo,
-                timeout_s=call_timeout,
+                timeout_s=builder_timeout,
                 control=control,
             )
             last_builder_s = b_res.duration_s
@@ -2416,6 +2418,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.timeout < 1:
         print("Error: --timeout must be >= 1.", file=sys.stderr)
         return 2
+    if args.builder_timeout < 1:
+        print("Error: --builder-timeout must be >= 1.", file=sys.stderr)
+        return 2
     if args.max_rounds is not None and args.max_rounds < 1:
         print("Error: --max-rounds must be >= 1.", file=sys.stderr)
         return 2
@@ -2524,6 +2529,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 max_rounds=args.max_rounds,
                 deadline=deadline,
                 timeout_s=args.timeout,
+                builder_timeout_s=args.builder_timeout,
                 writer=writer,
                 control=control,
             )
@@ -2651,7 +2657,15 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--max-rounds", type=int, default=None, help="Optional cap, omitted by default")
     p_run.add_argument("--max-minutes", type=float, default=None, help="Optional wall-clock cap")
     p_run.add_argument("--parallel", type=int, default=1, help="Max concurrent pieces (default 1)")
-    p_run.add_argument("--timeout", type=int, default=600, help="Per-call timeout in seconds")
+    p_run.add_argument(
+        "--timeout", type=int, default=600, help="Timeout in seconds for each critic, capture, and check call (default 600)"
+    )
+    p_run.add_argument(
+        "--builder-timeout",
+        type=int,
+        default=DEFAULT_BUILDER_TIMEOUT_S,
+        help=f"Timeout in seconds for each builder call (default {DEFAULT_BUILDER_TIMEOUT_S})",
+    )
     p_run.set_defaults(func=cmd_run)
 
     args = parser.parse_args(argv)

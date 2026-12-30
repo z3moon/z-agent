@@ -183,6 +183,7 @@ When executing a gauntlet prompt (either after "I can run this here." or when a 
    ~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder <tool> --critic <csv> --critics <N> [--win-rule overall|per-model] [--max-rounds <M>]
    ```
    - By default, the builder runs with each CLI's yolo flag (`claude --dangerously-skip-permissions`, `codex exec --dangerously-bypass-approvals-and-sandbox`, `agy --dangerously-skip-permissions`) while critics stay read-only and sandboxed, and run without the user's global instructions. Mention this when starting the run, and pass `--no-yolo` if the user wants restricted builder permissions (for example, with untrusted reference bars).
+   - Each builder call may run for 30 minutes. Raise `--builder-timeout <seconds>` when one round needs longer, such as a large 3D scene.
 6. **Surface the live progress page.** At run start and again in your final summary, print the exact `progress_url` (`file:///...`) from `z-gauntlet init` (or the URL on the `Progress page:` line from `z-gauntlet run`) as plain text on its own line without Markdown links, backticks, relative paths (such as `.gauntlet/progress.html`), or short link labels, so it stays clickable and browser copy-pasteable across Claude Code, Codex, and Antigravity. Tell the user they can stop anytime with Ctrl-C or `touch <stop_file>`.
 7. **Hand over the output.** In the final summary, give the full path from the `Output directory:` line of `z-gauntlet run`. If the runner says the directory gets deleted, tell the user and offer to copy all of it where they want.
 

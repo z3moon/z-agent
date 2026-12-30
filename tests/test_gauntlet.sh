@@ -449,6 +449,39 @@ class GauntletUnitTests(unittest.TestCase):
             self.assertIn("Q1 fake 3:0 | Q2 fake 0:3", page)
             self.assertIn("3 per question", page)
 
+    def test_builder_has_its_own_longer_timeout(self) -> None:
+        seen = []
+
+        class TimedAdapter(FakeAdapter):
+            def run_builder(self, prompt, *, timeout_s, **kwargs):
+                seen.append(("builder", timeout_s))
+                return super().run_builder(prompt, timeout_s=timeout_s, **kwargs)
+
+            def run_critic(self, prompt, *, timeout_s, **kwargs):
+                seen.append(("critic", timeout_s))
+                return super().run_critic(prompt, timeout_s=timeout_s, **kwargs)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("strong bar\n", encoding="utf-8")
+            spec = root / "spec.json"
+            spec.write_text(json.dumps({"goal": "G", "pieces": [{
+                "id": "p1", "title": "P1", "instructions": "Do it",
+                "artifact_path": "out/piece.md", "bar_path": "bar.md",
+            }]}), encoding="utf-8")
+
+            def run(*argv):
+                seen.clear()
+                with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: TimedAdapter(name, win_on_round=1)):
+                    rc = gauntlet.main(["run", str(spec), "--state-dir", str(root / "st"), "--critics", "1", *argv])
+                return rc, list(seen)
+
+            self.assertEqual(run(), (0, [("builder", 1800), ("critic", 600)]))
+            self.assertEqual(
+                run("--builder-timeout", "9000", "--timeout", "30"), (0, [("builder", 9000), ("critic", 30)])
+            )
+            self.assertEqual(run("--builder-timeout", "0"), (2, []))
+
     def test_queued_critics_do_not_outlive_the_deadline(self) -> None:
         class HangingCritic(FakeAdapter):
             def run_critic(self, prompt, *, timeout_s, **kwargs):
