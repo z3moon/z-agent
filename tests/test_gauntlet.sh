@@ -23,8 +23,10 @@ import io
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -1220,6 +1222,75 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertEqual(rc, 130)
                 self.assertIn(f"Interrupted by user. Progress: {progress_url}", int_buf.getvalue())
                 self.assertIn(f"Output directory: {info['workdir']}", int_buf.getvalue())
+
+    def test_review_criteria_asks_each_critic_once(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.txt").write_text("bar prose", encoding="utf-8")
+            (root / "bar.png").write_bytes(b"png")
+            piece = {"title": "T", "instructions": "Do it", "judge_criteria": "Which has more insight per sentence?"}
+            spec = {"goal": "Write essay", "pieces": [
+                {**piece, "id": "text", "artifact_path": "a.txt", "bar_path": "bar.txt"},
+                {**piece, "id": "image", "artifact_path": "a.png", "bar_path": "bar.png", "artifact_type": "image"},
+                {**piece, "id": "none", "artifact_path": "b.txt", "bar_path": "bar.txt", "judge_criteria": None},
+            ]}
+            (root / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+            issue = {"quote": "per sentence", "problem": "p", "fix": "f"}
+            calls = []
+
+            class Reviewer:
+                def __init__(self, name):
+                    self.name = name
+
+                def run_critic(self, prompt, *, cwd, schema_path, images, model, timeout_s, control=None):
+                    calls.append((self.name, prompt, [i.name for i in images], cwd))
+                    assert all(i.parent == cwd and i.is_file() and str(i) in prompt for i in images)
+                    assert (model, timeout_s) == ("m1", 7) and control is not None
+                    assert "issues" in json.loads(schema_path.read_text(encoding="utf-8"))["properties"]
+                    if self.name == "agy" and images:
+                        return gauntlet.RunResult(False, error="boom")
+                    return gauntlet.RunResult(True, structured={"issues": [issue]})
+
+            def review(*argv):
+                buf = io.StringIO()
+                with mock.patch.object(gauntlet, "get_adapter", side_effect=Reviewer), redirect_stdout(buf), \
+                        redirect_stderr(io.StringIO()):
+                    return gauntlet.main([
+                        "review-criteria", str(root / "spec.json"), "--timeout", "7", *argv,
+                    ]), buf.getvalue()
+
+            rc, out = review("--critic", "claude,agy", "--critic-model", "claude=m1,agy=m1")
+            self.assertEqual(rc, 1)
+            self.assertEqual(json.loads(out), {
+                "text": {"claude": {"issues": [issue]}, "agy": {"issues": [issue]}},
+                "image": {"claude": {"issues": [issue]}, "agy": {"error": "boom"}},
+            })
+            self.assertEqual(len(calls), 4)
+            for _, prompt, images, cwd in calls:
+                for text in ("insight per sentence", "Write essay", "Do it", "Do not add, drop, or replace a quality"):
+                    self.assertIn(text, prompt)
+                self.assertEqual("bar prose" in prompt, not images)
+                self.assertFalse(cwd.exists())
+
+            self.assertEqual(review("--critic", "claude", "--critic-model", "m1")[0], 0)
+
+            first = threading.Lock()
+
+            def interrupted(*args, control, **kwargs):
+                # A second signal would raise KeyboardInterrupt in the main thread.
+                if first.acquire(blocking=False):
+                    os.kill(os.getpid(), signal.SIGTERM)
+                while not control.is_stopped():
+                    time.sleep(0.01)
+                return gauntlet.RunResult(False, error="stopped")
+
+            with mock.patch.object(Reviewer, "run_critic", interrupted):
+                self.assertEqual(review("--critic", "claude"), (130, ""))
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
+            spec["pieces"] = spec["pieces"][2:]
+            (root / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+            self.assertEqual(review("--critic", "claude")[0], 2)
 
     def test_schema_notes_and_tilde_bar_path(self) -> None:
         buf = io.StringIO()

@@ -167,13 +167,20 @@ When executing a gauntlet prompt (either after "I can run this here." or when a 
    - The builder starts in `workdir`, so give absolute paths in `"instructions"` for any project files it must read elsewhere.
    - After inspecting the fetched bar, prefer setting `"judge_criteria"` to a short judging question naming 2-3 concrete, transferable craft qualities the bar demonstrates that fit the goal (avoid generic "better overall" phrasing and bar-specific layout or style tells), keeping it topic-neutral when the bar covers a different subject or brand so the blind critic cannot identify which candidate matches the goal.
    - Omit optional keys or leave them `null` if unused.
-4. **Run the deterministic runner.** Execute the exact command baked into the prompt with `<spec_path>` replaced by `spec_path` from `init`:
+4. **Have the critic models review the judging question once.** Run this with the same `--critic` list as the runner command, then edit `"judge_criteria"` in `spec.json`:
+   ```bash
+   ~/.config/z-agent/bin/z-gauntlet review-criteria <spec_path> --critic <csv>
+   ```
+   - It prints each model's issues as JSON after a few minutes, so allow for that in the shell timeout.
+   - Apply an issue only when at least two models raise the same problem. If only one model was asked or replied, apply the ones you agree with. If all fail, keep the draft.
+   - Fix wording only. Keep the qualities you took from the bar, weigh them equally unless the user said otherwise, keep the question topic-neutral, and do not review again after editing.
+5. **Run the deterministic runner.** Execute the exact command baked into the prompt with `<spec_path>` replaced by `spec_path` from `init`:
    ```bash
    ~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder <tool> --critic <csv> --critics <N> [--win-rule overall|per-model] [--max-rounds <M>]
    ```
    - By default, the builder runs with each CLI's yolo flag (`claude --dangerously-skip-permissions`, `codex exec --dangerously-bypass-approvals-and-sandbox`, `agy --dangerously-skip-permissions`) while critics stay read-only and sandboxed, and run without the user's global instructions. Mention this when starting the run, and pass `--no-yolo` if the user wants restricted builder permissions (for example, with untrusted reference bars).
-5. **Surface the live progress page.** At run start and again in your final summary, print the exact `progress_url` (`file:///...`) from `z-gauntlet init` (or the URL on the `Progress page:` line from `z-gauntlet run`) as plain text on its own line without Markdown links, backticks, relative paths (such as `.gauntlet/progress.html`), or short link labels, so it stays clickable and browser copy-pasteable across Claude Code, Codex, and Antigravity. Tell the user they can stop anytime with Ctrl-C or `touch <stop_file>`.
-6. **Hand over the output.** In the final summary, give the full path from the `Output directory:` line of `z-gauntlet run`. If the runner says the directory gets deleted, tell the user and offer to copy all of it where they want.
+6. **Surface the live progress page.** At run start and again in your final summary, print the exact `progress_url` (`file:///...`) from `z-gauntlet init` (or the URL on the `Progress page:` line from `z-gauntlet run`) as plain text on its own line without Markdown links, backticks, relative paths (such as `.gauntlet/progress.html`), or short link labels, so it stays clickable and browser copy-pasteable across Claude Code, Codex, and Antigravity. Tell the user they can stop anytime with Ctrl-C or `touch <stop_file>`.
+7. **Hand over the output.** In the final summary, give the full path from the `Output directory:` line of `z-gauntlet run`. If the runner says the directory gets deleted, tell the user and offer to copy all of it where they want.
 
 ## What breaks a gauntlet loop
 

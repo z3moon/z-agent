@@ -44,6 +44,27 @@ CRITIC_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+CRITERIA_REVIEW_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "issues": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "quote": {"type": "string"},
+                    "problem": {"type": "string"},
+                    "fix": {"type": "string"},
+                },
+                "required": ["quote", "problem", "fix"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["issues"],
+    "additionalProperties": False,
+}
+
 SPEC_EXAMPLE: dict[str, Any] = {
     "goal": "<overall goal>",
     "workdir": "<workdir from z-gauntlet init>",
@@ -1273,6 +1294,37 @@ def build_critic_prompt(
     )
 
 
+def build_criteria_review_prompt(*, goal: str, piece: dict[str, Any], bar: Path) -> str:
+    is_image = piece.get("artifact_type") == "image"
+    reference = (
+        f"Inspect the reference image: {bar}"
+        if is_image
+        else "=== REFERENCE ===\n" + bar.read_text(encoding="utf-8", errors="replace") + "\n=== END REFERENCE ==="
+    )
+    return (
+        "Review the wording of a judging question. Independent AI judges will see a new work and a published "
+        "reference, unlabeled as A and B, answer the question, and name the loser's biggest gap. "
+        "The gap goes back to the author of the new work, who tries again.\n\n"
+        f"Overall goal: {goal}\n"
+        f"The new work: {piece['title']}. {piece['instructions']}\n\n"
+        f"Draft judging question: {piece['judge_criteria']}\n\n"
+        "The draft deliberately names qualities that the reference shows. Do not add, drop, or replace a quality. "
+        "Report only wording that would distort verdicts or feedback, such as:\n"
+        '- ratios like "per sentence" that reward density over substance\n'
+        "- no stated weight between the qualities\n"
+        "- a hint about which candidate is the reference or which one fits the goal\n"
+        f"- no instruction to ignore what should not count, such as the {'scene, characters, and camera' if is_image else 'subject and length'}\n"
+        f"- no request to {'name the region' if is_image else 'quote the passage'} that shows the biggest gap\n\n"
+        "A fix must not mention the goal's topic or the reference, because the judges must not learn which candidate is which. "
+        "Report at most three issues, most serious first, or none if the draft is fine. "
+        "Do not use tools except to view the reference image if there is one.\n\n"
+        f"{reference}\n\n"
+        # agy critics get no schema enforcement, so the shape is spelled out here.
+        'Return ONLY JSON in this shape: {"issues": [{"quote": "exact words from the draft, or empty if something '
+        'is missing", "problem": "how it distorts verdicts or feedback", "fix": "replacement or added wording"}]}'
+    )
+
+
 def detect_installed_backends() -> list[str]:
     return [name for name in SUPPORTED_BACKENDS if shutil.which(name)]
 
@@ -2126,6 +2178,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "- artifact_type is 'text' (default) or 'image' (optional capture_cmd renders artifact_path).\n"
         "- measurable_bar is builder-only and never sent to blind critics.\n"
         "- After inspecting the fetched bar, prefer setting judge_criteria to a short judging question naming 2-3 concrete, transferable craft qualities the bar demonstrates that fit the goal (avoid generic phrasing and bar-specific layout or style tells), keeping it topic-neutral when the bar covers a different subject or brand.\n"
+        "- Before the run, review judge_criteria once with '~/.config/z-agent/bin/z-gauntlet review-criteria <spec_path> --critic <csv>', and change only wording that at least two critic models flag (if only one model was asked or replied, what you agree with). Keep the qualities themselves.\n"
         "- Omit unused optional fields or leave them null.",
         flush=True,
     )
@@ -2174,6 +2227,112 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0 if all_ok else 1
 
 
+def _stop_on_signals(control: RunControl) -> tuple[list[int], Callable[[], None]]:
+    """Stop control on SIGINT or SIGTERM. Return the received signals and a function that restores the old handlers."""
+    received: list[int] = []
+    if threading.current_thread() is not threading.main_thread():
+        return received, lambda: None
+
+    # Signal handlers avoid raising mid-flush so worker threads can stop cleanly.
+    def _handle_signal(signum: int, frame: Any) -> None:
+        del frame
+        if received:
+            raise KeyboardInterrupt
+        received.append(signum)
+        control.request_stop(f"signal-{signum}")
+
+    old = {sig: signal.signal(sig, _handle_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    def _restore() -> None:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+    return received, _restore
+
+
+def _load_spec(spec_path: Path) -> tuple[dict[str, Any], Path, list[dict[str, Any]]]:
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    if not isinstance(spec, dict):
+        raise ValueError("spec.json root must be a JSON object.")
+    raw_workdir = spec.get("workdir")
+    if raw_workdir is None:
+        raw_workdir = "."
+    if not isinstance(raw_workdir, str) or not raw_workdir.strip():
+        raise ValueError("spec.json 'workdir' must be a non-empty string or null.")
+    workdir = _resolve_path(spec_path.parent, raw_workdir)
+    if not workdir.is_dir():
+        raise ValueError(f"spec.json 'workdir' does not exist or is not a directory: {workdir}")
+    return spec, workdir, validate_spec(spec, workdir)
+
+
+def cmd_review_criteria(args: argparse.Namespace) -> int:
+    try:
+        backends = parse_critic_backends(args.critic)
+        model_map = resolve_backend_models(args.critic_model, backends, "--critic-model")
+        spec_path = _resolve_path(Path.cwd(), args.spec)
+        spec, workdir, pieces = _load_spec(spec_path)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.timeout < 1:
+        print("Error: --timeout must be >= 1.", file=sys.stderr)
+        return 2
+
+    stop_file = spec_path.parent / "STOP"
+    if stop_file.exists():
+        stop_file.unlink()
+    control = RunControl(stop_file)
+
+    def _review(piece: dict[str, Any], backend: str) -> dict[str, Any]:
+        is_image = piece.get("artifact_type") == "image"
+        tmp_dir = Path(tempfile.mkdtemp(prefix="gauntlet_criteria_"))
+        try:
+            source = _resolve_path(workdir, piece["bar_path"])
+            # Critics can only read files in their own directory.
+            bar = tmp_dir / ("reference" + (source.suffix or (".png" if is_image else ".txt")).lower())
+            shutil.copyfile(source, bar)
+            schema_path = tmp_dir / "schema.json"
+            schema_path.write_text(json.dumps(CRITERIA_REVIEW_SCHEMA), encoding="utf-8")
+            res = get_adapter(backend).run_critic(
+                build_criteria_review_prompt(goal=spec["goal"], piece=piece, bar=bar),
+                cwd=tmp_dir,
+                schema_path=schema_path,
+                images=[bar] if is_image else [],
+                model=model_map.get(backend),
+                timeout_s=args.timeout,
+                control=control,
+            )
+        except OSError as exc:
+            return {"error": str(exc)}
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        issues = (res.structured or {}).get("issues")
+        if not res.ok or not isinstance(issues, list):
+            return {"error": res.error or "no issues list in the reply"}
+        return {"issues": issues}
+
+    jobs = [(p, b) for p in pieces if (p.get("judge_criteria") or "").strip() for b in backends]
+    if not jobs:
+        print("Error: no piece has judge_criteria to review.", file=sys.stderr)
+        return 2
+    received_signal, restore_signals = _stop_on_signals(control)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda job: _review(*job), jobs))
+    except KeyboardInterrupt:
+        control.request_stop("interrupted", force=True)
+    finally:
+        restore_signals()
+    if received_signal:
+        print("Interrupted by user.", file=sys.stderr)
+        return 130
+    report: dict[str, dict[str, Any]] = {}
+    for (piece, backend), result in zip(jobs, results):
+        report.setdefault(piece["id"], {})[backend] = result
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 1 if any("error" in r for r in results) else 0
+
+
 def _print_output_dir(workdir: Path) -> None:
     print(f"Output directory: {workdir}", flush=True)
     keep = retention_count_from_env()
@@ -2203,18 +2362,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     spec_path = _resolve_path(Path.cwd(), args.spec)
     try:
-        spec = json.loads(spec_path.read_text(encoding="utf-8"))
-        if not isinstance(spec, dict):
-            raise ValueError("spec.json root must be a JSON object.")
-        raw_workdir = spec.get("workdir")
-        if raw_workdir is None:
-            raw_workdir = "."
-        if not isinstance(raw_workdir, str) or not raw_workdir.strip():
-            raise ValueError("spec.json 'workdir' must be a non-empty string or null.")
-        workdir = _resolve_path(spec_path.parent, raw_workdir)
-        if not workdir.is_dir():
-            raise ValueError(f"spec.json 'workdir' does not exist or is not a directory: {workdir}")
-        pieces = validate_spec(spec, workdir)
+        spec, workdir, pieces = _load_spec(spec_path)
         builder_name = args.builder or args.backend
         critic_backends = parse_critic_backends(args.critic or builder_name)
         active_backends = list(dict.fromkeys([builder_name, *critic_backends]))
@@ -2288,24 +2436,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     max_concurrency = max(workers, args.critic_workers)
     control = RunControl(stop_file, max_concurrency=max_concurrency)
 
-    received_signal: list[int] = []
-    old_sigint = None
-    old_sigterm = None
-
-    # Signal handlers avoid raising mid-flush so worker threads can stop cleanly.
-    def _handle_signal(signum: int, frame: Any) -> None:
-        del frame
-        if received_signal:
-            raise KeyboardInterrupt
-        received_signal.append(signum)
-        control.request_stop(f"signal-{signum}")
-
-    in_main_thread = threading.current_thread() is threading.main_thread()
-    if in_main_thread:
-        old_sigint = signal.getsignal(signal.SIGINT)
-        old_sigterm = signal.getsignal(signal.SIGTERM)
-        signal.signal(signal.SIGINT, _handle_signal)
-        signal.signal(signal.SIGTERM, _handle_signal)
+    received_signal, restore_signals = _stop_on_signals(control)
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
     futs: list[concurrent.futures.Future[PieceState]] = []
@@ -2344,9 +2475,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         for fut in futs:
             fut.cancel()
         pool.shutdown(wait=not interrupted)
-        if in_main_thread:
-            signal.signal(signal.SIGINT, old_sigint)
-            signal.signal(signal.SIGTERM, old_sigterm)
+        restore_signals()
 
     if interrupted or received_signal:
         def _mark_remaining_stopped() -> None:
@@ -2406,6 +2535,15 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("--model", default=None, help="Single model or backend=model,... pairs")
     p_check.add_argument("--timeout", type=int, default=120)
     p_check.set_defaults(func=cmd_check)
+
+    p_review = sub.add_parser(
+        "review-criteria", help="Ask each critic backend once for wording problems in the spec's judge_criteria"
+    )
+    p_review.add_argument("spec", help="Path to spec.json")
+    p_review.add_argument("--critic", required=True, help="Comma-separated critic backends (e.g. agy,claude,codex)")
+    p_review.add_argument("--critic-model", default=None, help="Single model or backend=model,... pairs")
+    p_review.add_argument("--timeout", type=int, default=300, help="Per-call timeout in seconds")
+    p_review.set_defaults(func=cmd_review_criteria)
 
     p_run = sub.add_parser("run", help="Run a gauntlet spec until every piece wins blind")
     p_run.add_argument("spec", help="Path to spec.json")
