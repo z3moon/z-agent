@@ -22,11 +22,12 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -1130,32 +1131,53 @@ class GauntletUnitTests(unittest.TestCase):
                         os.utime(p, (ts, ts))
                 return rdir
 
-            stale_won = _make_run(
-                "old-proj",
-                "20260101-000000-aaaa",
-                age_days=20,
-                state={"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]},
-                extra_bytes=2048,
-            )
-            fresh_won = _make_run(
-                "cur-proj",
-                "20261228-000000-bbbb",
-                age_days=2,
-                state={"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]},
-                extra_bytes=1024,
-            )
-            active_live = _make_run(
+            active_old = _make_run(
                 "cur-proj",
                 "20260101-000000-live",
                 age_days=30,
                 state={"pid": os.getpid(), "pieces": [{"id": "p1", "status": "running"}]},
                 extra_bytes=512,
             )
-            crashed_old = _make_run(
-                "cur-proj",
-                "20260101-000000-dead",
-                age_days=20,
+            r1_oldest = _make_run(
+                "old-proj",
+                "20260102-000000-aaaa",
+                age_days=28,
+                state={"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]},
+                extra_bytes=2048,
+            )
+            r2_crashed = _make_run(
+                "old-proj",
+                "20260103-000000-dead",
+                age_days=25,
                 state={"pid": 999999, "pieces": [{"id": "p1", "status": "running"}]},
+                extra_bytes=1024,
+            )
+            r3_old_kept = _make_run(
+                "proj-a",
+                "20260105-000000-r003",
+                age_days=20,
+                state={"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]},
+                extra_bytes=512,
+            )
+            r4 = _make_run(
+                "proj-a",
+                "20261220-000000-r004",
+                age_days=8,
+                state={"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]},
+                extra_bytes=512,
+            )
+            r5 = _make_run(
+                "proj-b",
+                "20261223-000000-r005",
+                age_days=6,
+                state={"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]},
+                extra_bytes=512,
+            )
+            r6 = _make_run(
+                "proj-b",
+                "20261227-000000-r006",
+                age_days=2,
+                state={"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]},
                 extra_bytes=512,
             )
             legacy_recent = _make_run(
@@ -1171,60 +1193,109 @@ class GauntletUnitTests(unittest.TestCase):
             env_base = {"Z_GAUNTLET_STATE_DIR": str(state_root)}
             with mock.patch.dict(os.environ, env_base, clear=False):
                 with mock.patch.object(gauntlet._ctx_compat, "pid_alive", side_effect=lambda p: p == os.getpid()):
-                    # Invalid --days values fail fast with rc=2.
-                    self.assertEqual(gauntlet.main(["prune", "--days", "-1"]), 2)
-                    self.assertEqual(gauntlet.main(["prune", "--days", "nan"]), 2)
+                    self.assertEqual(gauntlet.main(["prune", "--keep", "-1"]), 2)
+                    with self.assertRaises(ValueError):
+                        gauntlet.prune_runs(-1)
 
-                    # Dry run reports expired inactive runs without deleting anything.
+                    # Dry run keeps the 5 most recent runs regardless of age.
                     buf = io.StringIO()
                     with redirect_stdout(buf):
                         rc = gauntlet.main(["prune", "--dry-run", "--json"])
                     self.assertEqual(rc, 0)
                     dry = json.loads(buf.getvalue())
                     self.assertTrue(dry["dry_run"])
+                    self.assertEqual(dry["keep"], 5)
                     self.assertEqual(len(dry["removed"]), 2)
-                    self.assertIn(str(stale_won), dry["removed"])
-                    self.assertIn(str(crashed_old), dry["removed"])
-                    self.assertIn(str(active_live), dry["skipped_active"])
+                    self.assertIn(str(r1_oldest), dry["removed"])
+                    self.assertIn(str(r2_crashed), dry["removed"])
+                    self.assertNotIn(str(r3_old_kept), dry["removed"])
+                    self.assertIn(str(active_old), dry["skipped_active"])
                     self.assertIn(str(legacy_recent), dry["skipped_active"])
-                    self.assertGreaterEqual(dry["freed_bytes"], 2560)
-                    self.assertTrue(stale_won.is_dir())
+                    self.assertGreaterEqual(dry["freed_bytes"], 3072)
+                    self.assertTrue(r1_oldest.is_dir())
 
-                    # Z_GAUNTLET_RETENTION_DAYS=0 disables auto-sweep on init.
-                    with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_DAYS": "0"}):
+                    # Z_GAUNTLET_RETENTION_COUNT=0 disables auto-sweep on init.
+                    with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_COUNT": "0"}):
                         init_buf = io.StringIO()
                         with redirect_stdout(init_buf):
                             rc = gauntlet.main(["init", "--workdir", str(project)])
                         self.assertEqual(rc, 0)
-                        self.assertTrue(stale_won.is_dir())
-                        self.assertTrue(crashed_old.is_dir())
+                        init_disabled_run = Path(json.loads(init_buf.getvalue())["run_dir"])
+                        self.assertTrue(r1_oldest.is_dir())
+                        self.assertTrue(r2_crashed.is_dir())
 
-                    # Default 14-day auto-sweep on init removes stale runs and empty project dirs.
-                    with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_DAYS": ""}):
+                    # Manual prune without --keep still defaults to 5 when env disables auto-sweep.
+                    with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_COUNT": "0"}):
+                        buf_zero_env = io.StringIO()
+                        with redirect_stdout(buf_zero_env):
+                            rc = gauntlet.main(["prune", "--dry-run", "--json"])
+                        self.assertEqual(rc, 0)
+                        self.assertEqual(json.loads(buf_zero_env.getvalue())["keep"], 5)
+
+                    # Ensure deterministic ordering between consecutive init calls on coarse clocks.
+                    ts_prev = time.time() - 5.0
+                    for root_str, dirs, files in os.walk(str(init_disabled_run), topdown=False):
+                        for name in files:
+                            os.utime(os.path.join(root_str, name), (ts_prev, ts_prev))
+                        for name in dirs:
+                            os.utime(os.path.join(root_str, name), (ts_prev, ts_prev))
+                    os.utime(init_disabled_run, (ts_prev, ts_prev))
+
+                    # Default latest-5 auto-sweep on init prunes older inactive runs and empty project dirs.
+                    with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_COUNT": ""}):
                         init_buf = io.StringIO()
                         with redirect_stdout(init_buf):
                             rc = gauntlet.main(["init", "--workdir", str(project)])
                         self.assertEqual(rc, 0)
-                        self.assertFalse(stale_won.exists())
+                        init_run2 = Path(json.loads(init_buf.getvalue())["run_dir"])
+                        self.assertFalse(r1_oldest.exists())
+                        self.assertFalse(r2_crashed.exists())
                         self.assertFalse((state_root / "old-proj").exists())
-                        self.assertFalse(crashed_old.exists())
-                        self.assertTrue(fresh_won.is_dir())
-                        self.assertTrue(active_live.is_dir())
+                        self.assertFalse(r3_old_kept.exists())
+                        self.assertFalse(r4.exists())
+                        self.assertFalse((state_root / "proj-a").exists())
+                        self.assertTrue(init_run2.is_dir())
+                        self.assertTrue(init_disabled_run.is_dir())
                         self.assertTrue(legacy_recent.is_dir())
+                        self.assertTrue(r6.is_dir())
+                        self.assertTrue(r5.is_dir())
+                        self.assertTrue(active_old.is_dir())
 
-                    # Manual prune --days 0 clears remaining inactive runs while preserving active runs and symlink targets.
+                    # Z_GAUNTLET_RETENTION_COUNT sets the default count for manual prune.
+                    with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_COUNT": "2"}):
+                        buf_env = io.StringIO()
+                        with redirect_stdout(buf_env):
+                            rc = gauntlet.main(["prune", "--dry-run", "--json"])
+                        self.assertEqual(rc, 0)
+                        env_dry = json.loads(buf_env.getvalue())
+                        self.assertEqual(env_dry["keep"], 2)
+                        self.assertEqual(set(env_dry["removed"]), {str(r6), str(r5)})
+
+                    # Manual prune --keep 0 clears remaining inactive runs while preserving active runs and symlink targets.
                     buf = io.StringIO()
                     with redirect_stdout(buf):
-                        rc = gauntlet.main(["prune", "--days", "0", "--json"])
+                        rc = gauntlet.main(["prune", "--keep", "0", "--json"])
                     self.assertEqual(rc, 0)
                     pruned = json.loads(buf.getvalue())
-                    self.assertIn(str(fresh_won), pruned["removed"])
-                    self.assertFalse(fresh_won.exists())
-                    self.assertTrue(active_live.is_dir())
+                    self.assertEqual(pruned["keep"], 0)
+                    self.assertEqual(
+                        set(pruned["removed"]),
+                        {str(init_run2), str(init_disabled_run), str(r6), str(r5)},
+                    )
+                    self.assertFalse(r6.exists())
+                    self.assertFalse(r5.exists())
+                    self.assertTrue(active_old.is_dir())
                     self.assertTrue(legacy_recent.is_dir())
                     self.assertTrue((outside / "keep.txt").is_file())
 
-                    # Running an old pre-created run dir must exclude itself from auto-sweep.
+                    # Running an old pre-created run dir excludes itself from auto-sweep.
+                    for idx in range(5):
+                        _make_run(
+                            "filler-proj",
+                            f"2026122{idx}-000000-fil{idx}",
+                            age_days=5 - idx,
+                            state={"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]},
+                        )
                     old_self = _make_run("self-proj", "20260101-000000-self", age_days=30, state=None)
                     (old_self / "bar" / "ref.txt").write_text("bar\n", encoding="utf-8")
                     self_spec = old_self / "spec.json"
@@ -1261,7 +1332,9 @@ class GauntletUnitTests(unittest.TestCase):
                 with redirect_stdout(buf):
                     rc = gauntlet.main(["prune", "--json"])
                 self.assertEqual(rc, 0)
-                self.assertEqual(json.loads(buf.getvalue())["removed"], [])
+                missing_payload = json.loads(buf.getvalue())
+                self.assertEqual(missing_payload["removed"], [])
+                self.assertEqual(missing_payload["keep"], 5)
 
                 buf_txt = io.StringIO()
                 with redirect_stdout(buf_txt):
@@ -1272,12 +1345,30 @@ class GauntletUnitTests(unittest.TestCase):
             state_root = root / "state_root"
             ts_old = time.time() - 20 * 86400.0
 
+            # Unrelated empty dir under state_root must not be removed when untouched.
+            unrelated_empty = state_root / "other-empty"
+            unrelated_empty.mkdir(parents=True)
+
             # Unrelated 2-level dir without gauntlet markers must never be deleted.
             unrelated = state_root / "other-app" / "data"
             unrelated.mkdir(parents=True)
             (unrelated / "notes.txt").write_text("keep\n", encoding="utf-8")
             os.utime(unrelated / "notes.txt", (ts_old, ts_old))
             os.utime(unrelated, (ts_old, ts_old))
+
+            # Five newer runs push the two older edge-case runs past the default latest-5 window.
+            newer_runs: list[Path] = []
+            for idx in range(5):
+                rdir = state_root / "recent" / f"2026122{idx}-000000-new{idx}"
+                rdir.mkdir(parents=True)
+                (rdir / "state.json").write_text(
+                    json.dumps({"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]}),
+                    encoding="utf-8",
+                )
+                ts_recent = time.time() - (5 - idx) * 3600.0
+                os.utime(rdir / "state.json", (ts_recent, ts_recent))
+                os.utime(rdir, (ts_recent, ts_recent))
+                newer_runs.append(rdir)
 
             # Non-UTF-8 corrupt state.json must not crash init/run/prune and is treated as inactive.
             corrupt_run = state_root / "p" / "20260101-000000-bad1"
@@ -1286,7 +1377,7 @@ class GauntletUnitTests(unittest.TestCase):
             os.utime(corrupt_run / "state.json", (ts_old, ts_old))
             os.utime(corrupt_run, (ts_old, ts_old))
 
-            # Legacy active run older than 24h grace is pruned.
+            # Legacy active run older than 24h grace is pruned once past the keep window.
             legacy_expired = state_root / "p" / "20260101-000000-leg2"
             legacy_expired.mkdir(parents=True)
             (legacy_expired / "state.json").write_text(
@@ -1297,21 +1388,15 @@ class GauntletUnitTests(unittest.TestCase):
             os.utime(legacy_expired, (ts_old, ts_old))
 
             with mock.patch.dict(os.environ, {"Z_GAUNTLET_STATE_DIR": str(state_root)}):
-                self.assertEqual(gauntlet.main(["prune", "--days", "inf"]), 2)
-                self.assertEqual(gauntlet.main(["prune", "--days=-inf"]), 2)
+                # Invalid or negative env var falls back to 5 with a warning instead of disabling.
+                for bad_val in ("5x", "3.5", "-2"):
+                    err_buf = io.StringIO()
+                    with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_COUNT": bad_val}):
+                        with redirect_stderr(err_buf):
+                            self.assertEqual(gauntlet.retention_count_from_env(), 5)
+                    self.assertIn("Warning:", err_buf.getvalue())
 
-                # Invalid env var falls back to 14 days with a warning instead of silently disabling.
-                with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_DAYS": "14d"}):
-                    self.assertEqual(gauntlet.retention_days_from_env(), 14.0)
-
-                # Negative zero normalizes to 0.0 in JSON output.
-                buf_zero = io.StringIO()
-                with redirect_stdout(buf_zero):
-                    rc = gauntlet.main(["prune", "--days", "-0.0", "--dry-run", "--json"])
-                self.assertEqual(rc, 0)
-                self.assertEqual(str(json.loads(buf_zero.getvalue())["days"]), "0.0")
-
-                # Human-readable prune output removes corrupt + expired legacy runs, keeps unrelated dir.
+                # Human-readable prune output removes corrupt + expired legacy runs, keeps 5 newer + unrelated dir.
                 buf_human = io.StringIO()
                 with redirect_stdout(buf_human):
                     rc = gauntlet.main(["prune"])
@@ -1319,7 +1404,25 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertIn("Pruned 2 run(s)", buf_human.getvalue())
                 self.assertFalse(corrupt_run.exists())
                 self.assertFalse(legacy_expired.exists())
+                for rdir in newer_runs:
+                    self.assertTrue(rdir.is_dir())
                 self.assertTrue((unrelated / "notes.txt").is_file())
+                self.assertTrue(unrelated_empty.is_dir())
+
+                # Equal mtime_ns breaks ties by run directory name descending.
+                tied_ts_ns = int((time.time() - 10) * 1e9)
+                tie_a = state_root / "tie" / "20261229-000001-aaaa"
+                tie_b = state_root / "tie" / "20261229-000002-bbbb"
+                for rdir in (tie_a, tie_b):
+                    rdir.mkdir(parents=True)
+                    sf = rdir / "state.json"
+                    sf.write_text(json.dumps({"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]}), encoding="utf-8")
+                    os.utime(sf, ns=(tied_ts_ns, tied_ts_ns))
+                    os.utime(rdir, ns=(tied_ts_ns, tied_ts_ns))
+                tie_dry = gauntlet.prune_runs(1, dry_run=True)
+                self.assertIn(str(tie_a), tie_dry["removed"])
+                self.assertNotIn(str(tie_b), tie_dry["removed"])
+                shutil.rmtree(state_root / "tie")
 
                 # Running with --state-dir elsewhere still protects spec_path.parent under state_root.
                 project = root / "proj2"

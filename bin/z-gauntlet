@@ -66,7 +66,7 @@ SUPPORTED_BACKENDS = ("claude", "codex", "agy")
 SUPPORTED_ARTIFACT_TYPES = ("text", "image")
 WIN_RULES = ("overall", "per-model")
 PIECE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-DEFAULT_RETENTION_DAYS = 14
+DEFAULT_RETENTION_COUNT = 5
 LEGACY_ACTIVE_GRACE_S = 24 * 3600
 
 
@@ -241,25 +241,25 @@ def create_run_dir(workdir: Path, name: str | None = None) -> Path:
     raise RuntimeError(f"Could not allocate unique gauntlet run directory under {project_dir}")
 
 
-def retention_days_from_env() -> float:
-    raw = os.environ.get("Z_GAUNTLET_RETENTION_DAYS")
+def retention_count_from_env() -> int:
+    raw = os.environ.get("Z_GAUNTLET_RETENTION_COUNT")
     if raw is None or not raw.strip():
-        return float(DEFAULT_RETENTION_DAYS)
+        return DEFAULT_RETENTION_COUNT
     try:
-        val = float(raw.strip())
+        val = int(raw.strip())
     except ValueError:
         print(
-            f"Warning: ignoring invalid Z_GAUNTLET_RETENTION_DAYS={raw!r}; using {DEFAULT_RETENTION_DAYS} days.",
+            f"Warning: ignoring invalid Z_GAUNTLET_RETENTION_COUNT={raw!r}; using {DEFAULT_RETENTION_COUNT}.",
             file=sys.stderr,
         )
-        return float(DEFAULT_RETENTION_DAYS)
-    if not math.isfinite(val):
+        return DEFAULT_RETENTION_COUNT
+    if val < 0:
         print(
-            f"Warning: ignoring non-finite Z_GAUNTLET_RETENTION_DAYS={raw!r}; using {DEFAULT_RETENTION_DAYS} days.",
+            f"Warning: ignoring negative Z_GAUNTLET_RETENTION_COUNT={raw!r}; using {DEFAULT_RETENTION_COUNT}.",
             file=sys.stderr,
         )
-        return float(DEFAULT_RETENTION_DAYS)
-    return 0.0 if val <= 0 else val
+        return DEFAULT_RETENTION_COUNT
+    return val
 
 
 def _paths_overlap(a: Path, b: Path) -> bool:
@@ -279,10 +279,10 @@ def _looks_like_run_dir(run_dir: Path) -> bool:
     return bar_dir.is_dir() and not _ctx_compat.is_link(str(bar_dir))
 
 
-def _dir_stats(path: Path) -> tuple[float, int] | None:
-    """Return (latest_mtime, total_bytes) under path without following links."""
+def _dir_stats(path: Path) -> tuple[int, int] | None:
+    """Return (latest_mtime_ns, total_bytes) under path without following links."""
     try:
-        latest = path.lstat().st_mtime
+        latest = path.lstat().st_mtime_ns
     except OSError:
         return None
     total_bytes = 0
@@ -298,8 +298,8 @@ def _dir_stats(path: Path) -> tuple[float, int] | None:
                         st = entry.stat(follow_symlinks=False)
                     except OSError:
                         continue
-                    if st.st_mtime > latest:
-                        latest = st.st_mtime
+                    if st.st_mtime_ns > latest:
+                        latest = st.st_mtime_ns
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(Path(entry.path))
                     elif entry.is_file(follow_symlinks=False):
@@ -362,16 +362,29 @@ def _format_bytes(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
+@dataclass(frozen=True)
+class _PruneCandidate:
+    latest_mtime_ns: int
+    run_name: str
+    run_str: str
+    run_dir: Path
+    proj_dir: Path
+    size_bytes: int
+    is_excluded: bool
+    is_active: bool
+
+
 def prune_runs(
-    days: float,
+    keep: int,
     *,
     dry_run: bool = False,
     exclude: Path | Iterable[Path] | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
+    if keep < 0:
+        raise ValueError("keep must be >= 0.")
     state_root = gauntlet_state_root()
     now_ts = time.time() if now is None else now
-    cutoff = now_ts - (days * 86400.0)
     if exclude is None:
         excluded: list[Path] = []
     elif isinstance(exclude, Path):
@@ -387,7 +400,7 @@ def prune_runs(
     if not state_root.is_dir():
         return {
             "state_root": str(state_root),
-            "days": days,
+            "keep": keep,
             "dry_run": dry_run,
             "removed": removed,
             "skipped_active": skipped_active,
@@ -401,6 +414,7 @@ def prune_runs(
     except OSError:
         project_entries = []
 
+    runs: list[_PruneCandidate] = []
     for proj_entry in project_entries:
         if _ctx_compat.is_link(proj_entry.path) or not proj_entry.is_dir(follow_symlinks=False):
             continue
@@ -414,37 +428,64 @@ def prune_runs(
             if _ctx_compat.is_link(run_entry.path) or not run_entry.is_dir(follow_symlinks=False):
                 continue
             run_dir = Path(run_entry.path)
-            if any(_paths_overlap(run_dir, ex) for ex in excluded):
-                continue
             if not _looks_like_run_dir(run_dir):
                 continue
             stats = _dir_stats(run_dir)
             if stats is None:
                 continue
-            latest_mtime, size_bytes = stats
-            if _is_run_active(run_dir, latest_mtime=latest_mtime, now=now_ts):
-                skipped_active.append(str(run_dir))
-                continue
-            if days > 0 and latest_mtime >= cutoff:
-                continue
-            if not dry_run:
-                try:
-                    _safe_rmtree(run_dir)
-                except OSError:
-                    failed.append(str(run_dir))
-                    continue
-            removed.append(str(run_dir))
-            freed_bytes += size_bytes
+            latest_mtime_ns, size_bytes = stats
+            is_excluded = any(_paths_overlap(run_dir, ex) for ex in excluded)
+            is_active = False if is_excluded else _is_run_active(
+                run_dir, latest_mtime=latest_mtime_ns / 1e9, now=now_ts
+            )
+            runs.append(
+                _PruneCandidate(
+                    latest_mtime_ns=latest_mtime_ns,
+                    run_name=run_dir.name,
+                    run_str=str(run_dir),
+                    run_dir=run_dir,
+                    proj_dir=proj_dir,
+                    size_bytes=size_bytes,
+                    is_excluded=is_excluded,
+                    is_active=is_active,
+                )
+            )
 
-        if not dry_run and not any(_paths_overlap(proj_dir, ex) for ex in excluded):
+    runs.sort(key=lambda c: (c.latest_mtime_ns, c.run_name, c.run_str), reverse=True)
+
+    touched_project_dirs: set[Path] = set()
+    for idx, cand in enumerate(runs):
+        if cand.is_excluded:
+            continue
+        if cand.is_active:
+            skipped_active.append(cand.run_str)
+            continue
+        if idx < keep:
+            continue
+        if not dry_run:
             try:
-                proj_dir.rmdir()
+                _safe_rmtree(cand.run_dir)
             except OSError:
-                pass
+                failed.append(cand.run_str)
+                continue
+            touched_project_dirs.add(cand.proj_dir)
+        removed.append(cand.run_str)
+        freed_bytes += cand.size_bytes
+
+    if not dry_run:
+        for proj_dir in sorted(touched_project_dirs):
+            if (
+                not _ctx_compat.is_link(str(proj_dir))
+                and not any(_paths_overlap(proj_dir, ex) for ex in excluded)
+            ):
+                try:
+                    proj_dir.rmdir()
+                except OSError:
+                    pass
 
     return {
         "state_root": str(state_root),
-        "days": days,
+        "keep": keep,
         "dry_run": dry_run,
         "removed": removed,
         "skipped_active": skipped_active,
@@ -454,11 +495,11 @@ def prune_runs(
 
 
 def _auto_sweep_runs(*, exclude: Path | Iterable[Path] | None = None) -> None:
-    days = retention_days_from_env()
-    if days <= 0:
+    keep = retention_count_from_env()
+    if keep <= 0:
         return
     try:
-        prune_runs(days, dry_run=False, exclude=exclude)
+        prune_runs(keep, dry_run=False, exclude=exclude)
     except OSError:
         pass
 
@@ -1941,16 +1982,16 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
-    if args.days is None:
-        env_days = retention_days_from_env()
-        days = env_days if env_days > 0 else float(DEFAULT_RETENTION_DAYS)
+    if args.keep is None:
+        env_keep = retention_count_from_env()
+        keep = env_keep if env_keep > 0 else DEFAULT_RETENTION_COUNT
     else:
-        if not math.isfinite(args.days) or args.days < 0:
-            print("Error: --days must be a finite number >= 0.", file=sys.stderr)
+        if args.keep < 0:
+            print("Error: --keep must be an integer >= 0.", file=sys.stderr)
             return 2
-        days = 0.0 if args.days == 0 else float(args.days)
+        keep = args.keep
 
-    result = prune_runs(days, dry_run=args.dry_run)
+    result = prune_runs(keep, dry_run=args.dry_run)
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 1 if result["failed"] else 0
@@ -2232,13 +2273,16 @@ def main(argv: list[str] | None = None) -> int:
 
     p_prune = sub.add_parser(
         "prune",
-        help="Remove expired inactive run directories under ~/.local/state/z-agent/gauntlet/",
+        help="Remove older inactive run directories under ~/.local/state/z-agent/gauntlet/",
     )
     p_prune.add_argument(
-        "--days",
-        type=float,
+        "--keep",
+        type=int,
         default=None,
-        help="Delete inactive runs older than N days (default: positive Z_GAUNTLET_RETENTION_DAYS or 14; 0 removes all inactive)",
+        help=(
+            f"Keep the N most recent runs across all projects and delete older inactive runs "
+            f"(default: positive Z_GAUNTLET_RETENTION_COUNT or {DEFAULT_RETENTION_COUNT}; 0 removes all inactive)"
+        ),
     )
     p_prune.add_argument("--dry-run", action="store_true", help="List runs that would be removed without deleting")
     p_prune.add_argument("--json", action="store_true", help="Print prune summary as JSON")

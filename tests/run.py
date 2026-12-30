@@ -681,6 +681,7 @@ class StrategyAndFanoutTests(IsolatedTestCase):
         self.assertEqual(p_prune.returncode, 0, p_prune.stdout + "\n" + p_prune.stderr)
         prune_info = json.loads(p_prune.stdout)
         self.assertEqual(prune_info["removed"], [])
+        self.assertEqual(prune_info["keep"], 5)
         self.assertTrue(prune_info["dry_run"])
 
 

@@ -40,7 +40,7 @@ Requirements: macOS, Linux, or Windows 11 (Developer Mode for unprivileged symli
 | `ctx-resolve` | Print the active context directory (`CTX_DIR`) and context repo root (`CTX_DATA`) for external companion tools (`--topic`, `--json`) |
 | `z-fanout` | Fan out GitHub issue links, tracker extensions (`~/.config/z-agent/fanout.d/*.py`), or plain-text tasks into child herdr or Orca worktree workspaces and agent sessions |
 | `z-sync` | Periodically check and sync tracked git repositories (`add`, `edit`, `remove`, `status`, `run`, `resume`, `config`, `timer`, `merge-driver-handoff`, `install-merge-driver`, `detect-ai`) |
-| `z-gauntlet` | Deterministic Builder vs. blind harsh Critic loop runner across Antigravity, Claude Code, and Codex (`detect`, `init`, `schema`, `check`, `run`, `prune`), storing run state under `~/.local/state/z-agent/gauntlet/` with a 14-day automatic retention sweep (`Z_GAUNTLET_RETENTION_DAYS`, `0` disables auto-sweep) |
+| `z-gauntlet` | Deterministic Builder vs. blind harsh Critic loop runner across Antigravity, Claude Code, and Codex (`detect`, `init`, `schema`, `check`, `run`, `prune`), storing run state under `~/.local/state/z-agent/gauntlet/` and auto-sweeping older inactive runs to keep the 5 most recent across all projects (`Z_GAUNTLET_RETENTION_COUNT`, `0` disables auto-sweep) |
 
 ## Internal Helpers
 
