@@ -86,6 +86,7 @@ Rules for what you fill in:
 
 - Bake the bar in as a concrete, fetchable thing. URL, product name, repo, title.
 - Replace `[RUNNER_FLAGS]` with the exact flags from the user's Ask UI answers, e.g. `--builder claude --critic claude,codex --critics 3 --win-rule per-model` (add `--max-rounds N` only if the user selected a round cap; omit `--win-rule` when only 1 critic model is selected).
+- Change `z-gauntlet init` to `z-gauntlet init --workdir "<absolute project path>"` only when the deliverable belongs in that project (code, a page of its site). Otherwise it goes to `out/` in the run directory.
 - Add a budget or cost ceiling line **only if the user named one**. No default cap.
 - Add tool names only if the goal needs them (image or video generation, a browser, a deploy target).
 - Everything else stays out. No architecture, no file layout, no decomposition, no stack choice unless the user demanded it. The agent decides those, and it decides better than a spec written before the work started.
@@ -138,9 +139,9 @@ At run start and in the final summary, print `progress_url` (`file:///...`) as p
 
 When executing a gauntlet prompt (either after "I can run this here." or when a user pastes the prompt into a fresh session):
 
-1. **Allocate the run directory.** Run `~/.config/z-agent/bin/z-gauntlet init` from the target project directory. It creates a run directory under `~/.local/state/z-agent/gauntlet/` (keeping the target repo clean of runtime state) and prints JSON with `run_dir`, `spec_path`, `bar_dir`, `progress_html`, `progress_url`, `stop_file`, and `workdir`.
+1. **Allocate the run directory.** Run `~/.config/z-agent/bin/z-gauntlet init`, adding `--workdir <project>` only when the deliverable belongs in that project. It creates a run directory under `~/.local/state/z-agent/gauntlet/` and prints JSON with `run_dir`, `spec_path`, `bar_dir`, `progress_html`, `progress_url`, `stop_file`, and `workdir` (`out/` in the run directory by default). Never create a new directory elsewhere for the deliverable.
 2. **Fetch the real bar first.** Save the actual reference files under `bar_dir` (text, screenshots at matched viewports/resolutions, code/benchmarks). Never synthesize a summary in place of the real bar. Before running, verify that each bar file matches the deliverable's medium and stands on its own at the same scope, length, and completeness (never strip images from a comic/page to compare captions against prose).
-3. **Write `spec.json` at `spec_path`.** Do not read `z-gauntlet` source or run `check` first; use this exact schema (`workdir` is the absolute project path from `init`, and `artifact_path` is relative to `workdir`):
+3. **Write `spec.json` at `spec_path`.** Do not read `z-gauntlet` source or run `check` first; use this exact schema (`workdir` comes from `init`, and `artifact_path` is relative to it):
    ```json
    {
      "goal": "<overall goal>",
@@ -150,7 +151,7 @@ When executing a gauntlet prompt (either after "I can run this here." or when a 
          "id": "piece-1",
          "title": "<short piece title>",
          "instructions": "<minimal goal and constraints only; no checklist or architecture>",
-         "artifact_path": "out/piece-1.txt",
+         "artifact_path": "piece-1.txt",
          "bar_path": "<bar_dir from init>/piece-1.txt",
          "artifact_type": "text",
          "capture_cmd": null,
@@ -163,6 +164,7 @@ When executing a gauntlet prompt (either after "I can run this here." or when a 
    ```
    - Set `"artifact_type": "image"` for screenshots/visuals (with optional `"capture_cmd"` to render and save `artifact_path`), and match image file extensions between `artifact_path` and `bar_path` when possible.
    - `"measurable_bar"` is builder-only and never sent to blind critics.
+   - The builder starts in `workdir`, so give absolute paths in `"instructions"` for any project files it must read elsewhere.
    - After inspecting the fetched bar, prefer setting `"judge_criteria"` to a short judging question naming 2-3 concrete, transferable craft qualities the bar demonstrates that fit the goal (avoid generic "better overall" phrasing and bar-specific layout or style tells), keeping it topic-neutral when the bar covers a different subject or brand so the blind critic cannot identify which candidate matches the goal.
    - Omit optional keys or leave them `null` if unused.
 4. **Run the deterministic runner.** Execute the exact command baked into the prompt with `<spec_path>` replaced by `spec_path` from `init`:
@@ -171,6 +173,7 @@ When executing a gauntlet prompt (either after "I can run this here." or when a 
    ```
    - By default, the builder runs with each CLI's yolo flag (`claude --dangerously-skip-permissions`, `codex exec --dangerously-bypass-approvals-and-sandbox`, `agy --dangerously-skip-permissions`) while critics stay read-only and sandboxed, and run without the user's global instructions. Mention this when starting the run, and pass `--no-yolo` if the user wants restricted builder permissions (for example, with untrusted reference bars).
 5. **Surface the live progress page.** At run start and again in your final summary, print the exact `progress_url` (`file:///...`) from `z-gauntlet init` (or the URL on the `Progress page:` line from `z-gauntlet run`) as plain text on its own line without Markdown links, backticks, relative paths (such as `.gauntlet/progress.html`), or short link labels, so it stays clickable and browser copy-pasteable across Claude Code, Codex, and Antigravity. Tell the user they can stop anytime with Ctrl-C or `touch <stop_file>`.
+6. **Hand over the output.** In the final summary, give the full path from the `Output directory:` line of `z-gauntlet run`. If the runner says the directory gets deleted, tell the user and offer to copy all of it where they want.
 
 ## What breaks a gauntlet loop
 

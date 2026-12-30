@@ -46,13 +46,13 @@ CRITIC_SCHEMA: dict[str, Any] = {
 
 SPEC_EXAMPLE: dict[str, Any] = {
     "goal": "<overall goal>",
-    "workdir": "<absolute project workdir from z-gauntlet init>",
+    "workdir": "<workdir from z-gauntlet init>",
     "pieces": [
         {
             "id": "piece-1",
             "title": "<short piece title>",
             "instructions": "<minimal goal and constraints only>",
-            "artifact_path": "out/piece-1.txt",
+            "artifact_path": "piece-1.txt",
             "bar_path": "<bar_dir from z-gauntlet init>/piece-1.txt",
             "artifact_type": "text",
             "capture_cmd": None,
@@ -2059,6 +2059,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         print(f"Error: workdir does not exist or is not a directory: {workdir}", file=sys.stderr)
         return 2
     run_dir = create_run_dir(workdir, name=args.name)
+    if not args.workdir:
+        workdir = run_dir / "out"
+        workdir.mkdir()
     _auto_sweep_runs(exclude=run_dir)
     progress_path = run_dir / "progress.html"
     payload = {
@@ -2118,7 +2121,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
     print(json.dumps(SPEC_EXAMPLE, indent=2, ensure_ascii=False))
     print(
         "\nNotes:\n"
-        "- Run '~/.config/z-agent/bin/z-gauntlet init' first to allocate a run directory under ~/.local/state/z-agent/gauntlet/ (keeps the target repo clean).\n"
+        "- Run '~/.config/z-agent/bin/z-gauntlet init' first to allocate a run directory under ~/.local/state/z-agent/gauntlet/. Deliverables go to its out/ directory unless you pass --workdir <project> because they belong in that project.\n"
         "- Write spec.json at the spec_path from init, set workdir to its workdir, and save reference bars under its bar_dir.\n"
         "- artifact_type is 'text' (default) or 'image' (optional capture_cmd renders artifact_path).\n"
         "- measurable_bar is builder-only and never sent to blind critics.\n"
@@ -2169,6 +2172,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return 0 if all_ok else 1
+
+
+def _print_output_dir(workdir: Path) -> None:
+    print(f"Output directory: {workdir}", flush=True)
+    keep = retention_count_from_env()
+    if keep and _is_strictly_under(workdir, gauntlet_state_root()):
+        print(f"It is deleted after {keep} newer runs. Copy it elsewhere to keep it.", flush=True)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -2252,7 +2262,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         states,
     )
     writer.flush()
-    _auto_sweep_runs(exclude=[gauntlet_dir, spec_path.parent])
+    in_use = [gauntlet_dir, spec_path.parent]
+    # A project workdir can contain the whole state directory, and excluding it would stop every sweep.
+    if _is_strictly_under(workdir, state_root):
+        in_use.append(workdir)
+    _auto_sweep_runs(exclude=in_use)
 
     progress_url = _path_to_file_url(gauntlet_dir / "progress.html")
     total_critics = len(critic_backends) * args.critics
@@ -2342,10 +2356,12 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         writer.update(_mark_remaining_stopped)
         print(f"\nInterrupted by user. Progress: {progress_url}", flush=True)
+        _print_output_dir(workdir)
         return 130
 
     won = sum(1 for s in states if s.status == "won")
     print(f"\nSummary: {won}/{len(states)} pieces won blind. Progress: {progress_url}", flush=True)
+    _print_output_dir(workdir)
     return 0 if won == len(states) else 1
 
 
@@ -2361,7 +2377,7 @@ def main(argv: list[str] | None = None) -> int:
         "init",
         help="Allocate a run directory under ~/.local/state/z-agent/gauntlet/ and print its paths as JSON",
     )
-    p_init.add_argument("--workdir", default=None, help="Target project directory (default: current directory)")
+    p_init.add_argument("--workdir", default=None, help="Project directory the deliverable belongs in (default: out/ in the run directory)")
     p_init.add_argument("--name", default=None, help="Optional short slug included in the run directory name")
     p_init.set_defaults(func=cmd_init)
 

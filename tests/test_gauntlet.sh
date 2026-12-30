@@ -1090,6 +1090,37 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertTrue((run_dir / "progress.html").is_file())
                 self.assertTrue((project / "out" / "piece.md").is_file())
                 self.assertFalse((project / ".gauntlet").exists())
+                self.assertIn(f"Output directory: {project.resolve()}", run_out)
+                self.assertNotIn("It is deleted", run_out)
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    self.assertEqual(gauntlet.main(["init"]), 0)
+                info = json.loads(buf.getvalue())
+                out_dir = Path(info["run_dir"]) / "out"
+                self.assertEqual(Path(info["workdir"]), out_dir)
+                self.assertTrue(out_dir.is_dir())
+                Path(info["spec_path"]).write_text(
+                    json.dumps({
+                        "goal": "Write essay",
+                        "workdir": info["workdir"],
+                        "pieces": [{
+                            "id": "essay",
+                            "title": "Essay",
+                            "instructions": "Write it",
+                            "artifact_path": "out/piece.md",
+                            "bar_path": str(bar_file),
+                        }],
+                    }),
+                    encoding="utf-8",
+                )
+                run_buf = io.StringIO()
+                with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_COUNT": "5"}), \
+                        mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: FakeAdapter(name, win_on_round=1)), \
+                        redirect_stdout(run_buf):
+                    self.assertEqual(gauntlet.main(["run", info["spec_path"], "--builder", "claude"]), 0)
+                self.assertIn(f"Output directory: {out_dir}", run_buf.getvalue())
+                self.assertIn("deleted after 5 newer runs", run_buf.getvalue())
 
                 # Ad-hoc spec placed directly in project still writes runtime state under state_root.
                 adhoc_bar = root / "ext_bar.txt"
@@ -1188,6 +1219,7 @@ class GauntletUnitTests(unittest.TestCase):
                             rc = gauntlet.main(["run", str(spec_path), "--builder", "claude"])
                 self.assertEqual(rc, 130)
                 self.assertIn(f"Interrupted by user. Progress: {progress_url}", int_buf.getvalue())
+                self.assertIn(f"Output directory: {info['workdir']}", int_buf.getvalue())
 
     def test_schema_notes_and_tilde_bar_path(self) -> None:
         buf = io.StringIO()
