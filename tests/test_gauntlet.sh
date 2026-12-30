@@ -1,0 +1,1131 @@
+#!/usr/bin/env bash
+# Unit and CLI tests for bin/z-gauntlet (blinding, adapters, voting, state isolation).
+#
+# Usage  tests/test_gauntlet.sh
+set -u
+SRC="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)"
+BIN="${BIN:-$SRC/bin}"
+S=$(mktemp -d /tmp/zgauntlettest.XXXX)
+S=$(cd "$S" && pwd -P)
+trap 'rm -rf "$S"' EXIT
+
+export HOME="$S/home"
+export Z_GAUNTLET_STATE_DIR="$S/state"
+export Z_GAUNTLET_BIN="$BIN/z-gauntlet"
+mkdir -p "$HOME" "$S/state"
+
+python3 - <<'PY'
+"""Unit tests for bin/z-gauntlet."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import importlib.machinery
+import importlib.util
+
+_gauntlet_path = Path(os.environ["Z_GAUNTLET_BIN"]).resolve()
+_loader = importlib.machinery.SourceFileLoader("z_gauntlet", str(_gauntlet_path))
+_spec = importlib.util.spec_from_loader("z_gauntlet", _loader)
+assert _spec is not None
+gauntlet = importlib.util.module_from_spec(_spec)
+sys.modules["z_gauntlet"] = gauntlet
+_loader.exec_module(gauntlet)
+
+
+class FakeAdapter(gauntlet.BackendAdapter):
+    def __init__(self, name: str, win_on_round: int, *, noop_after_round: int | None = None) -> None:
+        self.name = name
+        self.win_on_round = win_on_round
+        self.noop_after_round = noop_after_round
+        self.builder_calls = 0
+        self.critic_calls = 0
+        self.seen_gaps: list[str] = []
+        self.seen_cwds: list[Path] = []
+        self.seen_yolos: list[bool] = []
+
+    def run_builder(self, prompt, *, cwd, model, yolo, timeout_s, control=None):
+        del model, timeout_s, control
+        self.builder_calls += 1
+        self.seen_yolos.append(yolo)
+        if "Single biggest remaining gap" in prompt:
+            self.seen_gaps.append(prompt)
+        out = cwd / "out" / "piece.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if self.noop_after_round is None or self.builder_calls <= self.noop_after_round:
+            out.write_text(f"ours draft round {self.builder_calls}\n", encoding="utf-8")
+        return gauntlet.RunResult(True, text="updated", duration_s=0.01)
+
+    def run_critic(self, prompt, *, cwd, schema_path, images, model, timeout_s, control=None):
+        del schema_path, images, model, timeout_s, control
+        self.critic_calls += 1
+        self.seen_cwds.append(cwd)
+        assert "=== CANDIDATE A ===" in prompt
+        assert "=== CANDIDATE B ===" in prompt
+        # Determine which slot holds "ours draft" inside this fake to verify blind mapping.
+        part_a = prompt.split("=== CANDIDATE A ===")[1].split("=== END CANDIDATE A ===")[0]
+        ours_slot = "A" if "ours draft" in part_a else "B"
+        bar_slot = "B" if ours_slot == "A" else "A"
+        draft_text = part_a if ours_slot == "A" else prompt.split("=== CANDIDATE B ===")[1]
+        round_num = int(draft_text.split("ours draft round ")[1].split()[0])
+        pick = ours_slot if round_num >= self.win_on_round else bar_slot
+        gap = f"{self.name} gap from round {round_num}"
+        return gauntlet.RunResult(
+            True,
+            structured={"winner": pick, "biggest_gap": gap},
+            duration_s=0.01,
+        )
+
+
+class GauntletUnitTests(unittest.TestCase):
+    def test_blind_pair_swaps_strips_names_and_normalizes_text_ext(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ours = root / "secret_ours_name.md"
+            bar = root / "famous_bar_name.rst"
+            ours.write_text("OURS", encoding="utf-8")
+            bar.write_text("BAR", encoding="utf-8")
+            os.utime(bar, (1_500_000_000, 1_500_000_000))
+
+            blind = root / "blind"
+            blind.mkdir()
+            slot, ca, cb = gauntlet.prepare_blind_pair(
+                ours, bar, blind, ours_slot="B", artifact_type="text"
+            )
+            self.assertEqual(slot, "B")
+            self.assertEqual(ca.name, "candidate_a.txt")
+            self.assertEqual(cb.name, "candidate_b.txt")
+            self.assertEqual(ca.read_text(encoding="utf-8"), "BAR")
+            self.assertEqual(cb.read_text(encoding="utf-8"), "OURS")
+            self.assertNotEqual(int(ca.stat().st_mtime), 1_500_000_000)
+            self.assertEqual(gauntlet.resolve_actual_winner("B", "B"), "ours")
+            self.assertEqual(gauntlet.resolve_actual_winner("B", "A"), "bar")
+
+    def test_blind_pair_preserves_image_extensions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ours = root / "render.PNG"
+            bar = root / "ref.webp"
+            ours.write_bytes(b"pngdata")
+            bar.write_bytes(b"webpdata")
+            blind = root / "blind"
+            blind.mkdir()
+            _, ca, cb = gauntlet.prepare_blind_pair(
+                ours, bar, blind, ours_slot="A", artifact_type="image"
+            )
+            self.assertEqual(ca.name, "candidate_a.png")
+            self.assertEqual(cb.name, "candidate_b.webp")
+
+    def test_extract_json_object_handles_noise_and_fences(self) -> None:
+        noisy = 'hook log ```json\n{"unrelated": 1}\n```\n{"winner": "A", "biggest_gap": "tight"}\ntrailing {note}'
+        parsed = gauntlet._extract_json_object(noisy)
+        self.assertEqual(parsed["winner"], "A")
+
+        multi = 'prefix {"debug": true} middle {"winner": "B", "biggest_gap": "clear"} suffix'
+        parsed2 = gauntlet._extract_json_object(multi)
+        self.assertEqual(parsed2["winner"], "B")
+
+    def test_parse_agy_stream_rejects_missing_result_or_error_event(self) -> None:
+        with self.assertRaises(ValueError):
+            gauntlet._parse_agy_stream_result('{"event":"init","conversation_id":"c1"}\n')
+        with self.assertRaises(ValueError):
+            gauntlet._parse_agy_stream_result('{"event":"error","message":"boom"}\n')
+
+    def test_parse_critic_backends(self) -> None:
+        self.assertEqual(
+            gauntlet.parse_critic_backends("agy, claude, codex, claude"),
+            ["agy", "claude", "codex"],
+        )
+        with self.assertRaises(ValueError):
+            gauntlet.parse_critic_backends("unknown")
+        with self.assertRaises(ValueError):
+            gauntlet.parse_critic_backends(" , ")
+
+    def test_resolve_backend_models(self) -> None:
+        self.assertEqual(
+            gauntlet.resolve_backend_models("sonnet", ["claude"], "--model"),
+            {"claude": "sonnet"},
+        )
+        with self.assertRaises(ValueError):
+            gauntlet.resolve_backend_models("sonnet", ["claude", "codex"], "--critic-model")
+        self.assertEqual(
+            gauntlet.resolve_backend_models(
+                "claude=sonnet,codex=gpt-5.4", ["claude", "codex"], "--critic-model"
+            ),
+            {"claude": "sonnet", "codex": "gpt-5.4"},
+        )
+        with self.assertRaises(ValueError):
+            gauntlet.resolve_backend_models("codex=gpt-5.4", ["claude"], "--builder-model")
+
+    def test_validate_spec_rejects_bad_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base_piece = {
+                "id": "p1",
+                "title": "Piece 1",
+                "instructions": "Write it",
+                "artifact_path": "out/a.txt",
+                "bar_path": "bar.txt",
+            }
+            valid = {"goal": "Test", "pieces": [base_piece]}
+            self.assertEqual(len(gauntlet.validate_spec(valid, root)), 1)
+
+            bad_id = {"goal": "Test", "pieces": [{**base_piece, "id": "../escape"}]}
+            with self.assertRaises(ValueError):
+                gauntlet.validate_spec(bad_id, root)
+
+            same_path = {"goal": "Test", "pieces": [{**base_piece, "bar_path": "out/a.txt"}]}
+            with self.assertRaises(ValueError):
+                gauntlet.validate_spec(same_path, root)
+
+            bad_type = {"goal": "Test", "pieces": [{**base_piece, "artifact_type": "video"}]}
+            with self.assertRaises(ValueError):
+                gauntlet.validate_spec(bad_type, root)
+
+            dup_id = {"goal": "Test", "pieces": [base_piece, base_piece]}
+            with self.assertRaises(ValueError):
+                gauntlet.validate_spec(dup_id, root)
+
+            bad_cmd = {"goal": "Test", "pieces": [{**base_piece, "check_cmd": ["ls"]}]}
+            with self.assertRaises(ValueError):
+                gauntlet.validate_spec(bad_cmd, root)
+
+    def test_schedule_balances_slots_per_backend(self) -> None:
+        sched = gauntlet.build_critic_schedule(["agy", "claude", "codex"], 4)
+        self.assertEqual(len(sched), 12)
+        for b in ("agy", "claude", "codex"):
+            slots = [s for name, s in sched if name == b]
+            self.assertEqual(slots.count("A"), 2)
+            self.assertEqual(slots.count("B"), 2)
+
+        odd_sched = gauntlet.build_critic_schedule(["agy", "claude", "codex"], 1, odd_start="A")
+        self.assertEqual(odd_sched, [("agy", "A"), ("claude", "B"), ("codex", "A")])
+
+    def test_evaluate_panel_votes_overall_vs_per_model(self) -> None:
+        votes = [
+            {"backend": "claude", "actual": "ours", "gap": "bar weak", "error": ""},
+            {"backend": "claude", "actual": "ours", "gap": "bar weak", "error": ""},
+            {"backend": "claude", "actual": "ours", "gap": "bar weak", "error": ""},
+            {"backend": "claude", "actual": "ours", "gap": "bar weak", "error": ""},
+            {"backend": "codex", "actual": "ours", "gap": "bar weak", "error": ""},
+            {"backend": "codex", "actual": "bar", "gap": "shipping rule flaw", "error": ""},
+            {"backend": "codex", "actual": "bar", "gap": "shipping rule flaw", "error": ""},
+            {"backend": "codex", "actual": "bar", "gap": "shipping rule flaw", "error": ""},
+        ]
+        winner_overall, o1, b1, e1, _ = gauntlet.evaluate_panel_votes(
+            votes, ["claude", "codex"], 4, "overall"
+        )
+        self.assertEqual((winner_overall, o1, b1, e1), ("ours", 5, 3, 0))
+
+        winner_per_model, o2, b2, e2, gap = gauntlet.evaluate_panel_votes(
+            votes, ["claude", "codex"], 4, "per-model"
+        )
+        self.assertEqual((winner_per_model, o2, b2, e2), ("bar", 5, 3, 0))
+        self.assertIn("shipping rule flaw", gap)
+
+    def test_indeterminate_partial_errors_return_error_not_bar(self) -> None:
+        votes = [
+            {"backend": "claude", "actual": "ours", "gap": "", "error": ""},
+            {"backend": "claude", "actual": "error", "gap": "", "error": "timeout"},
+            {"backend": "claude", "actual": "error", "gap": "", "error": "timeout"},
+        ]
+        winner, o, b, e, msg = gauntlet.evaluate_panel_votes(votes, ["claude"], 3, "overall")
+        self.assertEqual((winner, o, b, e), ("error", 1, 0, 2))
+        self.assertIn("indeterminate", msg)
+
+        decisive = [
+            {"backend": "claude", "actual": "bar", "gap": "weak hook", "error": ""},
+            {"backend": "claude", "actual": "bar", "gap": "slow pace", "error": ""},
+            {"backend": "claude", "actual": "error", "gap": "", "error": "timeout"},
+        ]
+        w2, o2, b2, e2, gap2 = gauntlet.evaluate_panel_votes(decisive, ["claude"], 3, "overall")
+        self.assertEqual((w2, o2, b2, e2), ("bar", 0, 2, 1))
+        self.assertIn("weak hook", gap2)
+        self.assertNotIn("timeout", gap2)
+
+    def test_render_progress_html_shows_error_votes_for_single_backend(self) -> None:
+        st = gauntlet.PieceState("p1", "Piece 1", status="running", current_round=1)
+        st.rounds.append(
+            gauntlet.RoundRecord(
+                1, "balanced", "0:2", "bar", "weak hook", 1.0, 2.0,
+                ours_votes=0, bar_votes=2, error_votes=1,
+                votes=[
+                    {"backend": "claude", "actual": "bar"},
+                    {"backend": "claude", "actual": "bar"},
+                    {"backend": "claude", "actual": "error"},
+                ],
+            )
+        )
+        page = gauntlet.render_progress_html(
+            goal="Goal",
+            builder_name="claude",
+            critic_backends=["claude"],
+            critics_per_backend=3,
+            win_rule="overall",
+            started_at="2026-01-01 00:00:00 UTC",
+            states=[st],
+            stop_file=Path("/tmp/STOP"),
+        )
+        self.assertIn("err 1", page)
+
+    def test_loop_runs_until_ours_wins_and_hides_blind_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bar = root / "bar.md"
+            bar.write_text("strong bar content\n", encoding="utf-8")
+            gauntlet_dir = root / ".gauntlet"
+            gauntlet_dir.mkdir()
+            schema = gauntlet_dir / "critic_schema.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+
+            piece = {
+                "id": "secret-piece-id",
+                "title": "Piece 1",
+                "instructions": "Write piece 1",
+                "artifact_path": "out/piece.md",
+                "bar_path": "bar.md",
+            }
+            state = gauntlet.PieceState("secret-piece-id", "Piece 1")
+            fake = FakeAdapter("fake", win_on_round=3)
+            writer = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "fake", ["fake"], 1, "overall", [state]
+            )
+
+            final = gauntlet.run_piece_loop(
+                goal="Test goal",
+                piece=piece,
+                state=state,
+                workdir=root,
+                schema_path=schema,
+                builder=fake,
+                critics=[fake],
+                critics_per_backend=1,
+                win_rule="overall",
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=None,
+                deadline=None,
+                timeout_s=30,
+                writer=writer,
+            )
+
+            self.assertEqual(final.status, "won")
+            self.assertEqual(len(final.rounds), 3)
+            self.assertEqual(fake.builder_calls, 3)
+            self.assertEqual(fake.critic_calls, 3)
+            self.assertEqual(len(fake.seen_gaps), 2)
+            self.assertIn("fake gap from round 1", fake.seen_gaps[0])
+            self.assertIn("fake gap from round 2", fake.seen_gaps[1])
+            for cwd in fake.seen_cwds:
+                self.assertTrue(cwd.name.startswith("cmp_"))
+                self.assertNotIn("secret-piece-id", cwd.name)
+
+            progress_html = (gauntlet_dir / "progress.html").read_text(encoding="utf-8")
+            self.assertIn("WON", progress_html)
+            self.assertNotIn('http-equiv="refresh"', progress_html)
+
+    def test_multi_backend_per_model_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("strong bar\n", encoding="utf-8")
+            gauntlet_dir = root / ".gauntlet"
+            gauntlet_dir.mkdir()
+            schema = gauntlet_dir / "critic_schema.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+
+            piece = {
+                "id": "p1",
+                "title": "Piece 1",
+                "instructions": "Write piece 1",
+                "artifact_path": "out/piece.md",
+                "bar_path": "bar.md",
+            }
+            state = gauntlet.PieceState("p1", "Piece 1")
+            builder = FakeAdapter("claude", win_on_round=1)
+            strict_critic = FakeAdapter("codex", win_on_round=2)
+            writer = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "claude", ["claude", "codex"], 2, "per-model", [state]
+            )
+
+            final = gauntlet.run_piece_loop(
+                goal="Test goal",
+                piece=piece,
+                state=state,
+                workdir=root,
+                schema_path=schema,
+                builder=builder,
+                critics=[builder, strict_critic],
+                critics_per_backend=2,
+                win_rule="per-model",
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=None,
+                deadline=None,
+                timeout_s=30,
+                writer=writer,
+            )
+
+            self.assertEqual(final.status, "won")
+            self.assertEqual(len(final.rounds), 2)
+            self.assertEqual(builder.critic_calls, 4)
+            self.assertEqual(strict_critic.critic_calls, 4)
+            self.assertEqual(final.rounds[0].actual_winner, "bar")
+            self.assertEqual(final.rounds[1].actual_winner, "ours")
+            self.assertIn("codex gap from round 1", builder.seen_gaps[0])
+
+    def test_unchanged_artifact_triggers_builder_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("strong bar\n", encoding="utf-8")
+            gauntlet_dir = root / ".gauntlet"
+            gauntlet_dir.mkdir()
+            schema = gauntlet_dir / "critic_schema.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+
+            piece = {
+                "id": "p1",
+                "title": "Piece 1",
+                "instructions": "Write piece 1",
+                "artifact_path": "out/piece.md",
+                "bar_path": "bar.md",
+            }
+            state = gauntlet.PieceState("p1", "Piece 1")
+            fake = FakeAdapter("fake", win_on_round=99, noop_after_round=1)
+            writer = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "fake", ["fake"], 1, "overall", [state]
+            )
+            final = gauntlet.run_piece_loop(
+                goal="Test goal",
+                piece=piece,
+                state=state,
+                workdir=root,
+                schema_path=schema,
+                builder=fake,
+                critics=[fake],
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=None,
+                deadline=None,
+                timeout_s=30,
+                writer=writer,
+            )
+            self.assertEqual(final.status, "error")
+            self.assertIn("without modifying artifact", final.last_error)
+            self.assertEqual(fake.critic_calls, 1)
+
+    def test_transient_critic_error_retries_critic_without_rebuilding(self) -> None:
+        class FlakyCriticAdapter(FakeAdapter):
+            def run_critic(self, prompt, *, cwd, schema_path, images, model, timeout_s, control=None):
+                if self.critic_calls == 1:
+                    self.critic_calls += 1
+                    return gauntlet.RunResult(False, error="timeout", duration_s=0.01)
+                return super().run_critic(
+                    prompt, cwd=cwd, schema_path=schema_path,
+                    images=images, model=model, timeout_s=timeout_s, control=control,
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("strong bar\n", encoding="utf-8")
+            gauntlet_dir = root / ".gauntlet"
+            gauntlet_dir.mkdir()
+            schema = gauntlet_dir / "critic_schema.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+
+            piece = {
+                "id": "p1",
+                "title": "Piece 1",
+                "instructions": "Write piece 1",
+                "artifact_path": "out/piece.md",
+                "bar_path": "bar.md",
+            }
+            state = gauntlet.PieceState("p1", "Piece 1")
+            flaky = FlakyCriticAdapter("fake", win_on_round=2)
+            writer = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "fake", ["fake"], 1, "overall", [state]
+            )
+            final = gauntlet.run_piece_loop(
+                goal="Test goal",
+                piece=piece,
+                state=state,
+                workdir=root,
+                schema_path=schema,
+                builder=flaky,
+                critics=[flaky],
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=2,
+                deadline=None,
+                timeout_s=30,
+                writer=writer,
+            )
+            self.assertEqual(final.status, "won")
+            self.assertEqual(flaky.builder_calls, 2)
+            self.assertEqual(flaky.critic_calls, 3)
+
+    def test_builder_denial_continues_when_artifact_updated_and_hints_when_not(self) -> None:
+        class DeniedUpdateAdapter(FakeAdapter):
+            def __init__(self, *, write_file: bool) -> None:
+                super().__init__("claude", win_on_round=1)
+                self.write_file = write_file
+                self.prompts: list[str] = []
+
+            def run_builder(self, prompt, *, cwd, model, yolo, timeout_s, control=None):
+                del model, yolo, timeout_s, control
+                self.builder_calls += 1
+                self.prompts.append(prompt)
+                if self.write_file:
+                    out = cwd / "out" / "piece.md"
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_text(f"ours draft round {self.builder_calls}\n", encoding="utf-8")
+                msg = "claude builder permission denied: [{'tool_name': 'Bash'}]"
+                return gauntlet.RunResult(False, error=msg, denied_note=msg, duration_s=0.01)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("strong bar\n", encoding="utf-8")
+            gauntlet_dir = root / ".gauntlet"
+            gauntlet_dir.mkdir()
+            schema = gauntlet_dir / "critic_schema.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+            piece = {
+                "id": "p1",
+                "title": "Piece 1",
+                "instructions": "Write piece 1",
+                "artifact_path": "out/piece.md",
+                "bar_path": "bar.md",
+            }
+
+            state_ok = gauntlet.PieceState("p1", "Piece 1")
+            updated = DeniedUpdateAdapter(write_file=True)
+            writer_ok = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "claude", ["claude"], 1, "overall", [state_ok]
+            )
+            final_ok = gauntlet.run_piece_loop(
+                goal="Test goal", piece=piece, state=state_ok, workdir=root, schema_path=schema,
+                builder=updated, critics=[updated], builder_model=None, critic_models=None,
+                yolo=False, max_rounds=1, deadline=None, timeout_s=30, writer=writer_ok,
+            )
+            self.assertEqual(final_ok.status, "won")
+            self.assertEqual(updated.critic_calls, 1)
+
+            (root / "out" / "piece.md").write_text("stale draft\n", encoding="utf-8")
+            state_err = gauntlet.PieceState("p1", "Piece 1")
+            blocked = DeniedUpdateAdapter(write_file=False)
+            writer_err = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "claude", ["claude"], 1, "overall", [state_err]
+            )
+            final_err = gauntlet.run_piece_loop(
+                goal="Test goal", piece=piece, state=state_err, workdir=root, schema_path=schema,
+                builder=blocked, critics=[blocked], builder_model=None, critic_models=None,
+                yolo=False, max_rounds=None, deadline=None, timeout_s=30, writer=writer_err,
+            )
+            self.assertEqual(final_err.status, "error")
+            self.assertEqual(blocked.critic_calls, 0)
+            self.assertIn("avoid shell commands", blocked.prompts[1])
+
+            piece_cap = {**piece, "capture_cmd": "echo captured > out/piece.md"}
+            (root / "out" / "piece.md").unlink()
+            state_cap = gauntlet.PieceState("p1", "Piece 1")
+            blocked_cap = DeniedUpdateAdapter(write_file=False)
+            writer_cap = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "claude", ["claude"], 1, "overall", [state_cap]
+            )
+            final_cap = gauntlet.run_piece_loop(
+                goal="Test goal", piece=piece_cap, state=state_cap, workdir=root, schema_path=schema,
+                builder=blocked_cap, critics=[blocked_cap], builder_model=None, critic_models=None,
+                yolo=False, max_rounds=None, deadline=None, timeout_s=30, writer=writer_cap,
+            )
+            self.assertEqual(final_cap.status, "error")
+            self.assertIn("permission denied", final_cap.last_error)
+            self.assertFalse((root / "out" / "piece.md").exists())
+
+    def test_check_cmd_missing_binary_stops_after_error_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("bar\n", encoding="utf-8")
+            gauntlet_dir = root / ".gauntlet"
+            gauntlet_dir.mkdir()
+            schema = gauntlet_dir / "critic_schema.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+
+            piece = {
+                "id": "p1",
+                "title": "Piece 1",
+                "instructions": "Write piece 1",
+                "artifact_path": "out/piece.md",
+                "bar_path": "bar.md",
+                "check_cmd": "nonexistent_gauntlet_check_binary_xyz",
+            }
+            state = gauntlet.PieceState("p1", "Piece 1")
+            fake = FakeAdapter("fake", win_on_round=1)
+            writer = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "fake", ["fake"], 1, "overall", [state]
+            )
+            final = gauntlet.run_piece_loop(
+                goal="Test goal",
+                piece=piece,
+                state=state,
+                workdir=root,
+                schema_path=schema,
+                builder=fake,
+                critics=[fake],
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=None,
+                deadline=None,
+                timeout_s=30,
+                writer=writer,
+            )
+            self.assertEqual(final.status, "error")
+            self.assertIn("could not execute", final.last_error)
+            self.assertEqual(len(final.rounds), 3)
+
+    def test_missing_bar_fails_fast(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            gauntlet_dir = root / ".gauntlet"
+            gauntlet_dir.mkdir()
+            schema = gauntlet_dir / "critic_schema.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+            piece = {
+                "id": "p1",
+                "title": "Piece 1",
+                "instructions": "Write piece 1",
+                "artifact_path": "out/piece.md",
+                "bar_path": "does_not_exist.md",
+            }
+            state = gauntlet.PieceState("p1", "Piece 1")
+            fake = FakeAdapter("fake", win_on_round=1)
+            writer = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "fake", ["fake"], 1, "overall", [state]
+            )
+
+            final = gauntlet.run_piece_loop(
+                goal="Test goal",
+                piece=piece,
+                state=state,
+                workdir=root,
+                schema_path=schema,
+                builder=fake,
+                critics=[fake],
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=None,
+                deadline=None,
+                timeout_s=30,
+                writer=writer,
+            )
+            self.assertEqual(final.status, "error")
+            self.assertIn("Bar file missing", final.last_error)
+
+    def test_stop_file_and_control_halt_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("bar\n", encoding="utf-8")
+            gauntlet_dir = root / ".gauntlet"
+            gauntlet_dir.mkdir()
+            schema = gauntlet_dir / "critic_schema.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+
+            piece = {
+                "id": "p1",
+                "title": "Piece 1",
+                "instructions": "Write piece 1",
+                "artifact_path": "out/piece.md",
+                "bar_path": "bar.md",
+            }
+            state = gauntlet.PieceState("p1", "Piece 1")
+            fake = FakeAdapter("fake", win_on_round=99)
+            writer = gauntlet.StateWriter(
+                gauntlet_dir, "Test goal", "fake", ["fake"], 1, "overall", [state]
+            )
+            control = gauntlet.RunControl(gauntlet_dir / "STOP")
+            control.request_stop("test-stop")
+
+            final = gauntlet.run_piece_loop(
+                goal="Test goal",
+                piece=piece,
+                state=state,
+                workdir=root,
+                schema_path=schema,
+                builder=fake,
+                critics=[fake],
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=None,
+                deadline=None,
+                timeout_s=30,
+                writer=writer,
+                control=control,
+            )
+            self.assertEqual(final.status, "stopped")
+            self.assertEqual(fake.builder_calls, 0)
+            self.assertNotIn('http-equiv="refresh"', (gauntlet_dir / "progress.html").read_text())
+
+    def test_clean_env_removes_claudecode(self) -> None:
+        with mock.patch.dict("os.environ", {"CLAUDECODE": "1", "PATH": "/usr/bin"}):
+            env = gauntlet._clean_env()
+            self.assertNotIn("CLAUDECODE", env)
+            self.assertEqual(env["PATH"], "/usr/bin")
+
+    def test_critic_prompt_is_neutral_and_does_not_leak_measurable_bar(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ca = root / "candidate_a.txt"
+            cb = root / "candidate_b.txt"
+            ca.write_text("alpha", encoding="utf-8")
+            cb.write_text("beta", encoding="utf-8")
+            piece = {
+                "id": "p1",
+                "title": "Acme Brand Homepage",
+                "measurable_bar": "95 to 105 words by wc -w",
+                "judge_criteria": "   ",
+            }
+            prompt = gauntlet.build_critic_prompt(
+                piece=piece,
+                artifact_type="text",
+                cand_a=ca,
+                cand_b=cb,
+            )
+            self.assertNotIn("95 to 105 words", prompt)
+            self.assertNotIn("Acme", prompt)
+            self.assertIn("craft, clarity, and execution", prompt)
+
+            b_prompt = gauntlet.build_builder_prompt(
+                goal="G", piece={**piece, "instructions": "Do it"},
+                artifact_rel="a.txt", bar_rel="b.txt", round_num=2, last_gap=None,
+            )
+            self.assertNotIn("Single biggest remaining gap to close: None", b_prompt)
+
+    def test_claude_adapter_tools_isolation_and_denials(self) -> None:
+        adapter = gauntlet.ClaudeAdapter()
+        with tempfile.TemporaryDirectory() as td:
+            schema = Path(td) / "s.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+            ok_payload = json.dumps({
+                "is_error": False,
+                "result": "",
+                "structured_output": {"winner": "A", "biggest_gap": "gap"},
+            })
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, ok_payload, "", 0.5)) as mocked:
+                res = adapter.run_critic("judge", cwd=Path(td), schema_path=schema, images=[], model=None, timeout_s=10)
+                self.assertTrue(res.ok)
+                cmd = mocked.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, ok_payload, "", 0.5)) as mocked:
+                res = adapter.run_critic(
+                    "judge", cwd=Path(td), schema_path=schema,
+                    images=[Path(td) / "a.png", Path(td) / "b.png"], model=None, timeout_s=10,
+                )
+                self.assertTrue(res.ok)
+                cmd = mocked.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--tools") + 1], "Read")
+
+            denied_img_payload = json.dumps({
+                "is_error": False,
+                "result": "",
+                "structured_output": {"winner": "A", "biggest_gap": "guessed"},
+                "permission_denials": [{"tool": "Read"}],
+            })
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, denied_img_payload, "", 0.5)):
+                res = adapter.run_critic(
+                    "judge", cwd=Path(td), schema_path=schema,
+                    images=[Path(td) / "a.png", Path(td) / "b.png"], model=None, timeout_s=10,
+                )
+                self.assertFalse(res.ok)
+                self.assertIn("permission denied", res.error)
+
+            denied_payload = json.dumps({
+                "is_error": False,
+                "result": "I could not write the file because permission was denied.",
+                "permission_denials": [{"tool": "Write"}],
+            })
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, denied_payload, "", 0.5)) as mocked:
+                res = adapter.run_builder("build", cwd=Path(td), model=None, yolo=False, timeout_s=10)
+                self.assertFalse(res.ok)
+                self.assertIn("permission denied", res.error)
+                self.assertIn("permission denied", res.denied_note)
+                cmd = mocked.call_args.args[0]
+                self.assertIn("--permission-mode", cmd)
+                self.assertNotIn("--dangerously-skip-permissions", cmd)
+
+            ok_build = json.dumps({"is_error": False, "result": "done"})
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, ok_build, "", 0.5)) as mocked:
+                res = adapter.run_builder("build", cwd=Path(td), model=None, yolo=True, timeout_s=10)
+                self.assertTrue(res.ok)
+                cmd = mocked.call_args.args[0]
+                self.assertIn("--dangerously-skip-permissions", cmd)
+
+    def test_codex_adapter_uses_double_dash_before_stdin(self) -> None:
+        adapter = gauntlet.CodexAdapter()
+        with tempfile.TemporaryDirectory() as td:
+            schema = Path(td) / "s.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+            img_a = Path(td) / "a.png"
+            img_b = Path(td) / "b.png"
+
+            def fake_run(cmd, **kwargs):
+                del kwargs
+                out_file = Path(cmd[cmd.index("-o") + 1])
+                out_file.write_text(json.dumps({"winner": "B", "biggest_gap": "blurry"}), encoding="utf-8")
+                return 0, "", "", 0.4
+
+            with mock.patch.object(gauntlet, "_run_subprocess", side_effect=fake_run) as mocked:
+                res = adapter.run_critic(
+                    "judge", cwd=Path(td), schema_path=schema,
+                    images=[img_a, img_b], model="gpt-5.4", timeout_s=10,
+                )
+                self.assertTrue(res.ok)
+                cmd = mocked.call_args.args[0]
+                self.assertEqual(cmd[-2:], ["--", "-"])
+                self.assertIn("-i", cmd)
+
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, "ok", "", 0.3)) as mocked:
+                res = adapter.run_builder("build", cwd=Path(td), model=None, yolo=True, timeout_s=10)
+                self.assertTrue(res.ok)
+                cmd = mocked.call_args.args[0]
+                self.assertIn("--dangerously-bypass-approvals-and-sandbox", cmd)
+                self.assertNotIn("--sandbox", cmd)
+
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, "ok", "", 0.3)) as mocked:
+                res = adapter.run_builder("build", cwd=Path(td), model=None, yolo=False, timeout_s=10)
+                self.assertTrue(res.ok)
+                cmd = mocked.call_args.args[0]
+                self.assertIn("--sandbox", cmd)
+                self.assertIn("workspace-write", cmd)
+                self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", cmd)
+
+    def test_agy_adapter_uses_stream_json_stdin_and_sandbox(self) -> None:
+        adapter = gauntlet.AgyAdapter()
+        denied_stream = (
+            '{"event":"init","conversation_id":"c1"}\n'
+            + json.dumps({
+                "event": "result",
+                "result": {
+                    "status": "SUCCESS",
+                    "response": "Could not read file.",
+                    "denied_actions": [{"action": "read_file"}],
+                },
+            })
+            + "\n"
+        )
+        with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, denied_stream, "", 1.0)) as mocked:
+            res = adapter.run_builder("hi", cwd=Path("."), model=None, yolo=True, timeout_s=10)
+            self.assertFalse(res.ok)
+            self.assertIn("denied actions", res.error)
+            self.assertIn("denied actions", res.denied_note)
+            cmd = mocked.call_args.args[0]
+            self.assertIn("--input-format", cmd)
+            self.assertIn("stream-json", cmd)
+            self.assertIn("--disable-slash-commands", cmd)
+            self.assertIn("--mode", cmd)
+            self.assertIn("auto", cmd)
+            self.assertIn("--dangerously-skip-permissions", cmd)
+            self.assertFalse(any(arg.startswith("--print=") for arg in cmd))
+            sent = json.loads(mocked.call_args.kwargs["stdin_text"])
+            self.assertEqual(sent, {"event": "user", "message": {"content": "hi"}})
+
+        with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, denied_stream, "", 1.0)) as mocked:
+            adapter.run_builder("hi", cwd=Path("."), model=None, yolo=False, timeout_s=10)
+            cmd = mocked.call_args.args[0]
+            self.assertIn("--mode", cmd)
+            self.assertNotIn("--dangerously-skip-permissions", cmd)
+
+        ok_stream = json.dumps({
+            "event": "result",
+            "result": {
+                "status": "SUCCESS",
+                "response": '{"winner":"A","biggest_gap":"sharper"}',
+                "structured_output": {"winner": "A", "biggest_gap": "sharper"},
+            },
+        }) + "\n"
+        with tempfile.TemporaryDirectory() as td:
+            schema = Path(td) / "s.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, ok_stream, "", 1.0)) as mocked:
+                res = adapter.run_critic(
+                    "judge", cwd=Path(td), schema_path=schema,
+                    images=[Path(td) / "a.png"], model=None, timeout_s=10,
+                )
+                self.assertTrue(res.ok)
+                self.assertEqual(res.structured["winner"], "A")
+                cmd = mocked.call_args.args[0]
+                self.assertIn("--sandbox", cmd)
+                self.assertEqual(cmd[cmd.index("--mode") + 1], "auto")
+
+            denied_img_stream = json.dumps({
+                "event": "result",
+                "result": {
+                    "status": "SUCCESS",
+                    "response": '{"winner":"A","biggest_gap":"guessed"}',
+                    "structured_output": {"winner": "A", "biggest_gap": "guessed"},
+                    "denied_actions": [{"action": "read_file"}],
+                },
+            }) + "\n"
+            with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, denied_img_stream, "", 1.0)):
+                res = adapter.run_critic(
+                    "judge", cwd=Path(td), schema_path=schema,
+                    images=[Path(td) / "a.png"], model=None, timeout_s=10,
+                )
+                self.assertFalse(res.ok)
+                self.assertIn("denied actions", res.error)
+
+    def test_run_subprocess_handles_oserror(self) -> None:
+        with mock.patch("subprocess.Popen", side_effect=OSError(7, "Argument list too long")):
+            rc, _, err, _ = gauntlet._run_subprocess(["echo", "hi"], cwd=Path("."))
+            self.assertEqual(rc, 126)
+            self.assertIn("Argument list too long", err)
+
+    def test_cli_schema_check_and_run_defaults(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = gauntlet.main(["schema"])
+        self.assertEqual(rc, 0)
+        self.assertIn('"artifact_type": "text"', buf.getvalue())
+
+        self.assertEqual(gauntlet.main(["check", "--backends", ""]), 2)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("bar\n", encoding="utf-8")
+            spec_path = root / "spec.json"
+            spec_path.write_text(
+                json.dumps({
+                    "goal": "G",
+                    "workdir": ".",
+                    "pieces": [{
+                        "id": "p1",
+                        "title": "P1",
+                        "instructions": "Do it",
+                        "artifact_path": "out/piece.md",
+                        "bar_path": "bar.md",
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(gauntlet.main(["run", str(spec_path), "--max-minutes", "0"]), 2)
+            self.assertEqual(gauntlet.main(["run", str(spec_path), "--max-minutes", "nan"]), 2)
+            self.assertEqual(
+                gauntlet.main(["run", str(spec_path), "--builder", "claude", "--critic", "codex", "--model", "sonnet"]),
+                2,
+            )
+
+            non_obj = root / "bad.json"
+            non_obj.write_text("[]", encoding="utf-8")
+            self.assertEqual(gauntlet.main(["run", str(non_obj)]), 2)
+
+            null_wd = root / "null_wd.json"
+            null_wd.write_text(
+                json.dumps({
+                    "goal": "G",
+                    "workdir": None,
+                    "pieces": [{
+                        "id": "p1",
+                        "title": "P1",
+                        "instructions": "Do it",
+                        "artifact_path": "out/piece.md",
+                        "bar_path": "bar.md",
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: FakeAdapter(name, win_on_round=1)):
+                self.assertEqual(gauntlet.main(["run", str(null_wd)]), 0)
+
+            seen_critics: list[str] = []
+            created: list[FakeAdapter] = []
+
+            def fake_get_adapter(name: str):
+                seen_critics.append(name)
+                inst = FakeAdapter(name, win_on_round=1)
+                created.append(inst)
+                return inst
+
+            with mock.patch.object(gauntlet, "get_adapter", side_effect=fake_get_adapter):
+                rc = gauntlet.main(["run", str(spec_path), "--builder", "codex"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_critics, ["codex", "codex"])
+            self.assertEqual(created[0].seen_yolos, [True])
+
+            created.clear()
+            with mock.patch.object(gauntlet, "get_adapter", side_effect=fake_get_adapter):
+                rc = gauntlet.main(["run", str(spec_path), "--builder", "codex", "--no-yolo"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(created[0].seen_yolos, [False])
+
+
+
+    def test_init_and_state_dir_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_root = root / "state_root"
+            project = root / "my_project"
+            project.mkdir()
+
+            with mock.patch.dict(os.environ, {"Z_GAUNTLET_STATE_DIR": str(state_root)}):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = gauntlet.main(["init", "--workdir", str(project), "--name", "demo"])
+                self.assertEqual(rc, 0)
+                info = json.loads(buf.getvalue())
+                run_dir = Path(info["run_dir"])
+                bar_dir = Path(info["bar_dir"])
+                spec_path = Path(info["spec_path"])
+                self.assertTrue(run_dir.is_dir())
+                self.assertTrue(bar_dir.is_dir())
+                self.assertTrue(gauntlet._is_strictly_under(run_dir, state_root))
+                self.assertIn("-demo-", run_dir.name)
+                self.assertEqual(Path(info["workdir"]).resolve(), project.resolve())
+
+                bar_file = bar_dir / "essay.txt"
+                bar_file.write_text("reference prose\n", encoding="utf-8")
+                spec_path.write_text(
+                    json.dumps({
+                        "goal": "Write essay",
+                        "workdir": info["workdir"],
+                        "pieces": [{
+                            "id": "essay",
+                            "title": "Essay",
+                            "instructions": "Write it",
+                            "artifact_path": "out/piece.md",
+                            "bar_path": str(bar_file),
+                        }],
+                    }),
+                    encoding="utf-8",
+                )
+
+                with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: FakeAdapter(name, win_on_round=1)):
+                    rc = gauntlet.main(["run", str(spec_path), "--builder", "claude"])
+                self.assertEqual(rc, 0)
+                self.assertTrue((run_dir / "state.json").is_file())
+                self.assertTrue((run_dir / "progress.html").is_file())
+                self.assertTrue((project / "out" / "piece.md").is_file())
+                self.assertFalse((project / ".gauntlet").exists())
+
+                # Ad-hoc spec placed directly in project still writes runtime state under state_root.
+                adhoc_bar = root / "ext_bar.txt"
+                adhoc_bar.write_text("ext bar\n", encoding="utf-8")
+                adhoc_spec = project / "spec.json"
+                adhoc_spec.write_text(
+                    json.dumps({
+                        "goal": "Ad-hoc",
+                        "workdir": ".",
+                        "pieces": [{
+                            "id": "p2",
+                            "title": "P2",
+                            "instructions": "Do it",
+                            "artifact_path": "out/piece.md",
+                            "bar_path": str(adhoc_bar),
+                        }],
+                    }),
+                    encoding="utf-8",
+                )
+                out_buf = io.StringIO()
+                with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: FakeAdapter(name, win_on_round=1)):
+                    with redirect_stdout(out_buf):
+                        rc = gauntlet.main(["run", str(adhoc_spec), "--builder", "claude"])
+                self.assertEqual(rc, 0)
+                self.assertFalse((project / ".gauntlet").exists())
+                self.assertFalse((project / "state.json").exists())
+                self.assertFalse((project / "progress.html").exists())
+                self.assertIn(str(state_root.resolve()), out_buf.getvalue())
+
+    def test_schema_notes_and_tilde_bar_path(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = gauntlet.main(["schema"])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("z-gauntlet init", out)
+        self.assertIn("measurable_bar is builder-only", out)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            (home / "ref.txt").write_text("bar\n", encoding="utf-8")
+            project = root / "proj"
+            project.mkdir()
+            with mock.patch.dict(os.environ, {"HOME": str(home), "Z_GAUNTLET_STATE_DIR": str(root / "st")}):
+                resolved = gauntlet._resolve_path(project, "~/ref.txt")
+                self.assertEqual(resolved, (home / "ref.txt").resolve())
+
+                # Reject blank or missing workdir in cmd_run, and reject a directory passed as bar_path.
+                bad_wd = root / "bad_wd.json"
+                for wd_val in ("   ", str(root / "no-such-dir")):
+                    bad_wd.write_text(
+                        json.dumps({
+                            "goal": "G",
+                            "workdir": wd_val,
+                            "pieces": [{
+                                "id": "p1",
+                                "title": "P1",
+                                "instructions": "Do it",
+                                "artifact_path": "out/piece.md",
+                                "bar_path": str(home / "ref.txt"),
+                            }],
+                        }),
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(gauntlet.main(["run", str(bad_wd)]), 2)
+
+                dir_bar = root / "dir_bar"
+                dir_bar.mkdir()
+                dir_spec = root / "dir_bar.json"
+                dir_spec.write_text(
+                    json.dumps({
+                        "goal": "G",
+                        "workdir": str(project),
+                        "pieces": [{
+                            "id": "p1",
+                            "title": "P1",
+                            "instructions": "Do it",
+                            "artifact_path": "out/piece.md",
+                            "bar_path": str(dir_bar),
+                        }],
+                    }),
+                    encoding="utf-8",
+                )
+                with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: FakeAdapter(name, win_on_round=1)):
+                    self.assertEqual(gauntlet.main(["run", str(dir_spec)]), 1)
+
+class _TapResult(unittest.TestResult):
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        print(f"PASS {test._testMethodName}", flush=True)
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        print(f"FAIL {test._testMethodName}\n{self._exc_info_to_string(err, test)}", flush=True)
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        print(f"FAIL {test._testMethodName}\n{self._exc_info_to_string(err, test)}", flush=True)
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(GauntletUnitTests)
+    result = _TapResult()
+    suite.run(result)
+    passed = result.testsRun - len(result.failures) - len(result.errors)
+    failed = len(result.failures) + len(result.errors)
+    print(f"pass={passed} fail={failed}", flush=True)
+    raise SystemExit(0 if failed == 0 else 1)
+PY

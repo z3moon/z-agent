@@ -276,6 +276,7 @@ class SetupInstallAndShimsTests(IsolatedTestCase):
             self.assertTrue(os.path.isdir(bin_entry) and not _ctx_compat.is_link(bin_entry))
             self.assertTrue(os.path.isfile(os.path.join(bin_entry, "ctx-start.cmd")))
             self.assertTrue(os.path.isfile(os.path.join(bin_entry, "z-fanout.cmd")))
+            self.assertTrue(os.path.isfile(os.path.join(bin_entry, "z-gauntlet.cmd")))
             self.assertFalse(os.path.exists(os.path.join(bin_entry, "ctx-start")))
         else:
             self.assertTrue(_ctx_compat.is_link(bin_entry))
@@ -653,6 +654,28 @@ class StrategyAndFanoutTests(IsolatedTestCase):
             )
             self.assertEqual(p.returncode, 0, p.stdout + "\n" + p.stderr)
             self.assertIn("agent=%s " % cli, p.stdout)
+
+    def test_z_gauntlet_init_schema_and_detect(self):
+        project = os.path.join(self.tmp, "gauntlet-proj")
+        os.makedirs(project)
+        state_root = os.path.join(self.tmp, "gauntlet-state")
+        env = dict(self.env, Z_GAUNTLET_STATE_DIR=state_root)
+
+        p_init = self.run_code_bin("z-gauntlet", ["init", "--workdir", project, "--name", "smoke"], env=env)
+        self.assertEqual(p_init.returncode, 0, p_init.stdout + "\n" + p_init.stderr)
+        info = json.loads(p_init.stdout)
+        self.assertTrue(os.path.isdir(info["run_dir"]))
+        self.assertTrue(os.path.isdir(info["bar_dir"]))
+        self.assertTrue(_ctx_compat.same_path(info["workdir"], project))
+        self.assertFalse(os.path.exists(os.path.join(project, ".gauntlet")))
+
+        p_schema = self.run_code_bin("z-gauntlet", ["schema"], env=env)
+        self.assertEqual(p_schema.returncode, 0, p_schema.stdout + "\n" + p_schema.stderr)
+        self.assertIn("measurable_bar is builder-only", p_schema.stdout)
+
+        p_detect = self.run_code_bin("z-gauntlet", ["detect"], env=env)
+        self.assertEqual(p_detect.returncode, 0, p_detect.stdout + "\n" + p_detect.stderr)
+        self.assertIsInstance(json.loads(p_detect.stdout).get("installed"), list)
 
 
 def main():

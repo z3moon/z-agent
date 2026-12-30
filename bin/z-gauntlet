@@ -1,0 +1,2027 @@
+#!/usr/bin/env python3
+"""Cross-tool Gauntlet Loop runner for Claude Code, Codex, and Antigravity."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import hashlib
+import html
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _ctx_compat  # noqa: E402
+
+CRITIC_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "winner": {"type": "string", "enum": ["A", "B"]},
+        "biggest_gap": {
+            "type": "string",
+            "description": (
+                "The single biggest concrete reason the losing candidate fell "
+                "short of the winner."
+            ),
+        },
+    },
+    "required": ["winner", "biggest_gap"],
+    "additionalProperties": False,
+}
+
+SPEC_EXAMPLE: dict[str, Any] = {
+    "goal": "<overall goal>",
+    "workdir": "<absolute project workdir from z-gauntlet init>",
+    "pieces": [
+        {
+            "id": "piece-1",
+            "title": "<short piece title>",
+            "instructions": "<minimal goal and constraints only>",
+            "artifact_path": "out/piece-1.txt",
+            "bar_path": "<bar_dir from z-gauntlet init>/piece-1.txt",
+            "artifact_type": "text",
+            "capture_cmd": None,
+            "check_cmd": None,
+            "measurable_bar": None,
+            "judge_criteria": "<optional topic-neutral blind judging question>",
+        }
+    ],
+}
+
+SUPPORTED_BACKENDS = ("claude", "codex", "agy")
+SUPPORTED_ARTIFACT_TYPES = ("text", "image")
+WIN_RULES = ("overall", "per-model")
+PIECE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+@dataclass
+class RunResult:
+    ok: bool
+    text: str = ""
+    structured: dict[str, Any] | None = None
+    error: str = ""
+    denied_note: str = ""
+    duration_s: float = 0.0
+
+
+@dataclass
+class RoundRecord:
+    round_num: int
+    ours_slot: str
+    critic_pick: str
+    actual_winner: str
+    biggest_gap: str
+    builder_s: float
+    critic_s: float
+    check_passed: bool | None = None
+    check_note: str = ""
+    error: str = ""
+    ours_votes: int = 0
+    bar_votes: int = 0
+    error_votes: int = 0
+    votes: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class PieceState:
+    piece_id: str
+    title: str
+    status: str = "pending"
+    current_round: int = 0
+    rounds: list[RoundRecord] = field(default_factory=list)
+    last_error: str = ""
+
+
+def _terminate_proc(proc: subprocess.Popen[str], *, force: bool = False) -> None:
+    if _ctx_compat.IS_WINDOWS:
+        _ctx_compat.terminate_tree(proc)
+        return
+    if os.name == "posix":
+        sig = signal.SIGKILL if force else signal.SIGTERM
+        try:
+            os.killpg(proc.pid, sig)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    try:
+        if force:
+            proc.kill()
+        else:
+            proc.terminate()
+    except OSError:
+        pass
+
+
+class RunControl:
+    """Coordinates graceful shutdown, active child termination, and global concurrency."""
+
+    def __init__(self, stop_file: Path, max_concurrency: int | None = None) -> None:
+        self.stop_file = stop_file
+        self.stop_event = threading.Event()
+        self._lock = threading.Lock()
+        self._procs: set[subprocess.Popen[str]] = set()
+        self.semaphore = (
+            threading.Semaphore(max_concurrency) if max_concurrency else None
+        )
+
+    def request_stop(self, reason: str = "interrupted", *, force: bool = False) -> None:
+        self.stop_event.set()
+        try:
+            _atomic_write_text(self.stop_file, f"{reason}\n")
+        except OSError:
+            pass
+        with self._lock:
+            procs = list(self._procs)
+        for proc in procs:
+            _terminate_proc(proc, force=force)
+
+    def is_stopped(self) -> bool:
+        return self.stop_event.is_set() or self.stop_file.exists()
+
+    def register(self, proc: subprocess.Popen[str]) -> None:
+        with self._lock:
+            self._procs.add(proc)
+        if self.stop_event.is_set():
+            _terminate_proc(proc, force=False)
+
+    def unregister(self, proc: subprocess.Popen[str]) -> None:
+        with self._lock:
+            self._procs.discard(proc)
+
+
+def _clean_env() -> dict[str, str]:
+    env = os.environ.copy()
+    # Unset nesting guard so child claude processes can launch inside Claude Code.
+    env.pop("CLAUDECODE", None)
+    return env
+
+
+def gauntlet_state_root() -> Path:
+    override = os.environ.get("Z_GAUNTLET_STATE_DIR")
+    if override:
+        return Path(_ctx_compat.canon_path(override))
+    return Path(_ctx_compat.canon_path(os.path.join(_ctx_compat.home_dir(), ".local", "state", "z-agent", "gauntlet")))
+
+
+def _resolve_path(base: Path, raw: str) -> Path:
+    expanded = _ctx_compat.expand_user(raw)
+    p = Path(expanded)
+    target = p if p.is_absolute() else (base / p)
+    return Path(_ctx_compat.canon_path(str(target)))
+
+
+def _is_strictly_under(path: Path, parent: Path) -> bool:
+    p = Path(_ctx_compat.canon_path(str(path)))
+    root = Path(_ctx_compat.canon_path(str(parent)))
+    if _ctx_compat.same_path(str(p), str(root)):
+        return False
+    try:
+        p.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _shell_cmd(command: str) -> list[str]:
+    if _ctx_compat.IS_WINDOWS:
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/c", command]
+    return ["sh", "-c", command]
+
+
+def _project_slug(workdir: Path) -> str:
+    short = _ctx_compat.short_path(str(workdir))
+    if short.startswith("~/"):
+        raw = short[2:]
+    elif short == "~":
+        raw = "home"
+    else:
+        raw = workdir.name or "project"
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-._")
+    if not slug:
+        slug = "project"
+    digest = hashlib.sha256(str(workdir).encode("utf-8")).hexdigest()[:8]
+    return f"{slug[:40]}-{digest}"
+
+
+def create_run_dir(workdir: Path, name: str | None = None) -> Path:
+    project_dir = gauntlet_state_root() / _project_slug(workdir)
+    project_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    label = ""
+    if name:
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._")[:32]
+        if cleaned:
+            label = f"-{cleaned}"
+    for _ in range(16):
+        run_dir = project_dir / f"{stamp}{label}-{secrets.token_hex(2)}"
+        try:
+            run_dir.mkdir(parents=False, exist_ok=False)
+            (run_dir / "bar").mkdir(exist_ok=True)
+            return run_dir.resolve()
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"Could not allocate unique gauntlet run directory under {project_dir}")
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        _ctx_compat.atomic_replace(tmp_name, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _file_sha256(path: Path) -> str | None:
+    if not path.exists() or not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _extract_json_object(raw: str) -> dict[str, Any]:
+    text = raw.strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    decoder = json.JSONDecoder()
+    candidates: list[dict[str, Any]] = []
+    pos = 0
+    while True:
+        idx = text.find("{", pos)
+        if idx == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, idx)
+            if isinstance(obj, dict):
+                candidates.append(obj)
+            pos = max(end, idx + 1)
+        except json.JSONDecodeError:
+            pos = idx + 1
+
+    if candidates:
+        for obj in reversed(candidates):
+            if any(k in obj for k in ("winner", "structured_output", "status", "result")):
+                return obj
+        return candidates[-1]
+
+    raise ValueError(f"Could not parse JSON object from output: {raw[:400]!r}")
+
+
+def _parse_agy_stream_result(raw: str) -> dict[str, Any]:
+    result_obj: dict[str, Any] | None = None
+    saw_stream_event = False
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict) or "event" not in event:
+            continue
+        saw_stream_event = True
+        ev_type = event.get("event")
+        if ev_type == "error":
+            detail = event.get("message") or event.get("error") or event
+            raise ValueError(f"agy stream error: {detail}")
+        if ev_type == "result":
+            payload = event.get("result")
+            if isinstance(payload, dict):
+                result_obj = payload
+    if result_obj is not None:
+        return result_obj
+    if saw_stream_event:
+        raise ValueError("agy stream ended without a result event")
+    return _extract_json_object(raw)
+
+
+def _effective_timeout(timeout_s: int, deadline: float | None) -> int | None:
+    if deadline is None:
+        return timeout_s
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    return max(1, min(timeout_s, int(remaining)))
+
+
+def _run_subprocess(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    stdin_text: str | None = None,
+    timeout_s: int = 600,
+    control: RunControl | None = None,
+) -> tuple[int, str, str, float]:
+    if control and control.is_stopped():
+        return 130, "", "Stopped by user", 0.0
+
+    sem = control.semaphore if control else None
+    if sem is not None:
+        sem.acquire()
+    t0 = time.monotonic()
+    proc: subprocess.Popen[str] | None = None
+    try:
+        if control and control.is_stopped():
+            return 130, "", "Stopped by user", time.monotonic() - t0
+        launch_cmd = list(cmd)
+        if _ctx_compat.IS_WINDOWS and launch_cmd:
+            resolved_bin = shutil.which(launch_cmd[0])
+            if resolved_bin:
+                launch_cmd[0] = resolved_bin
+        proc = subprocess.Popen(
+            launch_cmd,
+            cwd=str(cwd),
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_clean_env(),
+            **_ctx_compat.popen_group_kwargs(),
+        )
+        if control:
+            control.register(proc)
+        try:
+            out, err = proc.communicate(input=stdin_text, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            _terminate_proc(proc, force=True)
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+            return 124, "", f"Command timed out after {timeout_s}s", time.monotonic() - t0
+        return proc.returncode, out, err, time.monotonic() - t0
+    except FileNotFoundError as exc:
+        return 127, "", f"CLI binary not found: {exc}", time.monotonic() - t0
+    except OSError as exc:
+        return 126, "", f"OS error launching command: {exc}", time.monotonic() - t0
+    finally:
+        if proc is not None and control:
+            control.unregister(proc)
+        if sem is not None:
+            sem.release()
+
+
+class BackendAdapter:
+    name: str
+
+    def run_builder(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        model: str | None,
+        yolo: bool,
+        timeout_s: int,
+        control: RunControl | None = None,
+    ) -> RunResult:
+        raise NotImplementedError
+
+    def run_critic(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        schema_path: Path,
+        images: list[Path],
+        model: str | None,
+        timeout_s: int,
+        control: RunControl | None = None,
+    ) -> RunResult:
+        raise NotImplementedError
+
+
+class ClaudeAdapter(BackendAdapter):
+    name = "claude"
+
+    def run_builder(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        model: str | None,
+        yolo: bool,
+        timeout_s: int,
+        control: RunControl | None = None,
+    ) -> RunResult:
+        cmd = [
+            "claude",
+            "-p",
+            "--no-session-persistence",
+            "--output-format",
+            "json",
+        ]
+        if yolo:
+            cmd.append("--dangerously-skip-permissions")
+        else:
+            cmd.extend(["--permission-mode", "acceptEdits"])
+        if model:
+            cmd.extend(["--model", model])
+
+        rc, out, err, dur = _run_subprocess(
+            cmd, cwd=cwd, stdin_text=prompt, timeout_s=timeout_s, control=control
+        )
+        if rc != 0:
+            return RunResult(
+                False,
+                error=f"claude builder rc={rc}: {(err or out)[:500]}",
+                duration_s=dur,
+            )
+        try:
+            env = _extract_json_object(out)
+            if env.get("is_error"):
+                return RunResult(
+                    False,
+                    error=str(env.get("result", "claude error")),
+                    duration_s=dur,
+                )
+            denials = env.get("permission_denials") or []
+            if denials:
+                msg = f"claude builder permission denied: {denials}"
+                return RunResult(
+                    False,
+                    text=str(env.get("result", "")),
+                    error=msg,
+                    denied_note=msg,
+                    duration_s=dur,
+                )
+            return RunResult(True, text=str(env.get("result", "")), duration_s=dur)
+        except Exception as exc:
+            return RunResult(False, error=f"claude builder parse error: {exc}", duration_s=dur)
+
+    def run_critic(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        schema_path: Path,
+        images: list[Path],
+        model: str | None,
+        timeout_s: int,
+        control: RunControl | None = None,
+    ) -> RunResult:
+        schema_str = schema_path.read_text(encoding="utf-8")
+        # Restrict tools so text critics cannot touch disk and image critics can only read.
+        tools_arg = "Read" if images else ""
+        cmd = [
+            "claude",
+            "-p",
+            "--no-session-persistence",
+            "--output-format",
+            "json",
+            "--json-schema",
+            schema_str,
+            "--permission-mode",
+            "plan",
+            "--tools",
+            tools_arg,
+        ]
+        if model:
+            cmd.extend(["--model", model])
+
+        rc, out, err, dur = _run_subprocess(
+            cmd, cwd=cwd, stdin_text=prompt, timeout_s=timeout_s, control=control
+        )
+        if rc != 0:
+            return RunResult(
+                False,
+                error=f"claude critic rc={rc}: {(err or out)[:500]}",
+                duration_s=dur,
+            )
+        try:
+            env = _extract_json_object(out)
+            if env.get("is_error"):
+                return RunResult(
+                    False,
+                    error=str(env.get("result", "claude error")),
+                    duration_s=dur,
+                )
+            denials = env.get("permission_denials") or []
+            if denials and (images or not env.get("structured_output")):
+                return RunResult(
+                    False,
+                    error=f"claude critic permission denied: {denials}",
+                    duration_s=dur,
+                )
+            structured = env.get("structured_output")
+            if not isinstance(structured, dict):
+                structured = _extract_json_object(str(env.get("result", "")))
+            return RunResult(
+                True,
+                text=str(env.get("result", "")),
+                structured=structured,
+                duration_s=dur,
+            )
+        except Exception as exc:
+            return RunResult(False, error=f"claude critic parse error: {exc}", duration_s=dur)
+
+
+class CodexAdapter(BackendAdapter):
+    name = "codex"
+
+    def run_builder(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        model: str | None,
+        yolo: bool,
+        timeout_s: int,
+        control: RunControl | None = None,
+    ) -> RunResult:
+        with tempfile.NamedTemporaryFile(prefix="codex_builder_", suffix=".txt", delete=False) as tf:
+            out_path = Path(tf.name)
+        try:
+            cmd = [
+                "codex",
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "-C",
+                str(cwd),
+                "-o",
+                str(out_path),
+            ]
+            if yolo:
+                cmd.append("--dangerously-bypass-approvals-and-sandbox")
+            else:
+                cmd.extend(["--sandbox", "workspace-write"])
+            if model:
+                cmd.extend(["-m", model])
+            cmd.extend(["--", "-"])
+
+            rc, out, err, dur = _run_subprocess(
+                cmd, cwd=cwd, stdin_text=prompt, timeout_s=timeout_s, control=control
+            )
+            if rc != 0:
+                return RunResult(
+                    False,
+                    error=f"codex builder rc={rc}: {(err or out)[-600:]}",
+                    duration_s=dur,
+                )
+            text = out_path.read_text(encoding="utf-8") if out_path.exists() else out
+            return RunResult(True, text=text.strip(), duration_s=dur)
+        finally:
+            out_path.unlink(missing_ok=True)
+
+    def run_critic(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        schema_path: Path,
+        images: list[Path],
+        model: str | None,
+        timeout_s: int,
+        control: RunControl | None = None,
+    ) -> RunResult:
+        with tempfile.NamedTemporaryFile(prefix="codex_critic_", suffix=".json", delete=False) as tf:
+            out_path = Path(tf.name)
+        try:
+            cmd = [
+                "codex",
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "-C",
+                str(cwd),
+                "--sandbox",
+                "read-only",
+                "--output-schema",
+                str(schema_path),
+                "-o",
+                str(out_path),
+            ]
+            for img in images:
+                cmd.extend(["-i", str(img)])
+            if model:
+                cmd.extend(["-m", model])
+            # Terminate variadic -i flags before passing '-' for stdin.
+            cmd.extend(["--", "-"])
+
+            rc, out, err, dur = _run_subprocess(
+                cmd, cwd=cwd, stdin_text=prompt, timeout_s=timeout_s, control=control
+            )
+            if rc != 0:
+                return RunResult(
+                    False,
+                    error=f"codex critic rc={rc}: {(err or out)[-600:]}",
+                    duration_s=dur,
+                )
+            raw = out_path.read_text(encoding="utf-8").strip() if out_path.exists() else ""
+            if not raw:
+                return RunResult(False, error="codex critic wrote empty output file", duration_s=dur)
+            structured = _extract_json_object(raw)
+            return RunResult(True, text=raw, structured=structured, duration_s=dur)
+        except Exception as exc:
+            return RunResult(False, error=f"codex critic parse error: {exc}", duration_s=dur)
+        finally:
+            out_path.unlink(missing_ok=True)
+
+
+class AgyAdapter(BackendAdapter):
+    name = "agy"
+
+    @staticmethod
+    def _stream_stdin(prompt: str) -> str:
+        return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+
+    def run_builder(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        model: str | None,
+        yolo: bool,
+        timeout_s: int,
+        control: RunControl | None = None,
+    ) -> RunResult:
+        # Send prompt over stream-json stdin to avoid OS argv length limits.
+        cmd = [
+            "agy",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--mode",
+            "auto",
+        ]
+        if yolo:
+            cmd.append("--dangerously-skip-permissions")
+        if model:
+            cmd.extend(["--model", model])
+
+        rc, out, err, dur = _run_subprocess(
+            cmd,
+            cwd=cwd,
+            stdin_text=self._stream_stdin(prompt),
+            timeout_s=timeout_s,
+            control=control,
+        )
+        if rc != 0:
+            return RunResult(
+                False,
+                error=f"agy builder rc={rc}: {(err or out)[:500]}",
+                duration_s=dur,
+            )
+        try:
+            env = _parse_agy_stream_result(out)
+            if env.get("status") != "SUCCESS":
+                detail = env.get("error") or env.get("status") or "missing status"
+                return RunResult(False, error=f"agy builder status={detail}", duration_s=dur)
+            denied = env.get("denied_actions") or []
+            if denied:
+                msg = f"agy builder denied actions: {denied}"
+                return RunResult(
+                    False,
+                    text=str(env.get("response", "")),
+                    error=msg,
+                    denied_note=msg,
+                    duration_s=dur,
+                )
+            return RunResult(True, text=str(env.get("response", "")), duration_s=dur)
+        except Exception as exc:
+            return RunResult(False, error=f"agy builder parse error: {exc}", duration_s=dur)
+
+    def run_critic(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        schema_path: Path,
+        images: list[Path],
+        model: str | None,
+        timeout_s: int,
+        control: RunControl | None = None,
+    ) -> RunResult:
+        # Image critics read blinded files in cwd, which plan mode blocks headlessly.
+        mode = "auto" if images else "plan"
+        cmd = [
+            "agy",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--json-schema",
+            str(schema_path),
+            "--mode",
+            mode,
+            "--sandbox",
+        ]
+        if model:
+            cmd.extend(["--model", model])
+
+        rc, out, err, dur = _run_subprocess(
+            cmd,
+            cwd=cwd,
+            stdin_text=self._stream_stdin(prompt),
+            timeout_s=timeout_s,
+            control=control,
+        )
+        if rc != 0:
+            return RunResult(
+                False,
+                error=f"agy critic rc={rc}: {(err or out)[:500]}",
+                duration_s=dur,
+            )
+        try:
+            env = _parse_agy_stream_result(out)
+            if env.get("status") != "SUCCESS":
+                detail = env.get("error") or env.get("status") or "missing status"
+                return RunResult(False, error=f"agy critic status={detail}", duration_s=dur)
+            denied = env.get("denied_actions") or []
+            if denied and (images or not env.get("structured_output")):
+                return RunResult(False, error=f"agy critic denied actions: {denied}", duration_s=dur)
+            structured = env.get("structured_output")
+            if not isinstance(structured, dict):
+                structured = _extract_json_object(str(env.get("response", "")))
+            return RunResult(
+                True,
+                text=str(env.get("response", "")),
+                structured=structured,
+                duration_s=dur,
+            )
+        except Exception as exc:
+            return RunResult(False, error=f"agy critic parse error: {exc}", duration_s=dur)
+
+
+def get_adapter(name: str) -> BackendAdapter:
+    adapters: dict[str, type[BackendAdapter]] = {
+        "claude": ClaudeAdapter,
+        "codex": CodexAdapter,
+        "agy": AgyAdapter,
+    }
+    if name not in adapters:
+        raise ValueError(f"Unsupported backend {name!r}. Choose from {SUPPORTED_BACKENDS}.")
+    return adapters[name]()
+
+
+def prepare_blind_pair(
+    ours_path: Path,
+    bar_path: Path,
+    blind_dir: Path,
+    *,
+    ours_slot: str | None = None,
+    artifact_type: str = "text",
+) -> tuple[str, Path, Path]:
+    if ours_slot is None:
+        ours_slot = secrets.choice(["A", "B"])
+    if ours_slot not in ("A", "B"):
+        raise ValueError("ours_slot must be 'A' or 'B'")
+
+    if artifact_type == "text":
+        # Normalize text extensions so mismatched suffixes never reveal which file is ours.
+        ext_a = ".txt"
+        ext_b = ".txt"
+    else:
+        ours_ext = (ours_path.suffix or ".png").lower()
+        bar_ext = (bar_path.suffix or ".png").lower()
+        ext_a = ours_ext if ours_slot == "A" else bar_ext
+        ext_b = bar_ext if ours_slot == "A" else ours_ext
+
+    cand_a = blind_dir / f"candidate_a{ext_a}"
+    cand_b = blind_dir / f"candidate_b{ext_b}"
+
+    # Strip timestamps and extended attributes that could identify the downloaded bar.
+    if ours_slot == "A":
+        shutil.copyfile(ours_path, cand_a)
+        shutil.copyfile(bar_path, cand_b)
+    else:
+        shutil.copyfile(bar_path, cand_a)
+        shutil.copyfile(ours_path, cand_b)
+
+    return ours_slot, cand_a, cand_b
+
+
+def resolve_actual_winner(ours_slot: str, critic_pick: str) -> str:
+    return "ours" if critic_pick == ours_slot else "bar"
+
+
+def build_builder_prompt(
+    *,
+    goal: str,
+    piece: dict[str, Any],
+    artifact_rel: str,
+    bar_rel: str,
+    round_num: int,
+    last_gap: str | None,
+    retry_note: str | None = None,
+) -> str:
+    parts = [
+        f"Overall goal: {goal}",
+        f"Piece to build/improve: {piece['title']} ({piece['id']})",
+        f"Instructions: {piece['instructions']}",
+        f"Write or update the deliverable at: {artifact_rel}",
+        f"Reference bar to beat (inspect directly, do not copy verbatim): {bar_rel}",
+    ]
+    if piece.get("measurable_bar"):
+        parts.append(f"Measurable bar: {piece['measurable_bar']}")
+    if not last_gap:
+        parts.append(f"This is round {round_num}. Build a genuinely strong version that aims to beat the reference bar outright.")
+    else:
+        parts.append(
+            f"This is round {round_num}. A blind harsh critic compared our previous output against the bar and picked the bar."
+        )
+        parts.append(f"Single biggest remaining gap to close: {last_gap}")
+        parts.append("Fix that gap decisively without degrading other qualities. Update the artifact file directly.")
+    if retry_note:
+        parts.append(retry_note)
+    parts.append("When done, reply with one brief sentence summarizing what you changed.")
+    return "\n\n".join(parts)
+
+
+def build_critic_prompt(
+    *,
+    piece: dict[str, Any],
+    artifact_type: str,
+    cand_a: Path,
+    cand_b: Path,
+) -> str:
+    # Keep the default question topic-neutral so bars from other domains are not penalized.
+    criteria = (
+        (piece.get("judge_criteria") or "").strip()
+        or "Which candidate is stronger overall in craft, clarity, and execution?"
+    )
+    header = (
+        "You are a harsh, impartial blind critic. Praise is not useful. "
+        "You are given two unlabeled candidates, A and B. "
+        "Decide strictly which one is better overall. Ties are forbidden. "
+        "Then name the single biggest concrete gap that caused the losing candidate to fall short of the winner.\n\n"
+        f"Judging question: {criteria}\n"
+    )
+
+    if artifact_type == "image":
+        return (
+            header
+            + "\nInspect both images directly before deciding.\n"
+            + f"Candidate A image: {cand_a}\n"
+            + f"Candidate B image: {cand_b}\n"
+            + "Return ONLY JSON matching the schema with winner ('A' or 'B') and biggest_gap."
+        )
+
+    text_a = cand_a.read_text(encoding="utf-8", errors="replace")
+    text_b = cand_b.read_text(encoding="utf-8", errors="replace")
+    return (
+        header
+        + "\nDo not run tools or inspect other files. Judge solely on the two candidates below.\n\n"
+        + "=== CANDIDATE A ===\n"
+        + text_a
+        + "\n=== END CANDIDATE A ===\n\n"
+        + "=== CANDIDATE B ===\n"
+        + text_b
+        + "\n=== END CANDIDATE B ===\n\n"
+        + "Return ONLY JSON matching the schema with winner ('A' or 'B') and biggest_gap."
+    )
+
+
+def detect_installed_backends() -> list[str]:
+    return [name for name in SUPPORTED_BACKENDS if shutil.which(name)]
+
+
+def parse_critic_backends(raw: str) -> list[str]:
+    seen: list[str] = []
+    for item in raw.split(","):
+        name = item.strip()
+        if not name:
+            continue
+        if name not in SUPPORTED_BACKENDS:
+            raise ValueError(f"Unsupported critic backend {name!r}. Choose from {SUPPORTED_BACKENDS}.")
+        if name not in seen:
+            seen.append(name)
+    if not seen:
+        raise ValueError("At least one critic backend must be specified.")
+    return seen
+
+
+def resolve_backend_models(
+    raw: str | None,
+    backends: list[str],
+    flag_name: str,
+    *,
+    valid_backends: list[str] | None = None,
+) -> dict[str, str | None]:
+    mapping: dict[str, str | None] = {b: None for b in backends}
+    if not raw:
+        return mapping
+    allowed = valid_backends if valid_backends is not None else backends
+    if "=" in raw:
+        for entry in raw.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            if "=" not in entry:
+                raise ValueError(
+                    f"Invalid {flag_name} entry {entry!r}; expected backend=model."
+                )
+            b_name, model_name = entry.split("=", 1)
+            b_name = b_name.strip()
+            model_name = model_name.strip()
+            if b_name not in SUPPORTED_BACKENDS or not model_name:
+                raise ValueError(
+                    f"Invalid {flag_name} entry {entry!r}; choose backend from {SUPPORTED_BACKENDS}."
+                )
+            if b_name not in allowed:
+                raise ValueError(
+                    f"{flag_name} specifies inactive backend {b_name!r}; active backends are {','.join(allowed)}."
+                )
+            if b_name in mapping:
+                mapping[b_name] = model_name
+        return mapping
+    if len(allowed) > 1:
+        raise ValueError(
+            f"{flag_name} requires backend=model pairs when multiple backends are enabled "
+            f"({','.join(allowed)})."
+        )
+    mapping[backends[0]] = raw.strip()
+    return mapping
+
+
+def validate_spec(spec: Any, workdir: Path) -> list[dict[str, Any]]:
+    if not isinstance(spec, dict):
+        raise ValueError("spec.json root must be a JSON object.")
+    goal = spec.get("goal")
+    if not isinstance(goal, str) or not goal.strip():
+        raise ValueError("spec.json requires a non-empty string 'goal'.")
+    pieces = spec.get("pieces")
+    if not isinstance(pieces, list) or not pieces:
+        raise ValueError("spec.json must contain a non-empty 'pieces' list.")
+
+    seen_ids: set[str] = set()
+    for idx, piece in enumerate(pieces):
+        if not isinstance(piece, dict):
+            raise ValueError(f"pieces[{idx}] must be a JSON object.")
+        for key in ("id", "title", "instructions", "artifact_path", "bar_path"):
+            val = piece.get(key)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"pieces[{idx}] requires a non-empty string {key!r}.")
+        for opt_key in ("capture_cmd", "check_cmd", "measurable_bar", "judge_criteria"):
+            opt_val = piece.get(opt_key)
+            if opt_val is not None and not isinstance(opt_val, str):
+                raise ValueError(f"pieces[{idx}].{opt_key} must be a string or null.")
+        pid = piece["id"]
+        if pid in (".", "..") or not PIECE_ID_RE.match(pid):
+            raise ValueError(
+                f"pieces[{idx}].id {pid!r} may only contain letters, digits, '.', '_', and '-'."
+            )
+        if pid in seen_ids:
+            raise ValueError(f"Duplicate piece id {pid!r} in spec.json.")
+        seen_ids.add(pid)
+
+        atype = piece.get("artifact_type") or "text"
+        if atype not in SUPPORTED_ARTIFACT_TYPES:
+            raise ValueError(
+                f"pieces[{idx}].artifact_type {atype!r} must be one of {SUPPORTED_ARTIFACT_TYPES}."
+            )
+
+        artifact_resolved = _resolve_path(workdir, piece["artifact_path"])
+        bar_resolved = _resolve_path(workdir, piece["bar_path"])
+        if artifact_resolved == bar_resolved:
+            raise ValueError(
+                f"pieces[{idx}] artifact_path and bar_path resolve to the same file: {artifact_resolved}"
+            )
+    return pieces
+
+
+def build_critic_schedule(
+    critic_backends: list[str],
+    critics_per_backend: int,
+    *,
+    odd_start: str | None = None,
+) -> list[tuple[str, str]]:
+    if critics_per_backend < 1:
+        raise ValueError("critics_per_backend must be >= 1")
+    next_odd = odd_start if odd_start in ("A", "B") else secrets.choice(["A", "B"])
+    schedule: list[tuple[str, str]] = []
+    half = critics_per_backend // 2
+    for backend in critic_backends:
+        slots = ["A"] * half + ["B"] * half
+        if critics_per_backend % 2 == 1:
+            slots.append(next_odd)
+            next_odd = "B" if next_odd == "A" else "A"
+        for slot in slots:
+            schedule.append((backend, slot))
+    return schedule
+
+
+def evaluate_panel_votes(
+    votes: list[dict[str, Any]],
+    critic_backends: list[str],
+    critics_per_backend: int,
+    win_rule: str,
+) -> tuple[str, int, int, int, str]:
+    total_planned = len(critic_backends) * critics_per_backend
+    ours_votes = sum(1 for v in votes if v["actual"] == "ours")
+    bar_votes = sum(1 for v in votes if v["actual"] == "bar")
+    error_votes = sum(1 for v in votes if v["actual"] == "error")
+
+    if error_votes == total_planned:
+        errs = [v["error"] for v in votes if v.get("error")]
+        return "error", 0, 0, error_votes, "; ".join(errs[:3]) or "All critic calls failed"
+
+    # Compare against total planned votes so failed calls never lower the win bar.
+    if win_rule == "per-model":
+        won = True
+        decisive_loss = False
+        for b in critic_backends:
+            b_ours = sum(1 for v in votes if v["backend"] == b and v["actual"] == "ours")
+            b_err = sum(1 for v in votes if v["backend"] == b and v["actual"] == "error")
+            if b_ours <= critics_per_backend / 2:
+                won = False
+            if b_ours + b_err <= critics_per_backend / 2:
+                decisive_loss = True
+    elif win_rule == "overall":
+        won = ours_votes > total_planned / 2
+        decisive_loss = (ours_votes + error_votes) <= total_planned / 2
+    else:
+        raise ValueError(f"Unsupported win_rule {win_rule!r}. Choose from {WIN_RULES}.")
+
+    if won:
+        win_gaps = [v["gap"] for v in votes if v["actual"] == "ours" and v.get("gap")]
+        summary_gap = win_gaps[0] if win_gaps else ""
+        return "ours", ours_votes, bar_votes, error_votes, summary_gap
+
+    # Indeterminate rounds count as errors so timeouts never reach the builder as quality gaps.
+    if error_votes > 0 and not decisive_loss:
+        errs = [v["error"] for v in votes if v.get("error")]
+        msg = (
+            f"Critic panel indeterminate ({ours_votes} ours, {bar_votes} bar, "
+            f"{error_votes} error of {total_planned}): {'; '.join(errs[:3])}"
+        )
+        return "error", ours_votes, bar_votes, error_votes, msg
+
+    losing = [v for v in votes if v["actual"] == "bar" and v.get("gap")]
+    if len(losing) == 1:
+        combined_gap = losing[0]["gap"]
+    elif losing:
+        combined_gap = "\n".join(f"- [{v['backend']}] {v['gap']}" for v in losing)
+    else:
+        combined_gap = f"Bar won ({ours_votes}/{total_planned}) with no gap detail provided."
+    return "bar", ours_votes, bar_votes, error_votes, combined_gap
+
+
+def _format_vote_breakdown(votes: list[dict[str, Any]], critic_backends: list[str]) -> str:
+    if len(critic_backends) <= 1:
+        return ""
+    parts = []
+    for b in critic_backends:
+        bo = sum(1 for v in votes if v["backend"] == b and v["actual"] == "ours")
+        bb = sum(1 for v in votes if v["backend"] == b and v["actual"] == "bar")
+        be = sum(1 for v in votes if v["backend"] == b and v["actual"] == "error")
+        suffix = f"/{be}err" if be else ""
+        parts.append(f"{b} {bo}:{bb}{suffix}")
+    return " | " + ", ".join(parts)
+
+
+def render_progress_html(
+    *,
+    goal: str,
+    builder_name: str,
+    critic_backends: list[str],
+    critics_per_backend: int,
+    win_rule: str,
+    started_at: str,
+    states: list[PieceState],
+    stop_file: Path,
+) -> str:
+    all_done = all(s.status in ("won", "stopped", "error") for s in states)
+    refresh_meta = "" if all_done else '<meta http-equiv="refresh" content="5">'
+    total_critics = len(critic_backends) * critics_per_backend
+    critic_label = f"{','.join(critic_backends)} × {critics_per_backend} ({total_critics}/round, {win_rule})"
+    rows: list[str] = []
+    for st in states:
+        round_items = []
+        for r in st.rounds:
+            badge = "WON" if r.actual_winner == "ours" else ("ERR" if r.error else "LOST")
+            cls = "won" if r.actual_winner == "ours" else ("err" if r.error else "lost")
+            detail = r.error or r.biggest_gap
+            if len(r.votes) > 1:
+                breakdown = _format_vote_breakdown(r.votes, critic_backends)
+                err_note = f", err {r.error_votes}" if r.error_votes else ""
+                meta = f"ours {r.ours_votes} : bar {r.bar_votes}{err_note}{breakdown}"
+            else:
+                err_note = f", err={r.error_votes}" if r.error_votes else ""
+                meta = f"ours={r.ours_slot}, pick={r.critic_pick}{err_note}"
+            round_items.append(
+                f"<li><span class='badge {cls}'>R{r.round_num} {badge}</span> "
+                f"<small>({html.escape(meta)}, "
+                f"build {r.builder_s:.1f}s / critic {r.critic_s:.1f}s)</small><br>"
+                f"<span class='gap'>{html.escape(detail)}</span></li>"
+            )
+        err_line = f"<p class='err-msg'>{html.escape(st.last_error)}</p>" if st.last_error else ""
+        rows.append(
+            f"<section class='card'>"
+            f"<h2>{html.escape(st.title)} <code>{html.escape(st.piece_id)}</code> "
+            f"<span class='badge {st.status}'>{st.status.upper()}</span></h2>"
+            f"<p>Round: {st.current_round}</p>{err_line}"
+            f"<ul>{''.join(round_items) or '<li>Waiting to start...</li>'}</ul>"
+            f"</section>"
+        )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+{refresh_meta}
+<title>Gauntlet Loop Progress</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 920px; margin: 2rem auto; padding: 0 1rem; background: #0f1115; color: #e6e8ee; }}
+  h1 {{ font-size: 1.5rem; margin-bottom: 0.25rem; }}
+  .meta {{ color: #9aa3b2; font-size: 0.9rem; margin-bottom: 1.5rem; }}
+  .card {{ background: #181c23; border: 1px solid #2a3140; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1rem; }}
+  h2 {{ font-size: 1.1rem; margin: 0 0 0.5rem 0; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }}
+  code {{ background: #232a36; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.85rem; }}
+  ul {{ margin: 0.5rem 0 0 1.2rem; padding: 0; }}
+  li {{ margin-bottom: 0.5rem; line-height: 1.45; }}
+  .gap {{ white-space: pre-wrap; }}
+  .badge {{ font-size: 0.72rem; padding: 0.15rem 0.45rem; border-radius: 999px; font-weight: 600; }}
+  .won {{ background: #164e31; color: #7ef2b1; }}
+  .running {{ background: #1e3a5f; color: #8ec5ff; }}
+  .lost {{ background: #4c2d16; color: #ffbe7b; }}
+  .pending, .stopped {{ background: #313744; color: #cbd2df; }}
+  .err, .error {{ background: #5b1d24; color: #ff949e; }}
+  .err-msg {{ color: #ff949e; }}
+</style>
+</head>
+<body>
+<h1>Gauntlet Loop</h1>
+<div class="meta">
+  Goal: {html.escape(goal)}<br>
+  Builder: <code>{html.escape(builder_name)}</code> · Critics: <code>{html.escape(critic_label)}</code> · Started: {html.escape(started_at)}<br>
+  Stop run: <code>touch {html.escape(str(stop_file))}</code> or Ctrl-C
+</div>
+{''.join(rows)}
+</body>
+</html>
+"""
+
+
+class StateWriter:
+    def __init__(
+        self,
+        gauntlet_dir: Path,
+        goal: str,
+        builder_name: str,
+        critic_backends: list[str],
+        critics_per_backend: int,
+        win_rule: str,
+        states: list[PieceState],
+    ) -> None:
+        self.gauntlet_dir = gauntlet_dir
+        self.goal = goal
+        self.builder_name = builder_name
+        self.critic_backends = critic_backends
+        self.critics_per_backend = critics_per_backend
+        self.win_rule = win_rule
+        self.states = states
+        self.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        self.stop_file = gauntlet_dir / "STOP"
+        self._lock = threading.Lock()
+
+    def _flush_locked(self) -> None:
+        self.gauntlet_dir.mkdir(parents=True, exist_ok=True)
+        state_json = {
+            "goal": self.goal,
+            "builder": self.builder_name,
+            "critics": self.critic_backends,
+            "critics_per_backend": self.critics_per_backend,
+            "win_rule": self.win_rule,
+            "started_at": self.started_at,
+            "pieces": [
+                {
+                    "id": s.piece_id,
+                    "title": s.title,
+                    "status": s.status,
+                    "current_round": s.current_round,
+                    "last_error": s.last_error,
+                    "rounds": [r.__dict__ for r in s.rounds],
+                }
+                for s in self.states
+            ],
+        }
+        _atomic_write_text(
+            self.gauntlet_dir / "state.json",
+            json.dumps(state_json, indent=2, ensure_ascii=False) + "\n",
+        )
+        html_doc = render_progress_html(
+            goal=self.goal,
+            builder_name=self.builder_name,
+            critic_backends=self.critic_backends,
+            critics_per_backend=self.critics_per_backend,
+            win_rule=self.win_rule,
+            started_at=self.started_at,
+            states=self.states,
+            stop_file=self.stop_file,
+        )
+        _atomic_write_text(self.gauntlet_dir / "progress.html", html_doc)
+
+    def flush(self) -> None:
+        with self._lock:
+            self._flush_locked()
+
+    def update(self, mutator: Callable[[], None]) -> None:
+        with self._lock:
+            mutator()
+            self._flush_locked()
+
+
+def run_piece_loop(
+    *,
+    goal: str,
+    piece: dict[str, Any],
+    state: PieceState,
+    workdir: Path,
+    schema_path: Path,
+    builder: BackendAdapter,
+    critics: list[BackendAdapter],
+    critics_per_backend: int = 1,
+    win_rule: str = "overall",
+    critic_workers: int = 12,
+    builder_model: str | None,
+    critic_models: dict[str, str | None] | str | None,
+    yolo: bool,
+    max_rounds: int | None,
+    deadline: float | None,
+    timeout_s: int,
+    writer: StateWriter,
+    control: RunControl | None = None,
+) -> PieceState:
+    if control is None:
+        control = RunControl(writer.stop_file)
+
+    artifact_path = _resolve_path(workdir, piece["artifact_path"])
+    bar_path = _resolve_path(workdir, piece["bar_path"])
+    artifact_type = piece.get("artifact_type") or "text"
+    capture_cmd = piece.get("capture_cmd")
+    check_cmd = piece.get("check_cmd")
+    critic_map = {c.name: c for c in critics}
+    critic_backends = [c.name for c in critics]
+
+    if isinstance(critic_models, dict):
+        critic_model_map = critic_models
+    else:
+        critic_model_map = {b: critic_models for b in critic_backends}
+
+    if not bar_path.is_file() or bar_path.stat().st_size == 0:
+        def _mark_missing_bar() -> None:
+            state.status = "error"
+            state.last_error = f"Bar file missing or empty: {bar_path}"
+
+        writer.update(_mark_missing_bar)
+        return state
+
+    if (
+        artifact_type == "image"
+        and artifact_path.suffix.lower()
+        and bar_path.suffix.lower()
+        and artifact_path.suffix.lower() != bar_path.suffix.lower()
+    ):
+        print(
+            f"[{piece['id']}] Warning: image extensions differ "
+            f"({artifact_path.suffix} vs {bar_path.suffix}); matching formats strengthens blinding.",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    writer.update(lambda: setattr(state, "status", "running"))
+
+    last_gap: str | None = None
+    consecutive_errors = 0
+    round_num = 0
+    judged_rounds = 0
+    last_judged_hash: str | None = None
+    retry_critic_only = False
+    builder_retry_note: str | None = None
+    last_builder_s = 0.0
+    last_check_passed: bool | None = None
+    last_check_note = ""
+
+    def _deadline_reached() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
+    def _stop_state(reason: str = "") -> PieceState:
+        def _mark_stopped() -> None:
+            state.status = "stopped"
+            if reason:
+                state.last_error = reason
+
+        writer.update(_mark_stopped)
+        return state
+
+    def _record_error(
+        msg: str,
+        *,
+        builder_s: float = 0.0,
+        critic_s: float = 0.0,
+        error_votes: int = 0,
+        votes: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        nonlocal consecutive_errors
+        consecutive_errors += 1
+
+        def _mutate() -> None:
+            state.last_error = msg
+            state.rounds.append(
+                RoundRecord(
+                    round_num,
+                    "-",
+                    "-",
+                    "error",
+                    "",
+                    builder_s,
+                    critic_s,
+                    error=msg,
+                    error_votes=error_votes,
+                    votes=votes or [],
+                )
+            )
+            if consecutive_errors >= 3:
+                state.status = "error"
+
+        writer.update(_mutate)
+        return consecutive_errors >= 3
+
+    def _run_one_critic(backend_name: str, ours_slot: str, call_timeout: int) -> dict[str, Any]:
+        blind_dir = Path(tempfile.mkdtemp(prefix="cmp_"))
+        try:
+            _, cand_a, cand_b = prepare_blind_pair(
+                artifact_path,
+                bar_path,
+                blind_dir,
+                ours_slot=ours_slot,
+                artifact_type=artifact_type,
+            )
+            c_prompt = build_critic_prompt(
+                piece=piece,
+                artifact_type=artifact_type,
+                cand_a=cand_a,
+                cand_b=cand_b,
+            )
+            images = [cand_a, cand_b] if artifact_type == "image" else []
+            c_res = critic_map[backend_name].run_critic(
+                c_prompt,
+                cwd=blind_dir,
+                schema_path=schema_path,
+                images=images,
+                model=critic_model_map.get(backend_name),
+                timeout_s=call_timeout,
+                control=control,
+            )
+        finally:
+            shutil.rmtree(blind_dir, ignore_errors=True)
+
+        if not c_res.ok or not c_res.structured:
+            return {
+                "backend": backend_name,
+                "ours_slot": ours_slot,
+                "pick": "-",
+                "actual": "error",
+                "gap": "",
+                "duration_s": round(c_res.duration_s, 2),
+                "error": c_res.error or "Critic returned no structured output",
+            }
+        pick = str(c_res.structured.get("winner", "")).strip()
+        gap = str(c_res.structured.get("biggest_gap", "")).strip()
+        if pick not in ("A", "B"):
+            return {
+                "backend": backend_name,
+                "ours_slot": ours_slot,
+                "pick": pick,
+                "actual": "error",
+                "gap": gap,
+                "duration_s": round(c_res.duration_s, 2),
+                "error": f"Invalid critic winner value: {pick!r}",
+            }
+        actual = resolve_actual_winner(ours_slot, pick)
+        return {
+            "backend": backend_name,
+            "ours_slot": ours_slot,
+            "pick": pick,
+            "actual": actual,
+            "gap": gap,
+            "duration_s": round(c_res.duration_s, 2),
+            "error": "",
+        }
+
+    while True:
+        if control.is_stopped():
+            return _stop_state()
+        call_timeout = _effective_timeout(timeout_s, deadline)
+        if call_timeout is None:
+            return _stop_state("Time limit reached")
+        if max_rounds is not None and judged_rounds >= max_rounds:
+            return _stop_state(f"Reached user-specified max_rounds={max_rounds}")
+
+        round_num += 1
+        writer.update(lambda: setattr(state, "current_round", round_num))
+
+        if not retry_critic_only:
+            before_hash = _file_sha256(artifact_path)
+            print(f"[{piece['id']}] Round {round_num}: running builder ({builder.name})...", flush=True)
+            b_prompt = build_builder_prompt(
+                goal=goal,
+                piece=piece,
+                artifact_rel=str(artifact_path) if piece["artifact_path"].startswith("~") else piece["artifact_path"],
+                bar_rel=str(bar_path) if piece["bar_path"].startswith("~") else piece["bar_path"],
+                round_num=round_num,
+                last_gap=last_gap,
+                retry_note=builder_retry_note,
+            )
+            builder_retry_note = None
+            b_res = builder.run_builder(
+                b_prompt,
+                cwd=workdir,
+                model=builder_model,
+                yolo=yolo,
+                timeout_s=call_timeout,
+                control=control,
+            )
+            last_builder_s = b_res.duration_s
+            if control.is_stopped():
+                return _stop_state()
+            if _deadline_reached():
+                return _stop_state("Time limit reached")
+            builder_denial = b_res.denied_note if not b_res.ok else ""
+            if not b_res.ok and not builder_denial:
+                if _record_error(b_res.error, builder_s=b_res.duration_s):
+                    return state
+                continue
+
+            if builder_denial:
+                # Only allow soft recovery when the builder writes artifact_path directly.
+                direct_ready = (
+                    not capture_cmd
+                    and artifact_path.is_file()
+                    and artifact_path.stat().st_size > 0
+                )
+                direct_hash = _file_sha256(artifact_path) if direct_ready else None
+                if not direct_ready or direct_hash == before_hash:
+                    builder_retry_note = (
+                        "Note from previous attempt: a tool call was denied by permissions. "
+                        "Update the artifact directly with file edit or write tools and avoid shell commands."
+                    )
+                    if _record_error(b_res.error, builder_s=b_res.duration_s):
+                        return state
+                    continue
+                print(
+                    f"[{piece['id']}] Round {round_num}: warning: {builder_denial[:180]} "
+                    "(artifact updated; continuing to evaluation)",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+            if capture_cmd:
+                call_timeout = _effective_timeout(timeout_s, deadline)
+                if call_timeout is None:
+                    return _stop_state("Time limit reached")
+                rc, out, err, _ = _run_subprocess(
+                    _shell_cmd(capture_cmd),
+                    cwd=workdir,
+                    timeout_s=call_timeout,
+                    control=control,
+                )
+                if control.is_stopped():
+                    return _stop_state()
+                if _deadline_reached():
+                    return _stop_state("Time limit reached")
+                if rc != 0:
+                    msg = f"capture_cmd failed (rc={rc}): {(err or out)[:400]}"
+                    if _record_error(msg, builder_s=b_res.duration_s):
+                        return state
+                    continue
+
+            artifact_ready = artifact_path.is_file() and artifact_path.stat().st_size > 0
+            if not artifact_ready:
+                msg = f"Builder finished but artifact is missing or empty: {artifact_path}"
+                if _record_error(msg, builder_s=b_res.duration_s):
+                    return state
+                continue
+
+            after_hash = _file_sha256(artifact_path)
+            if last_judged_hash is not None and after_hash == last_judged_hash:
+                msg = f"Builder finished without modifying artifact: {artifact_path}"
+                if _record_error(msg, builder_s=b_res.duration_s):
+                    return state
+                continue
+
+            last_check_passed = None
+            last_check_note = ""
+            if check_cmd:
+                call_timeout = _effective_timeout(timeout_s, deadline)
+                if call_timeout is None:
+                    return _stop_state("Time limit reached")
+                rc, out, err, _ = _run_subprocess(
+                    _shell_cmd(check_cmd),
+                    cwd=workdir,
+                    timeout_s=call_timeout,
+                    control=control,
+                )
+                if control.is_stopped():
+                    return _stop_state()
+                if _deadline_reached():
+                    return _stop_state("Time limit reached")
+                if rc in (124, 126, 127):
+                    msg = f"check_cmd could not execute (rc={rc}): {(err or out)[:300]}"
+                    if _record_error(msg, builder_s=b_res.duration_s):
+                        return state
+                    continue
+                last_check_passed = rc == 0
+                last_check_note = (out or err).strip()[:300]
+                if not last_check_passed:
+                    judged_rounds += 1
+                    last_judged_hash = after_hash
+                    consecutive_errors = 0
+                    last_gap = f"Measurable check failed ({check_cmd}): {last_check_note}"
+
+                    def _record_check_fail() -> None:
+                        state.last_error = ""
+                        state.rounds.append(
+                            RoundRecord(
+                                round_num,
+                                "-",
+                                "-",
+                                "bar",
+                                last_gap or "",
+                                b_res.duration_s,
+                                0.0,
+                                check_passed=False,
+                                check_note=last_check_note,
+                            )
+                        )
+
+                    writer.update(_record_check_fail)
+                    print(f"[{piece['id']}] Round {round_num}: check_cmd failed -> retrying", flush=True)
+                    continue
+
+        call_timeout = _effective_timeout(timeout_s, deadline)
+        if call_timeout is None:
+            return _stop_state("Time limit reached")
+
+        schedule = build_critic_schedule(critic_backends, critics_per_backend)
+        panel_desc = f"{','.join(critic_backends)} x{critics_per_backend} ({len(schedule)} total)"
+        print(f"[{piece['id']}] Round {round_num}: running blind critic panel ({panel_desc})...", flush=True)
+
+        c_t0 = time.monotonic()
+        if len(schedule) == 1:
+            votes = [_run_one_critic(schedule[0][0], schedule[0][1], call_timeout)]
+        else:
+            max_w = max(1, min(critic_workers, len(schedule)))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as cpool:
+                futs = [
+                    cpool.submit(_run_one_critic, b_name, slot, call_timeout)
+                    for b_name, slot in schedule
+                ]
+                votes = [f.result() for f in futs]
+        critic_wall_s = time.monotonic() - c_t0
+
+        if control.is_stopped():
+            return _stop_state()
+        if _deadline_reached():
+            return _stop_state("Time limit reached")
+
+        actual, ours_votes, bar_votes, err_votes, combined_gap = evaluate_panel_votes(
+            votes, critic_backends, critics_per_backend, win_rule
+        )
+        if actual == "error":
+            # Retry only the critic panel next turn so an unjudged draft is not discarded.
+            retry_critic_only = True
+            if _record_error(
+                combined_gap,
+                builder_s=last_builder_s,
+                critic_s=critic_wall_s,
+                error_votes=err_votes,
+                votes=votes,
+            ):
+                return state
+            last_builder_s = 0.0
+            continue
+
+        retry_critic_only = False
+        judged_rounds += 1
+        last_judged_hash = _file_sha256(artifact_path)
+        consecutive_errors = 0
+        if len(votes) == 1:
+            ours_slot_label = votes[0]["ours_slot"]
+            pick_label = votes[0]["pick"]
+        else:
+            ours_slot_label = "balanced"
+            pick_label = f"{ours_votes}:{bar_votes}"
+
+        def _record_judged() -> None:
+            state.last_error = ""
+            state.rounds.append(
+                RoundRecord(
+                    round_num=round_num,
+                    ours_slot=ours_slot_label,
+                    critic_pick=pick_label,
+                    actual_winner=actual,
+                    biggest_gap=combined_gap,
+                    builder_s=last_builder_s,
+                    critic_s=critic_wall_s,
+                    check_passed=last_check_passed,
+                    check_note=last_check_note,
+                    ours_votes=ours_votes,
+                    bar_votes=bar_votes,
+                    error_votes=err_votes,
+                    votes=votes,
+                )
+            )
+            if actual == "ours":
+                state.status = "won"
+
+        writer.update(_record_judged)
+        last_builder_s = 0.0
+        breakdown = _format_vote_breakdown(votes, critic_backends)
+        err_suffix = f" ({err_votes} err)" if err_votes else ""
+        first_line_gap = combined_gap.splitlines()[0][:140] if combined_gap else ""
+        print(
+            f"[{piece['id']}] Round {round_num}: ours {ours_votes} : bar {bar_votes}{err_suffix}{breakdown} "
+            f"({win_rule}) -> {actual.upper()} | gap: {first_line_gap}",
+            flush=True,
+        )
+
+        if actual == "ours":
+            return state
+
+        last_gap = combined_gap
+
+
+def cmd_detect(args: argparse.Namespace) -> int:
+    del args
+    print(json.dumps({"installed": detect_installed_backends()}))
+    return 0
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    raw_workdir = args.workdir or os.getcwd()
+    workdir = Path(_ctx_compat.canon_path(raw_workdir))
+    if not workdir.is_dir():
+        print(f"Error: workdir does not exist or is not a directory: {workdir}", file=sys.stderr)
+        return 2
+    run_dir = create_run_dir(workdir, name=args.name)
+    payload = {
+        "run_dir": str(run_dir),
+        "spec_path": str(run_dir / "spec.json"),
+        "bar_dir": str(run_dir / "bar"),
+        "progress_html": str(run_dir / "progress.html"),
+        "stop_file": str(run_dir / "STOP"),
+        "workdir": str(workdir),
+    }
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_schema(args: argparse.Namespace) -> int:
+    del args
+    print(json.dumps(SPEC_EXAMPLE, indent=2, ensure_ascii=False))
+    print(
+        "\nNotes:\n"
+        "- Run '~/.config/z-agent/bin/z-gauntlet init' first to allocate a run directory under ~/.local/state/z-agent/gauntlet/ (keeps the target repo clean).\n"
+        "- Write spec.json at the spec_path from init, set workdir to its workdir, and save reference bars under its bar_dir.\n"
+        "- artifact_type is 'text' (default) or 'image' (optional capture_cmd renders artifact_path).\n"
+        "- measurable_bar is builder-only and never sent to blind critics.\n"
+        "- After inspecting the fetched bar, prefer setting judge_criteria to a short judging question naming 2-3 concrete, transferable craft qualities the bar demonstrates that fit the goal (avoid generic phrasing and bar-specific layout or style tells), keeping it topic-neutral when the bar covers a different subject or brand.\n"
+        "- Omit unused optional fields or leave them null.",
+        flush=True,
+    )
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    try:
+        backends = parse_critic_backends(args.backends)
+        model_map = resolve_backend_models(args.model, backends, "--model")
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.timeout < 1:
+        print("Error: --timeout must be >= 1.", file=sys.stderr)
+        return 2
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="gauntlet_check_"))
+    schema_path = tmp_dir / "schema.json"
+    schema_path.write_text(json.dumps(CRITIC_SCHEMA, indent=2), encoding="utf-8")
+
+    prompt = (
+        "Return winner='A' and biggest_gap='Candidate B lacked concrete examples'. "
+        "Do not use any tools or run commands."
+    )
+    all_ok = True
+    try:
+        for name in backends:
+            adapter = get_adapter(name)
+            print(f"Checking {name}...", end=" ", flush=True)
+            res = adapter.run_critic(
+                prompt,
+                cwd=tmp_dir,
+                schema_path=schema_path,
+                images=[],
+                model=model_map.get(name),
+                timeout_s=args.timeout,
+            )
+            if res.ok and res.structured and res.structured.get("winner") in ("A", "B"):
+                print(f"OK ({res.duration_s:.1f}s) -> {res.structured}", flush=True)
+            else:
+                all_ok = False
+                print(f"FAIL ({res.duration_s:.1f}s) -> {res.error}", flush=True)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return 0 if all_ok else 1
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    if args.critics < 1:
+        print("Error: --critics must be >= 1.", file=sys.stderr)
+        return 2
+    if args.parallel < 1:
+        print("Error: --parallel must be >= 1.", file=sys.stderr)
+        return 2
+    if args.critic_workers < 1:
+        print("Error: --critic-workers must be >= 1.", file=sys.stderr)
+        return 2
+    if args.timeout < 1:
+        print("Error: --timeout must be >= 1.", file=sys.stderr)
+        return 2
+    if args.max_rounds is not None and args.max_rounds < 1:
+        print("Error: --max-rounds must be >= 1.", file=sys.stderr)
+        return 2
+    if args.max_minutes is not None and (not math.isfinite(args.max_minutes) or args.max_minutes <= 0):
+        print("Error: --max-minutes must be a finite number > 0.", file=sys.stderr)
+        return 2
+
+    spec_path = _resolve_path(Path.cwd(), args.spec)
+    try:
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        if not isinstance(spec, dict):
+            raise ValueError("spec.json root must be a JSON object.")
+        raw_workdir = spec.get("workdir")
+        if raw_workdir is None:
+            raw_workdir = "."
+        if not isinstance(raw_workdir, str) or not raw_workdir.strip():
+            raise ValueError("spec.json 'workdir' must be a non-empty string or null.")
+        workdir = _resolve_path(spec_path.parent, raw_workdir)
+        if not workdir.is_dir():
+            raise ValueError(f"spec.json 'workdir' does not exist or is not a directory: {workdir}")
+        pieces = validate_spec(spec, workdir)
+        builder_name = args.builder or args.backend
+        critic_backends = parse_critic_backends(args.critic or builder_name)
+        active_backends = list(dict.fromkeys([builder_name, *critic_backends]))
+        builder_model_map = resolve_backend_models(
+            args.builder_model or args.model,
+            [builder_name],
+            "--builder-model" if args.builder_model else "--model",
+            valid_backends=[builder_name] if args.builder_model else active_backends,
+        )
+        critic_model_map = resolve_backend_models(
+            args.critic_model or args.model,
+            critic_backends,
+            "--critic-model" if args.critic_model else "--model",
+            valid_backends=critic_backends if args.critic_model else active_backends,
+        )
+        builder = get_adapter(builder_name)
+        critics = [get_adapter(name) for name in critic_backends]
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    state_root = gauntlet_state_root()
+    if args.state_dir:
+        gauntlet_dir = _resolve_path(Path.cwd(), args.state_dir)
+    elif _is_strictly_under(spec_path.parent, state_root):
+        gauntlet_dir = spec_path.parent.resolve()
+    else:
+        gauntlet_dir = create_run_dir(workdir)
+    gauntlet_dir.mkdir(parents=True, exist_ok=True)
+    stop_file = gauntlet_dir / "STOP"
+    if stop_file.exists():
+        stop_file.unlink()
+
+    schema_path = gauntlet_dir / "critic_schema.json"
+    _atomic_write_text(schema_path, json.dumps(CRITIC_SCHEMA, indent=2))
+
+    states = [PieceState(piece_id=p["id"], title=p["title"]) for p in pieces]
+    writer = StateWriter(
+        gauntlet_dir,
+        spec["goal"],
+        builder_name,
+        critic_backends,
+        args.critics,
+        args.win_rule,
+        states,
+    )
+    writer.flush()
+
+    total_critics = len(critic_backends) * args.critics
+    builder_mode = "yolo" if args.yolo else "restricted"
+    print(f"Progress page: {gauntlet_dir / 'progress.html'}", flush=True)
+    print(f"Stop file: {stop_file}", flush=True)
+    print(
+        f"Running {len(pieces)} piece(s) | builder={builder_name}({builder_mode}) "
+        f"critics={','.join(critic_backends)} x{args.critics} ({total_critics}/round, {args.win_rule})",
+        flush=True,
+    )
+
+    deadline = (
+        time.monotonic() + args.max_minutes * 60.0
+        if args.max_minutes is not None
+        else None
+    )
+    workers = max(1, min(args.parallel, len(pieces)))
+    max_concurrency = max(workers, args.critic_workers)
+    control = RunControl(stop_file, max_concurrency=max_concurrency)
+
+    received_signal: list[int] = []
+    old_sigint = None
+    old_sigterm = None
+
+    # Signal handlers avoid raising mid-flush so worker threads can stop cleanly.
+    def _handle_signal(signum: int, frame: Any) -> None:
+        del frame
+        if received_signal:
+            raise KeyboardInterrupt
+        received_signal.append(signum)
+        control.request_stop(f"signal-{signum}")
+
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    if in_main_thread:
+        old_sigint = signal.getsignal(signal.SIGINT)
+        old_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGINT, _handle_signal)
+        signal.signal(signal.SIGTERM, _handle_signal)
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+    futs: list[concurrent.futures.Future[PieceState]] = []
+    interrupted = False
+    try:
+        futs = [
+            pool.submit(
+                run_piece_loop,
+                goal=spec["goal"],
+                piece=piece,
+                state=state,
+                workdir=workdir,
+                schema_path=schema_path,
+                builder=builder,
+                critics=critics,
+                critics_per_backend=args.critics,
+                win_rule=args.win_rule,
+                critic_workers=args.critic_workers,
+                builder_model=builder_model_map.get(builder_name),
+                critic_models=critic_model_map,
+                yolo=args.yolo,
+                max_rounds=args.max_rounds,
+                deadline=deadline,
+                timeout_s=args.timeout,
+                writer=writer,
+                control=control,
+            )
+            for piece, state in zip(pieces, states)
+        ]
+        for fut in concurrent.futures.as_completed(futs):
+            fut.result()
+    except KeyboardInterrupt:
+        interrupted = True
+        control.request_stop("interrupted", force=True)
+    finally:
+        for fut in futs:
+            fut.cancel()
+        pool.shutdown(wait=not interrupted)
+        if in_main_thread:
+            signal.signal(signal.SIGINT, old_sigint)
+            signal.signal(signal.SIGTERM, old_sigterm)
+
+    if interrupted or received_signal:
+        def _mark_remaining_stopped() -> None:
+            for st in states:
+                if st.status in ("pending", "running"):
+                    st.status = "stopped"
+
+        writer.update(_mark_remaining_stopped)
+        print("\nInterrupted by user.", flush=True)
+        return 130
+
+    won = sum(1 for s in states if s.status == "won")
+    print(f"\nSummary: {won}/{len(states)} pieces won blind. Progress: {gauntlet_dir / 'progress.html'}", flush=True)
+    return 0 if won == len(states) else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    _ctx_compat.ensure_utf8_stdio()
+    parser = argparse.ArgumentParser(description="Cross-tool Gauntlet Loop runner")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_detect = sub.add_parser("detect", help="Print installed CLI backends as JSON")
+    p_detect.set_defaults(func=cmd_detect)
+
+    p_init = sub.add_parser(
+        "init",
+        help="Allocate a run directory under ~/.local/state/z-agent/gauntlet/ and print its paths as JSON",
+    )
+    p_init.add_argument("--workdir", default=None, help="Target project directory (default: current directory)")
+    p_init.add_argument("--name", default=None, help="Optional short slug included in the run directory name")
+    p_init.set_defaults(func=cmd_init)
+
+    p_schema = sub.add_parser("schema", help="Print a minimal spec.json template and field notes")
+    p_schema.set_defaults(func=cmd_schema)
+
+    p_check = sub.add_parser("check", help="Smoke-test CLI backends with JSON schema")
+    p_check.add_argument("--backends", default="claude,codex,agy")
+    p_check.add_argument("--model", default=None, help="Single model or backend=model,... pairs")
+    p_check.add_argument("--timeout", type=int, default=120)
+    p_check.set_defaults(func=cmd_check)
+
+    p_run = sub.add_parser("run", help="Run a gauntlet spec until every piece wins blind")
+    p_run.add_argument("spec", help="Path to spec.json")
+    p_run.add_argument("--backend", choices=SUPPORTED_BACKENDS, default="claude")
+    p_run.add_argument("--builder", choices=SUPPORTED_BACKENDS, default=None)
+    p_run.add_argument(
+        "--critic",
+        default=None,
+        help="Comma-separated critic backends (defaults to --builder; e.g. agy,claude,codex)",
+    )
+    p_run.add_argument(
+        "--critics",
+        type=int,
+        default=1,
+        help="Number of blind critics spawned per enabled critic backend each round",
+    )
+    p_run.add_argument(
+        "--win-rule",
+        choices=WIN_RULES,
+        default="overall",
+        help="Majority rule when multiple critic backends are enabled",
+    )
+    p_run.add_argument("--critic-workers", type=int, default=12, help="Max concurrent critic calls")
+    p_run.add_argument("--model", default=None, help="Single model or backend=model,... pairs")
+    p_run.add_argument("--builder-model", default=None)
+    p_run.add_argument("--critic-model", default=None, help="Single model or backend=model,... pairs")
+    yolo_group = p_run.add_mutually_exclusive_group()
+    yolo_group.add_argument(
+        "--yolo",
+        dest="yolo",
+        action="store_true",
+        help="Run builder with per-CLI yolo flags (default)",
+    )
+    yolo_group.add_argument(
+        "--no-yolo",
+        dest="yolo",
+        action="store_false",
+        help="Run builder with restricted permissions",
+    )
+    p_run.set_defaults(yolo=True)
+    p_run.add_argument("--state-dir", default=None, help="Override runtime state directory")
+    p_run.add_argument("--max-rounds", type=int, default=None, help="Optional cap, omitted by default")
+    p_run.add_argument("--max-minutes", type=float, default=None, help="Optional wall-clock cap")
+    p_run.add_argument("--parallel", type=int, default=1, help="Max concurrent pieces (default 1)")
+    p_run.add_argument("--timeout", type=int, default=600, help="Per-call timeout in seconds")
+    p_run.set_defaults(func=cmd_run)
+
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -39,7 +39,7 @@ Prerequisites are summarized at the top of `SETUP.md`.
 ├── prompts/                       Shared prompt procedures referenced by skills (task-core.md)
 ├── rules/                         Global rule sources (symlinked by ctx-install; optional modules only when enabled)
 │   └── attached/                  Protocol read only after ctx-start attaches or prompts (never symlinked)
-├── skills/                        Skill sources: z-ctx-*, z-str-*, z-fix, z-fix-fanout, z-task-relay (symlinked by ctx-install)
+├── skills/                        Skill sources: z-ctx-*, z-str-*, z-fix, z-fix-fanout, z-task-relay, z-sync, z-gauntlet-loop (symlinked by ctx-install)
 ├── _template_workspace/           Workspace bootstrap template
 ├── _template_branch_lite/         Branch bootstrap template (default)
 ├── _template_branch_full/         Extra directories added on promotion
@@ -499,6 +499,7 @@ On Windows, PowerShell runs the `~/.config/z-agent/bin/` paths as written, while
 | `ctx-backlog` | Lists the workspace `_backlog/` sorted by priority then number, with open/hold counts, the next `B<n>` (counting `_backlog/`, context directories, and `_archive/`), and checks (forbidden links, missing or invalid fields, file name vs `id:`, duplicate numbers). `--all` covers every workspace without an active context. `take B<n>` moves the item into the current context directory, adds it to `TODO.md`, fills empty `HANDOFF.md` `metrics:` and `bug:`, and commits it all in one commit. `drop B<n> "<reason>"` appends the reason, moves the item to `_archive/_dropped/` so its number stays counted, and commits both paths in one commit. Listing is read-only and exits 0 even with warnings |
 | `ctx-resolve` | Prints the active context directory (`CTX_DIR`) on line 1 and resolved context repo root (`CTX_DATA`) on line 2 (or JSON with `--json`). Supports `--topic <topic>`. Cross-platform extension contract for companion tools |
 | `z-fanout` | Fans out GitHub issue URLs, custom trackers from `~/.config/z-agent/fanout.d/*.py`, or plain-text tasks into child herdr or Orca worktree workspaces and yolo-mode agent sessions |
+| `z-gauntlet` | Runs the cross-tool Builder vs. blind harsh Critic loop (`detect`, `init`, `schema`, `check`, `run`) across Antigravity, Claude Code, and Codex, storing run specs, bars, state, and `progress.html` under `~/.local/state/z-agent/gauntlet/` (overridable via `Z_GAUNTLET_STATE_DIR`) |
 
 In dir mode, `ctx-status`, `ctx-decide`, `ctx-save`, `ctx-workspace`, `ctx-lessons`, `ctx-backlog`, `ctx-promote`, and `ctx-archive` accept `--topic <topic>`.
 If a session ID (`ANTIGRAVITY_CONVERSATION_ID`, `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`) is bound to a topic, it is cross-checked against `--topic` and stops on mismatch (or if multiple non-empty env IDs disagree).
@@ -536,6 +537,7 @@ External companion tools can share context resolution across Linux, macOS, and W
 - `ctx-decide` / `_ctx_decisions.py` / `ctx-save` warnings / `ctx-promote`: `tests/test_decide.sh`
 - `ctx-install` / `_ctx_jsonspan.py` / `rules/` / `skills/`: `tests/test_install.sh`
 - `z-fix-fanout` (`bin/z-fanout`, `prompts/task-core.md`, `fanout.d/*.py` drop-in hooks): `tests/test_fanout.sh`
+- `z-gauntlet-loop` (`bin/z-gauntlet`, `skills/z-gauntlet-loop/SKILL.md`): `tests/test_gauntlet.sh`
 - `ctx-hook`, `ctx-remind`, and first starts killed at its timeout: `tests/test_hook.sh`
 - Publish guard (`_ctx_publish.py`, `ctx-hook <tool> publish`, `publish.d` drop-ins, `PreToolUse` install and removal): `tests/test_publish.sh`
 - Global and workspace config (`_ctx_lang.py`, defaults, `publish_confirm`, `ctx-config`, `ctx-setup --reply-lang`/`--context-lang`/`--publish-confirm`, `ctx-remind`, `ctx-hook`, `ctx-status`): `tests/test_lang.sh`
