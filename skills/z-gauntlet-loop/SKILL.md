@@ -79,7 +79,7 @@ The critic should be a harsh critic. Praise is not useful. If ours does not win,
 
 Run `~/.config/z-agent/bin/z-gauntlet init` (and `schema` if needed) to allocate a run directory under `~/.local/state/z-agent/gauntlet/`, save the fetched bars and `spec.json` there, then drive the loop with `~/.config/z-agent/bin/z-gauntlet run <spec_path> [RUNNER_FLAGS]` until it wins blind. Do not stop before that.
 
-Keep the live progress page updating as the work evolves so I can watch it.
+At run start and in the final summary, print `progress_url` (`file:///...`) as plain text on its own line (no Markdown link, backticks, relative path, or short label) so I can click or paste it into a browser.
 ```
 
 Rules for what you fill in:
@@ -113,7 +113,7 @@ The critic should be a harsh critic. Praise is not useful. If ours does not win,
 
 Run `~/.config/z-agent/bin/z-gauntlet init` (and `schema` if needed), save the bars and `spec.json` in that run directory, then drive the loop with `~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder claude --critic claude --critics 1` until it wins blind.
 
-Keep the live progress page updating as the work evolves so I can watch it.
+At run start and in the final summary, print `progress_url` (`file:///...`) as plain text on its own line (no Markdown link, backticks, relative path, or short label) so I can click or paste it into a browser.
 ```
 
 **Non-visual goal.** Host: `codex`. User: "a 2000-word explainer on vector databases for non-engineers."
@@ -131,14 +131,14 @@ Praise is not useful. If ours does not win, keep going.
 
 Run `~/.config/z-agent/bin/z-gauntlet init` (and `schema` if needed), save the bar and `spec.json` there, then drive the loop with `~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder codex --critic codex,claude --critics 3 --win-rule per-model` until it wins blind.
 
-Keep the live progress page updating as the work evolves so I can watch it.
+At run start and in the final summary, print `progress_url` (`file:///...`) as plain text on its own line (no Markdown link, backticks, relative path, or short label) so I can click or paste it into a browser.
 ```
 
 ## Running the loop (Claude Code, Codex, Antigravity)
 
 When executing a gauntlet prompt (either after "I can run this here." or when a user pastes the prompt into a fresh session):
 
-1. **Allocate the run directory.** Run `~/.config/z-agent/bin/z-gauntlet init` from the target project directory. It creates a run directory under `~/.local/state/z-agent/gauntlet/` (keeping the target repo clean of runtime state) and prints JSON with `run_dir`, `spec_path`, `bar_dir`, `progress_html`, `stop_file`, and `workdir`.
+1. **Allocate the run directory.** Run `~/.config/z-agent/bin/z-gauntlet init` from the target project directory. It creates a run directory under `~/.local/state/z-agent/gauntlet/` (keeping the target repo clean of runtime state) and prints JSON with `run_dir`, `spec_path`, `bar_dir`, `progress_html`, `progress_url`, `stop_file`, and `workdir`.
 2. **Fetch the real bar first.** Save the actual reference files under `bar_dir` (text, screenshots at matched viewports/resolutions, code/benchmarks). Never synthesize a summary in place of the real bar. Before running, verify that each bar file matches the deliverable's medium and stands on its own at the same scope, length, and completeness (never strip images from a comic/page to compare captions against prose).
 3. **Write `spec.json` at `spec_path`.** Do not read `z-gauntlet` source or run `check` first; use this exact schema (`workdir` is the absolute project path from `init`, and `artifact_path` is relative to `workdir`):
    ```json
@@ -170,7 +170,7 @@ When executing a gauntlet prompt (either after "I can run this here." or when a 
    ~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder <tool> --critic <csv> --critics <N> [--win-rule overall|per-model] [--max-rounds <M>]
    ```
    - By default, the builder runs with each CLI's yolo flag (`claude --dangerously-skip-permissions`, `codex exec --dangerously-bypass-approvals-and-sandbox`, `agy --dangerously-skip-permissions`) while critics stay read-only and sandboxed. Mention this when starting the run, and pass `--no-yolo` if the user wants restricted builder permissions (for example, with untrusted reference bars).
-5. **Surface the live progress page.** Give the user `progress_html` immediately when the run starts, and tell them they can stop anytime with Ctrl-C or `touch <stop_file>`.
+5. **Surface the live progress page.** At run start and again in your final summary, print the exact `progress_url` (`file:///...`) from `z-gauntlet init` (or the URL on the `Progress page:` line from `z-gauntlet run`) as plain text on its own line without Markdown links, backticks, relative paths (such as `.gauntlet/progress.html`), or short link labels, so it stays clickable and browser copy-pasteable across Claude Code, Codex, and Antigravity. Tell the user they can stop anytime with Ctrl-C or `touch <stop_file>`.
 
 ## What breaks a gauntlet loop
 

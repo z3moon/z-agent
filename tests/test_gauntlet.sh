@@ -995,6 +995,9 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertTrue(gauntlet._is_strictly_under(run_dir, state_root))
                 self.assertIn("-demo-", run_dir.name)
                 self.assertEqual(Path(info["workdir"]).resolve(), project.resolve())
+                expected_url = Path(gauntlet._ctx_compat.canon_path(info["progress_html"])).as_uri()
+                self.assertEqual(info["progress_url"], expected_url)
+                self.assertTrue(info["progress_url"].startswith("file:///"))
 
                 bar_file = bar_dir / "essay.txt"
                 bar_file.write_text("reference prose\n", encoding="utf-8")
@@ -1013,9 +1016,14 @@ class GauntletUnitTests(unittest.TestCase):
                     encoding="utf-8",
                 )
 
+                run_buf = io.StringIO()
                 with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: FakeAdapter(name, win_on_round=1)):
-                    rc = gauntlet.main(["run", str(spec_path), "--builder", "claude"])
+                    with redirect_stdout(run_buf):
+                        rc = gauntlet.main(["run", str(spec_path), "--builder", "claude"])
                 self.assertEqual(rc, 0)
+                run_out = run_buf.getvalue()
+                self.assertIn(f"Progress page: {expected_url}", run_out)
+                self.assertIn(f"Progress: {expected_url}", run_out)
                 self.assertTrue((run_dir / "state.json").is_file())
                 self.assertTrue((run_dir / "progress.html").is_file())
                 self.assertTrue((project / "out" / "piece.md").is_file())
@@ -1048,6 +1056,76 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertFalse((project / "state.json").exists())
                 self.assertFalse((project / "progress.html").exists())
                 self.assertIn(str(state_root.resolve()), out_buf.getvalue())
+                state_root_uri = Path(gauntlet._ctx_compat.canon_path(str(state_root))).as_uri()
+                progress_lines = [
+                    line for line in out_buf.getvalue().splitlines()
+                    if line.startswith("Progress page: ")
+                ]
+                self.assertEqual(len(progress_lines), 1)
+                self.assertTrue(progress_lines[0].startswith(f"Progress page: {state_root_uri}/"))
+                self.assertTrue(progress_lines[0].endswith("/progress.html"))
+
+    def test_progress_url_encodes_special_chars_and_prints_on_interrupt(self) -> None:
+        import unicodedata
+        from urllib.parse import urlparse
+        from urllib.request import url2pathname
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            nfd_name = unicodedata.normalize("NFD", "state dir #1 café")
+            state_root = root / nfd_name
+            project = root / "my project"
+            project.mkdir()
+
+            with mock.patch.dict(os.environ, {"Z_GAUNTLET_STATE_DIR": str(state_root)}):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = gauntlet.main(["init", "--workdir", str(project), "--name", "demo"])
+                self.assertEqual(rc, 0)
+                info = json.loads(buf.getvalue())
+                progress_url = info["progress_url"]
+                self.assertTrue(progress_url.startswith("file:///"))
+                self.assertTrue(progress_url.endswith("/progress.html"))
+                self.assertIn("%20", progress_url)
+                self.assertIn("%23", progress_url)
+                self.assertNotIn(" ", progress_url)
+                self.assertNotIn("#", progress_url)
+                roundtrip = url2pathname(urlparse(progress_url).path)
+                self.assertEqual(roundtrip, unicodedata.normalize("NFC", info["progress_html"]))
+
+                bar_file = Path(info["bar_dir"]) / "piece.txt"
+                bar_file.write_text("bar\n", encoding="utf-8")
+                spec_path = Path(info["spec_path"])
+                spec_path.write_text(
+                    json.dumps({
+                        "goal": "Spaces",
+                        "workdir": info["workdir"],
+                        "pieces": [{
+                            "id": "p1",
+                            "title": "P1",
+                            "instructions": "Write it",
+                            "artifact_path": "out/piece.md",
+                            "bar_path": str(bar_file),
+                        }],
+                    }),
+                    encoding="utf-8",
+                )
+
+                run_buf = io.StringIO()
+                with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: FakeAdapter(name, win_on_round=1)):
+                    with redirect_stdout(run_buf):
+                        rc = gauntlet.main(["run", str(spec_path), "--builder", "claude"])
+                self.assertEqual(rc, 0)
+                self.assertIn(f"Progress page: {progress_url}", run_buf.getvalue())
+                self.assertIn(f"Progress: {progress_url}", run_buf.getvalue())
+
+                int_buf = io.StringIO()
+                with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: FakeAdapter(name, win_on_round=1)):
+                    with mock.patch.object(gauntlet, "run_piece_loop", side_effect=KeyboardInterrupt):
+                        with redirect_stdout(int_buf):
+                            rc = gauntlet.main(["run", str(spec_path), "--builder", "claude"])
+                self.assertEqual(rc, 130)
+                self.assertIn(f"Interrupted by user. Progress: {progress_url}", int_buf.getvalue())
 
     def test_schema_notes_and_tilde_bar_path(self) -> None:
         buf = io.StringIO()

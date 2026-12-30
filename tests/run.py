@@ -4,6 +4,7 @@
 import datetime
 import json
 import os
+from pathlib import Path
 import shutil
 import stat
 import subprocess
@@ -658,7 +659,7 @@ class StrategyAndFanoutTests(IsolatedTestCase):
     def test_z_gauntlet_init_schema_and_detect(self):
         project = os.path.join(self.tmp, "gauntlet-proj")
         os.makedirs(project)
-        state_root = os.path.join(self.tmp, "gauntlet-state")
+        state_root = os.path.join(self.tmp, "gauntlet state")
         env = dict(self.env, Z_GAUNTLET_STATE_DIR=state_root)
 
         p_init = self.run_code_bin("z-gauntlet", ["init", "--workdir", project, "--name", "smoke"], env=env)
@@ -667,6 +668,14 @@ class StrategyAndFanoutTests(IsolatedTestCase):
         self.assertTrue(os.path.isdir(info["run_dir"]))
         self.assertTrue(os.path.isdir(info["bar_dir"]))
         self.assertTrue(_ctx_compat.same_path(info["workdir"], project))
+        self.assertEqual(
+            info["progress_url"],
+            Path(_ctx_compat.canon_path(info["progress_html"])).as_uri(),
+        )
+        self.assertTrue(info["progress_url"].startswith("file://"))
+        self.assertTrue(info["progress_url"].endswith("/progress.html"))
+        self.assertIn("%20", info["progress_url"])
+        self.assertNotIn(" ", info["progress_url"])
         self.assertFalse(os.path.exists(os.path.join(project, ".gauntlet")))
 
         p_schema = self.run_code_bin("z-gauntlet", ["schema"], env=env)

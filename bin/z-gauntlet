@@ -188,6 +188,10 @@ def _resolve_path(base: Path, raw: str) -> Path:
     return Path(_ctx_compat.canon_path(str(target)))
 
 
+def _path_to_file_url(path: Path) -> str:
+    return Path(_ctx_compat.canon_path(str(path))).as_uri()
+
+
 def _is_strictly_under(path: Path, parent: Path) -> bool:
     p = Path(_ctx_compat.canon_path(str(path)))
     root = Path(_ctx_compat.canon_path(str(parent)))
@@ -1969,11 +1973,13 @@ def cmd_init(args: argparse.Namespace) -> int:
         return 2
     run_dir = create_run_dir(workdir, name=args.name)
     _auto_sweep_runs(exclude=run_dir)
+    progress_path = run_dir / "progress.html"
     payload = {
         "run_dir": str(run_dir),
         "spec_path": str(run_dir / "spec.json"),
         "bar_dir": str(run_dir / "bar"),
-        "progress_html": str(run_dir / "progress.html"),
+        "progress_html": str(progress_path),
+        "progress_url": _path_to_file_url(progress_path),
         "stop_file": str(run_dir / "STOP"),
         "workdir": str(workdir),
     }
@@ -2161,9 +2167,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     writer.flush()
     _auto_sweep_runs(exclude=[gauntlet_dir, spec_path.parent])
 
+    progress_url = _path_to_file_url(gauntlet_dir / "progress.html")
     total_critics = len(critic_backends) * args.critics
     builder_mode = "yolo" if args.yolo else "restricted"
-    print(f"Progress page: {gauntlet_dir / 'progress.html'}", flush=True)
+    print(f"Progress page: {progress_url}", flush=True)
     print(f"Stop file: {stop_file}", flush=True)
     print(
         f"Running {len(pieces)} piece(s) | builder={builder_name}({builder_mode}) "
@@ -2247,11 +2254,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                     st.status = "stopped"
 
         writer.update(_mark_remaining_stopped)
-        print("\nInterrupted by user.", flush=True)
+        print(f"\nInterrupted by user. Progress: {progress_url}", flush=True)
         return 130
 
     won = sum(1 for s in states if s.status == "won")
-    print(f"\nSummary: {won}/{len(states)} pieces won blind. Progress: {gauntlet_dir / 'progress.html'}", flush=True)
+    print(f"\nSummary: {won}/{len(states)} pieces won blind. Progress: {progress_url}", flush=True)
     return 0 if won == len(states) else 1
 
 
