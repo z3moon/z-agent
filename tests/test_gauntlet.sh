@@ -719,7 +719,7 @@ class GauntletUnitTests(unittest.TestCase):
         adapter = gauntlet.ClaudeAdapter()
         with tempfile.TemporaryDirectory() as td:
             schema = Path(td) / "s.json"
-            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA, indent=2), encoding="utf-8")
             ok_payload = json.dumps({
                 "is_error": False,
                 "result": "",
@@ -731,6 +731,7 @@ class GauntletUnitTests(unittest.TestCase):
                 cmd = mocked.call_args.args[0]
                 self.assertEqual(cmd[cmd.index("--tools") + 1], "")
                 self.assertIn("--safe-mode", cmd)
+                self.assertFalse([arg for arg in cmd if "\n" in arg])
 
             with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, ok_payload, "", 0.5)) as mocked:
                 res = adapter.run_critic(

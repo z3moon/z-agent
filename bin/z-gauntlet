@@ -772,7 +772,8 @@ class ClaudeAdapter(BackendAdapter):
         timeout_s: int,
         control: RunControl | None = None,
     ) -> RunResult:
-        schema_str = schema_path.read_text(encoding="utf-8")
+        # On Windows the npm claude.cmd shim cuts an argument off at its first newline.
+        schema_str = json.dumps(json.loads(schema_path.read_text(encoding="utf-8")))
         # Restrict tools so text critics cannot touch disk and image critics can only read.
         tools_arg = "Read" if images else ""
         cmd = [
