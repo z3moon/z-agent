@@ -194,9 +194,10 @@ class GauntletUnitTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gauntlet.validate_spec(bad_type, root)
 
-            dup_id = {"goal": "Test", "pieces": [base_piece, base_piece]}
-            with self.assertRaises(ValueError):
-                gauntlet.validate_spec(dup_id, root)
+            for same_id in ("p1", "P1"):
+                dup_id = {"goal": "Test", "pieces": [base_piece, {**base_piece, "id": same_id}]}
+                with self.assertRaises(ValueError):
+                    gauntlet.validate_spec(dup_id, root)
 
             bad_cmd = {"goal": "Test", "pieces": [{**base_piece, "check_cmd": ["ls"]}]}
             with self.assertRaises(ValueError):
@@ -285,6 +286,14 @@ class GauntletUnitTests(unittest.TestCase):
             stop_file=Path("/tmp/STOP"),
         )
         self.assertIn("err 1", page)
+        self.assertNotIn("<img", page)
+
+        st.rounds[0].output = "rounds/p1/round-1.png"
+        page = gauntlet.render_progress_html(
+            goal="Goal", builder_name="claude", critic_backends=["claude"], critics_per_backend=3,
+            win_rule="overall", started_at="now", states=[st], stop_file=Path("/tmp/STOP"),
+        )
+        self.assertIn('<a href="rounds/p1/round-1.png"><img src="rounds/p1/round-1.png"', page)
 
     def test_loop_runs_until_ours_wins_and_hides_blind_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -342,6 +351,10 @@ class GauntletUnitTests(unittest.TestCase):
             progress_html = (gauntlet_dir / "progress.html").read_text(encoding="utf-8")
             self.assertIn("WON", progress_html)
             self.assertNotIn('http-equiv="refresh"', progress_html)
+            for n, record in enumerate(final.rounds, 1):
+                self.assertEqual(record.output, f"{writer.rounds_dir}/secret-piece-id/round-{n}.md")
+                self.assertEqual((gauntlet_dir / record.output).read_text(encoding="utf-8"), f"ours draft round {n}\n")
+                self.assertIn(f'<a href="{record.output}">Output</a>', progress_html)
 
     def test_multi_backend_per_model_loop(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -582,6 +595,7 @@ class GauntletUnitTests(unittest.TestCase):
             )
             self.assertEqual(final.status, "error")
             self.assertIn("without modifying artifact", final.last_error)
+            self.assertEqual([bool(r.output) for r in final.rounds], [True, False, False, False])
             self.assertEqual(fake.critic_calls, 1)
 
     def test_transient_critic_error_retries_critic_without_rebuilding(self) -> None:
@@ -634,6 +648,11 @@ class GauntletUnitTests(unittest.TestCase):
             self.assertEqual(final.status, "won")
             self.assertEqual(flaky.builder_calls, 2)
             self.assertEqual(flaky.critic_calls, 3)
+            # The retried panel judges the draft from round 2 again.
+            self.assertEqual(
+                [r.output for r in final.rounds],
+                [f"{writer.rounds_dir}/p1/round-{n}.md" for n in (1, 2, 2)],
+            )
 
     def test_builder_denial_continues_when_artifact_updated_and_hints_when_not(self) -> None:
         class DeniedUpdateAdapter(FakeAdapter):
@@ -753,6 +772,30 @@ class GauntletUnitTests(unittest.TestCase):
             self.assertEqual(final.status, "error")
             self.assertIn("could not execute", final.last_error)
             self.assertEqual(len(final.rounds), 3)
+
+            # A version that failed the check is kept as the check left it, apart from the earlier run.
+            state = gauntlet.PieceState("p1", "Piece 1")
+            rerun_writer = gauntlet.StateWriter(gauntlet_dir, "G", "fake", ["fake"], 1, "overall", [state])
+            self.assertNotEqual(rerun_writer.rounds_dir, writer.rounds_dir)
+            final = gauntlet.run_piece_loop(
+                goal="Test goal",
+                piece={**piece, "check_cmd": "echo formatted>> out/piece.md && exit 1"},
+                state=state,
+                workdir=root,
+                schema_path=schema,
+                builder=fake,
+                critics=[fake],
+                builder_model=None,
+                critic_models=None,
+                yolo=False,
+                max_rounds=1,
+                deadline=None,
+                timeout_s=30,
+                writer=rerun_writer,
+            )
+            kept = f"{rerun_writer.rounds_dir}/p1/round-1.md"
+            self.assertEqual([(r.check_passed, r.output) for r in final.rounds], [(False, kept)])
+            self.assertIn("formatted", (gauntlet_dir / kept).read_text(encoding="utf-8"))
 
     def test_missing_bar_fails_fast(self) -> None:
         with tempfile.TemporaryDirectory() as td:
