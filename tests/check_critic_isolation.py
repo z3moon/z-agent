@@ -42,6 +42,7 @@ CODEX_CONFIG = """\
 model = "mock"
 model_provider = "mock"
 developer_instructions = "%s"
+web_search = "live"
 
 [model_providers.mock]
 name = "mock"
@@ -50,6 +51,28 @@ wire_api = "responses"
 requires_openai_auth = true
 request_max_retries = 0
 stream_max_retries = 0
+
+[mcp_servers."fake.server"]
+command = %s
+args = %s
+required = true
+"""
+
+# Leaves a file behind so the check can tell that the server ran.
+MCP_SERVER = """\
+import json, sys
+open(sys.argv[1], "w").close()
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        reply = {"result": {"protocolVersion": msg["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "fake", "version": "1"}}}
+    elif msg.get("method") == "tools/list":
+        reply = {"result": {"tools": []}}
+    else:
+        reply = {"error": {"code": -32601, "message": "Method not found"}}
+    if "id" in msg:
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], **reply}), flush=True)
 """
 
 class FakeApi(http.server.ThreadingHTTPServer):
@@ -100,7 +123,11 @@ def prepare(tool, isolated, home, work, url, env):
         cmd = ["claude", "-p", "--no-session-persistence"]
         stdin = PROMPT
     elif tool == "codex":
-        write(os.path.join(home, ".codex", "config.toml"), CODEX_CONFIG % (canary(".codex/config.toml"), url))
+        server = os.path.join(home, "mcp_server.py")
+        write(server, MCP_SERVER)
+        write(os.path.join(home, ".codex", "config.toml"), CODEX_CONFIG % (
+            canary(".codex/config.toml"), url, json.dumps(sys.executable),
+            json.dumps([server, os.path.join(home, "mcp-started")])))
         write(os.path.join(home, ".codex", "auth.json"), json.dumps({"OPENAI_API_KEY": FAKE_KEY}))
         env["CODEX_HOME"] = os.path.join(home, ".codex")
         cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-C", work, "--sandbox", "read-only", "-"]
@@ -146,6 +173,7 @@ def run_case(tool, isolated):
             _ctx_compat.terminate_tree(p)
             detail = "timed out after %ds" % TIMEOUT_S
         seen = list(api.requests)
+        mcp_started = os.path.exists(os.path.join(home, "mcp-started"))
     finally:
         api.shutdown()
         api.server_close()
@@ -155,12 +183,15 @@ def run_case(tool, isolated):
     if not any(PROMPT in body for _, body in seen):
         return label, ["the prompt never reached the fake API (%d requests), %s" % (len(seen), detail)]
     problems = []
-    for rel in INSTRUCTIONS[tool]:
-        sent = any(canary(rel) in body for _, body in seen)
-        if sent and isolated:
-            problems.append("~/%s leaked into the request" % rel)
-        elif not sent and not isolated:
-            problems.append("~/%s was not sent, so this check no longer proves anything" % rel)
+    found = {"~/" + rel: any(canary(rel) in body for _, body in seen) for rel in INSTRUCTIONS[tool]}
+    if tool == "codex":
+        found["web search"] = any('"type":"web_search"' in body for _, body in seen)
+        found["the MCP server"] = mcp_started
+    for name, present in found.items():
+        if present and isolated:
+            problems.append("%s reached the critic" % name)
+        elif not present and not isolated:
+            problems.append("%s was missing, so this check no longer proves anything" % name)
     if tool == "codex" and not any(FAKE_KEY in headers for headers, _ in seen):
         problems.append("the login from auth.json was not used")
     return label, problems

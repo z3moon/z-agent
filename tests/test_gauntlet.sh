@@ -787,6 +787,8 @@ class GauntletUnitTests(unittest.TestCase):
 
             def fake_run(cmd, **kwargs):
                 del kwargs
+                if cmd[1] == "mcp":
+                    return 0, "[]", "", 0.1
                 out_file = Path(cmd[cmd.index("-o") + 1])
                 out_file.write_text(json.dumps({"winner": "B", "biggest_gap": "blurry"}), encoding="utf-8")
                 return 0, "", "", 0.4
@@ -828,6 +830,8 @@ class GauntletUnitTests(unittest.TestCase):
 
             def fake_run(cmd, **kwargs):
                 home = Path(kwargs["env"]["CODEX_HOME"])
+                if cmd[1] == "mcp":
+                    return 0, '[{"name": "repl"}, {"name": "a.b"}]', "", 0.1
                 seen.update(home=home, cmd=cmd, files=sorted(f.name for f in home.iterdir()),
                             config=(home / "config.toml").read_text(encoding="utf-8"))
                 (home / "auth.json").write_text("refreshed", encoding="utf-8")
@@ -847,7 +851,11 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertEqual(seen["config"], files["config.toml"])
                 self.assertIn('developer_instructions=""', seen["cmd"])
                 self.assertIn("skills.include_instructions=false", seen["cmd"])
-                self.assertEqual(seen["cmd"][seen["cmd"].index("--disable") + 1], "hooks")
+                disabled = [seen["cmd"][i + 1] for i, arg in enumerate(seen["cmd"]) if arg == "--disable"]
+                self.assertEqual(disabled, ["hooks", "apps", "plugins"])
+                self.assertIn('web_search="disabled"', seen["cmd"])
+                self.assertIn('mcp_servers={"repl"={enabled=false},"a.b"={enabled=false}}', seen["cmd"])
+                self.assertAlmostEqual(res.duration_s, 0.2)
                 self.assertFalse(seen["home"].exists())
                 self.assertEqual((user_home / "auth.json").read_text(encoding="utf-8"), "refreshed")
 
@@ -857,7 +865,7 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertIn("no symlinks", res.error)
 
                 (user_home / "auth.json").unlink()
-                with mock.patch.object(gauntlet, "_run_subprocess", return_value=(1, "", "401", 0.1)):
+                with mock.patch.object(gauntlet, "_run_subprocess", side_effect=[(0, "[]", "", 0.1), (1, "", "401", 0.1)]):
                     res = judge()
                 self.assertIn("keyring", res.error)
 

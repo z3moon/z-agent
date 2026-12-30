@@ -927,6 +927,15 @@ class CodexAdapter(BackendAdapter):
                 # Codex reads ~/.agents/skills even when CODEX_HOME points elsewhere.
                 "-c",
                 "skills.include_instructions=false",
+                # A critic could look up the bar on the web, and apps act on the user's accounts.
+                # The --web-search flag needs Codex 0.180, and this key also works on older versions.
+                "-c",
+                'web_search="disabled"',
+                "--disable",
+                "apps",
+                # Codex downloads the account's plugins into any CODEX_HOME and starts their MCP servers.
+                "--disable",
+                "plugins",
                 "--output-schema",
                 str(schema_path),
                 "-o",
@@ -940,14 +949,29 @@ class CodexAdapter(BackendAdapter):
             cmd.extend(["--", "-"])
 
             with _codex_critic_home(user_home) as codex_home:
-                rc, out, err, dur = _run_subprocess(
-                    cmd,
+                # MCP servers run outside the sandbox, and Codex can only turn them off by name.
+                rc, out, err, list_dur = _run_subprocess(
+                    ["codex", "mcp", "list", "--json"],
                     cwd=cwd,
-                    stdin_text=prompt,
                     timeout_s=timeout_s,
                     control=control,
                     env={"CODEX_HOME": codex_home},
                 )
+                if rc != 0:
+                    return RunResult(False, error=f"codex mcp list rc={rc}: {(err or out)[-600:]}", duration_s=list_dur)
+                # A name can contain dots, which only an inline table keeps as one key.
+                off = ",".join(json.dumps(server["name"]) + "={enabled=false}" for server in json.loads(out))
+                if off:
+                    cmd[2:2] = ["-c", "mcp_servers={%s}" % off]
+                rc, out, err, dur = _run_subprocess(
+                    cmd,
+                    cwd=cwd,
+                    stdin_text=prompt,
+                    timeout_s=max(1, int(timeout_s - list_dur)),
+                    control=control,
+                    env={"CODEX_HOME": codex_home},
+                )
+                dur += list_dur
             if rc != 0:
                 hint = ""
                 if not (user_home / "auth.json").is_file():
