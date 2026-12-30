@@ -538,6 +538,7 @@ External companion tools can share context resolution across Linux, macOS, and W
 - `ctx-install` / `_ctx_jsonspan.py` / `rules/` / `skills/`: `tests/test_install.sh`
 - `z-fix-fanout` (`bin/z-fanout`, `prompts/task-core.md`, `fanout.d/*.py` drop-in hooks): `tests/test_fanout.sh`
 - `z-gauntlet-loop` (`bin/z-gauntlet`, `skills/z-gauntlet-loop/SKILL.md`): `tests/test_gauntlet.sh`
+- Critic CLI isolation from global instructions (needs the real CLIs, no login): `python tests/check_critic_isolation.py`
 - `ctx-hook`, `ctx-remind`, and first starts killed at its timeout: `tests/test_hook.sh`
 - Publish guard (`_ctx_publish.py`, `ctx-hook <tool> publish`, `publish.d` drop-ins, `PreToolUse` install and removal): `tests/test_publish.sh`
 - Global and workspace config (`_ctx_lang.py`, defaults, `publish_confirm`, `ctx-config`, `ctx-setup --reply-lang`/`--context-lang`/`--publish-confirm`, `ctx-remind`, `ctx-hook`, `ctx-status`): `tests/test_lang.sh`

@@ -1,0 +1,47 @@
+name: Critic isolation
+
+on:
+  push:
+    paths:
+      - .github/workflows/critic-isolation.yml
+      - bin/_ctx_compat.py
+      - tests/check_critic_isolation.py
+  # The CLIs change without a commit here, so recheck their latest releases every week.
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: python3
+          - os: windows-latest
+            python: python
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Claude Code and Codex
+        run: npm install -g @anthropic-ai/claude-code @openai/codex
+      - name: Install Antigravity CLI (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install Antigravity CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://antigravity.google/cli/install.ps1 | iex
+          "$env:LOCALAPPDATA\agy\bin" >> $env:GITHUB_PATH
+          # The installer ignores a failed PATH setup, but its exit code would still fail this step.
+          exit 0
+      - name: Check that isolated critics do not send global instructions
+        run: ${{ matrix.python }} tests/check_critic_isolation.py
