@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Check that isolated critic CLIs never send the user's global instructions to the model.
+"""Check that z-gauntlet critics never send the user's global instructions to the model.
 
 Needs the real CLIs but no login. Each CLI runs with a fake HOME whose instruction files
 hold canary strings, against a local fake API that records every request.
-A normal run must send the canaries and an isolated run must not.
+A plain CLI run must send the canaries and a critic started by z-gauntlet must not.
 
 Usage  python tests/check_critic_isolation.py [claude] [codex] [agy]
 """
@@ -18,25 +18,30 @@ import sys
 import tempfile
 import threading
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
+BIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
+sys.path.insert(0, BIN_DIR)
 import _ctx_compat  # noqa: E402
 
-PROMPT = "PROMPT_MARK_41C7"
+# Part of the prompt that `z-gauntlet check` sends.
+PROMPT = "Candidate B lacked concrete examples"
 CANARY = "CANARY_9F3E"
 FAKE_KEY = "fake-key-5B20"
 TIMEOUT_S = 120
 
 # Global files each CLI puts in the prompt, relative to HOME.
+# On Windows Codex ignores HOME and USERPROFILE to find ~/.agents, so a canary there would go unread.
 # agy skills are missing here because no known option hides their names and descriptions.
 INSTRUCTIONS = {
-    "claude": [".claude/CLAUDE.md", ".claude/rules/rule.md"],
-    "codex": [".codex/AGENTS.md", ".codex/skills/rule/SKILL.md"],
+    "claude": [".claude/CLAUDE.md", ".claude/rules/rule.md", ".claude/settings.json"],
+    "codex": [".codex/AGENTS.md", ".codex/config.toml", ".codex/skills/rule/SKILL.md"]
+    + ([] if _ctx_compat.IS_WINDOWS else [".agents/skills/rule/SKILL.md"]),
     "agy": [".gemini/GEMINI.md", ".gemini/config/rules/rule.md"],
 }
 
 CODEX_CONFIG = """\
 model = "mock"
 model_provider = "mock"
+developer_instructions = "%s"
 
 [model_providers.mock]
 name = "mock"
@@ -46,20 +51,6 @@ requires_openai_auth = true
 request_max_retries = 0
 stream_max_retries = 0
 """
-
-AGY_AGENT = """\
----
-name: blind-critic
-description: Blind critic without user customizations
-mainAgent: true
-inheritCustomizations: false
----
-
-# System Prompt
-
-Follow the user's message exactly.
-"""
-
 
 class FakeApi(http.server.ThreadingHTTPServer):
     daemon_threads = True
@@ -101,46 +92,33 @@ def canary(rel):
 
 
 def prepare(tool, isolated, home, work, url, env):
-    """Return the command and stdin for one critic run."""
+    """Write the fake login, point the CLI at the fake API, and return the command and stdin."""
     if tool == "claude":
         env.update(ANTHROPIC_BASE_URL=url, ANTHROPIC_API_KEY=FAKE_KEY)
-        cmd = ["claude", "-p", "--no-session-persistence", "--output-format", "json",
-               "--permission-mode", "plan", "--tools", ""]
-        return cmd + (["--safe-mode"] if isolated else []), PROMPT
-
-    if tool == "codex":
-        codex_home = os.path.join(home, ".codex")
-        write(os.path.join(codex_home, "config.toml"), CODEX_CONFIG % url)
-        write(os.path.join(codex_home, "auth.json"), json.dumps({"OPENAI_API_KEY": FAKE_KEY}))
-        if isolated:
-            clean_home = os.path.join(home, "codex-isolated")
-            # Codex also reads ~/.agents/skills, and on Windows it ignores HOME and USERPROFILE to find it.
-            # This copy checks that the config setting hides skills wherever they are.
-            shutil.copytree(os.path.join(codex_home, "skills"), os.path.join(clean_home, "skills"))
-            write(os.path.join(clean_home, "config.toml"),
-                  CODEX_CONFIG % url + "\n[skills]\ninclude_instructions = false\n")
-            _ctx_compat.create_symlink(os.path.join(codex_home, "auth.json"), os.path.join(clean_home, "auth.json"))
-            codex_home = clean_home
-        env["CODEX_HOME"] = codex_home
-        return ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-C", work,
-                "--sandbox", "read-only", "--", "-"], PROMPT
-
-    env.update(GEMINI_API_KEY=FAKE_KEY, GOOGLE_GEMINI_BASE_URL=url, AGY_CLI_DISABLE_AUTO_UPDATE="1")
-    # --no-server keeps the run off a shared server that was started with the real HOME.
-    cmd = ["agy", "--no-server", "--settings", json.dumps({"modelProvider": "gemini"}),
-           "--input-format", "stream-json", "--output-format", "stream-json",
-           "--disable-slash-commands", "--mode", "plan", "--sandbox"]
+        hook = {"type": "command", "command": "echo " + canary(".claude/settings.json")}
+        write(os.path.join(home, ".claude", "settings.json"), json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}))
+        cmd = ["claude", "-p", "--no-session-persistence"]
+        stdin = PROMPT
+    elif tool == "codex":
+        write(os.path.join(home, ".codex", "config.toml"), CODEX_CONFIG % (canary(".codex/config.toml"), url))
+        write(os.path.join(home, ".codex", "auth.json"), json.dumps({"OPENAI_API_KEY": FAKE_KEY}))
+        env["CODEX_HOME"] = os.path.join(home, ".codex")
+        cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-C", work, "--sandbox", "read-only", "-"]
+        stdin = PROMPT
+    else:
+        env.update(GEMINI_API_KEY=FAKE_KEY, GOOGLE_GEMINI_BASE_URL=url, AGY_CLI_DISABLE_AUTO_UPDATE="1")
+        write(os.path.join(home, ".gemini", "antigravity-cli", "settings.json"), json.dumps({"modelProvider": "gemini"}))
+        cmd = ["agy", "--input-format", "stream-json", "--output-format", "stream-json"]
+        stdin = json.dumps({"event": "user", "message": {"content": PROMPT}}) + "\n"
     if isolated:
-        write(os.path.join(work, ".agents", "agents", "blind-critic", "agent.md"), AGY_AGENT)
-        cmd += ["--agent", "blind-critic"]
-    return cmd, json.dumps({"event": "user", "message": {"content": PROMPT}}) + "\n"
+        return [sys.executable, os.path.join(BIN_DIR, "z-gauntlet"), "check", "--backends", tool], ""
+    return [shutil.which(tool)] + cmd[1:], stdin
 
 
 def run_case(tool, isolated):
     """Return (label, problems) for one CLI in one mode."""
-    label = "%s %s" % (tool, "isolated" if isolated else "normal")
-    exe = shutil.which(tool)
-    if not exe:
+    label = "%s %s" % (tool, "critic" if isolated else "plain")
+    if not shutil.which(tool):
         return label, ["%s is not on PATH" % tool]
 
     root = os.path.realpath(tempfile.mkdtemp(prefix="critic_iso_"))
@@ -157,7 +135,7 @@ def run_case(tool, isolated):
     api = FakeApi()
     try:
         cmd, stdin = prepare(tool, isolated, home, work, api.url, env)
-        p = subprocess.Popen([exe] + cmd[1:], cwd=work, env=env, stdin=subprocess.PIPE,
+        p = subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              encoding="utf-8", errors="replace", **_ctx_compat.popen_group_kwargs())
         try:

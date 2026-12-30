@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/critic-isolation.yml
       - bin/_ctx_compat.py
+      - bin/z-gauntlet
       - tests/check_critic_isolation.py
   # The CLIs change without a commit here, so recheck their latest releases every week.
   schedule:
@@ -43,5 +44,5 @@ jobs:
           "$env:LOCALAPPDATA\agy\bin" >> $env:GITHUB_PATH
           # The installer ignores a failed PATH setup, but its exit code would still fail this step.
           exit 0
-      - name: Check that isolated critics do not send global instructions
+      - name: Check that critics do not send global instructions
         run: ${{ matrix.python }} tests/check_critic_isolation.py

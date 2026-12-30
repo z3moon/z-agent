@@ -730,6 +730,7 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertTrue(res.ok)
                 cmd = mocked.call_args.args[0]
                 self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+                self.assertIn("--safe-mode", cmd)
 
             with mock.patch.object(gauntlet, "_run_subprocess", return_value=(0, ok_payload, "", 0.5)) as mocked:
                 res = adapter.run_critic(
@@ -814,6 +815,51 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertIn("workspace-write", cmd)
                 self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", cmd)
 
+    def test_codex_critic_home_has_login_and_config_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            user_home = Path(td) / "codex"
+            user_home.mkdir()
+            files = {"AGENTS.md": "global rules", "hooks.json": "{}", "auth.json": "login", ".env": "K=1",
+                     "config.toml": 'model = "m1"\ndeveloper_instructions = "be nice"\n'}
+            for name, text in files.items():
+                (user_home / name).write_text(text, encoding="utf-8")
+            seen = {}
+
+            def fake_run(cmd, **kwargs):
+                home = Path(kwargs["env"]["CODEX_HOME"])
+                seen.update(home=home, cmd=cmd, files=sorted(f.name for f in home.iterdir()),
+                            config=(home / "config.toml").read_text(encoding="utf-8"))
+                (home / "auth.json").write_text("refreshed", encoding="utf-8")
+                Path(cmd[cmd.index("-o") + 1]).write_text('{"winner":"A","biggest_gap":"g"}', encoding="utf-8")
+                return 0, "", "", 0.1
+
+            def judge():
+                return gauntlet.CodexAdapter().run_critic(
+                    "judge", cwd=Path(td), schema_path=Path(td) / "s.json", images=[], model=None, timeout_s=10,
+                )
+
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(user_home)}):
+                with mock.patch.object(gauntlet, "_run_subprocess", side_effect=fake_run):
+                    res = judge()
+                self.assertTrue(res.ok, res.error)
+                self.assertEqual(seen["files"], [".env", "auth.json", "config.toml"])
+                self.assertEqual(seen["config"], files["config.toml"])
+                self.assertIn('developer_instructions=""', seen["cmd"])
+                self.assertIn("skills.include_instructions=false", seen["cmd"])
+                self.assertEqual(seen["cmd"][seen["cmd"].index("--disable") + 1], "hooks")
+                self.assertFalse(seen["home"].exists())
+                self.assertEqual((user_home / "auth.json").read_text(encoding="utf-8"), "refreshed")
+
+                with mock.patch.object(gauntlet._ctx_compat, "create_symlink", side_effect=OSError("no symlinks")):
+                    res = judge()
+                self.assertFalse(res.ok)
+                self.assertIn("no symlinks", res.error)
+
+                (user_home / "auth.json").unlink()
+                with mock.patch.object(gauntlet, "_run_subprocess", return_value=(1, "", "401", 0.1)):
+                    res = judge()
+                self.assertIn("keyring", res.error)
+
     def test_agy_adapter_uses_stream_json_stdin_and_sandbox(self) -> None:
         adapter = gauntlet.AgyAdapter()
         denied_stream = (
@@ -871,6 +917,13 @@ class GauntletUnitTests(unittest.TestCase):
                 cmd = mocked.call_args.args[0]
                 self.assertIn("--sandbox", cmd)
                 self.assertEqual(cmd[cmd.index("--mode") + 1], "auto")
+                self.assertEqual(cmd[cmd.index("--agent") + 1], "blind-critic")
+                agent_file = Path(td) / ".agents" / "agents" / "blind-critic" / "agent.md"
+                agent = agent_file.read_text(encoding="utf-8")
+                self.assertIn("inheritCustomizations: false", agent)
+                self.assertIn("tools: [read_file]", agent)
+                adapter.run_critic("judge", cwd=Path(td), schema_path=schema, images=[], model=None, timeout_s=10)
+                self.assertIn("tools: []", agent_file.read_text(encoding="utf-8"))
 
             denied_img_stream = json.dumps({
                 "event": "result",

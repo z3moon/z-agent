@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import hashlib
 import html
 import json
@@ -22,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _ctx_compat  # noqa: E402
@@ -615,6 +616,7 @@ def _run_subprocess(
     stdin_text: str | None = None,
     timeout_s: int = 600,
     control: RunControl | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, str, str, float]:
     if control and control.is_stopped():
         return 130, "", "Stopped by user", 0.0
@@ -641,7 +643,7 @@ def _run_subprocess(
             text=True,
             encoding="utf-8",
             errors="replace",
-            env=_clean_env(),
+            env={**_clean_env(), **(env or {})},
             **_ctx_compat.popen_group_kwargs(),
         )
         if control:
@@ -785,6 +787,7 @@ class ClaudeAdapter(BackendAdapter):
             "plan",
             "--tools",
             tools_arg,
+            "--safe-mode",
         ]
         if model:
             cmd.extend(["--model", model])
@@ -824,6 +827,22 @@ class ClaudeAdapter(BackendAdapter):
             )
         except Exception as exc:
             return RunResult(False, error=f"claude critic parse error: {exc}", duration_s=dur)
+
+
+@contextlib.contextmanager
+def _codex_critic_home(user_home: Path) -> Iterator[str]:
+    """Yield a CODEX_HOME that has the user's login and config but no AGENTS.md, rules, or hooks."""
+    home = tempfile.mkdtemp(prefix="codex_critic_home_")
+    try:
+        if (user_home / "config.toml").is_file():
+            shutil.copyfile(user_home / "config.toml", os.path.join(home, "config.toml"))
+        # Codex follows this link when it refreshes the login. A copy would leave the original stale.
+        for name in ("auth.json", ".env"):
+            if (user_home / name).is_file():
+                _ctx_compat.create_symlink(str(user_home / name), os.path.join(home, name))
+        yield home
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
 
 
 class CodexAdapter(BackendAdapter):
@@ -887,6 +906,8 @@ class CodexAdapter(BackendAdapter):
     ) -> RunResult:
         with tempfile.NamedTemporaryFile(prefix="codex_critic_", suffix=".json", delete=False) as tf:
             out_path = Path(tf.name)
+        user_home = Path(os.environ.get("CODEX_HOME") or _ctx_compat.expand_user("~/.codex"))
+        dur = 0.0
         try:
             cmd = [
                 "codex",
@@ -897,6 +918,14 @@ class CodexAdapter(BackendAdapter):
                 str(cwd),
                 "--sandbox",
                 "read-only",
+                # The copied config.toml can still hold these.
+                "--disable",
+                "hooks",
+                "-c",
+                'developer_instructions=""',
+                # Codex reads ~/.agents/skills even when CODEX_HOME points elsewhere.
+                "-c",
+                "skills.include_instructions=false",
                 "--output-schema",
                 str(schema_path),
                 "-o",
@@ -909,13 +938,25 @@ class CodexAdapter(BackendAdapter):
             # Terminate variadic -i flags before passing '-' for stdin.
             cmd.extend(["--", "-"])
 
-            rc, out, err, dur = _run_subprocess(
-                cmd, cwd=cwd, stdin_text=prompt, timeout_s=timeout_s, control=control
-            )
+            with _codex_critic_home(user_home) as codex_home:
+                rc, out, err, dur = _run_subprocess(
+                    cmd,
+                    cwd=cwd,
+                    stdin_text=prompt,
+                    timeout_s=timeout_s,
+                    control=control,
+                    env={"CODEX_HOME": codex_home},
+                )
             if rc != 0:
+                hint = ""
+                if not (user_home / "auth.json").is_file():
+                    hint = (
+                        " (critics cannot use a Codex login kept in the OS keyring. Set"
+                        ' cli_auth_credentials_store = "file" in config.toml and run codex login)'
+                    )
                 return RunResult(
                     False,
-                    error=f"codex critic rc={rc}: {(err or out)[-600:]}",
+                    error=f"codex critic rc={rc}: {(err or out)[-600:]}{hint}",
                     duration_s=dur,
                 )
             raw = out_path.read_text(encoding="utf-8").strip() if out_path.exists() else ""
@@ -927,6 +968,22 @@ class CodexAdapter(BackendAdapter):
             return RunResult(False, error=f"codex critic parse error: {exc}", duration_s=dur)
         finally:
             out_path.unlink(missing_ok=True)
+
+
+# agy has no flag that skips global instructions, but a custom agent can opt out of them.
+AGY_CRITIC_AGENT = """\
+---
+name: blind-critic
+description: Blind critic without user customizations
+mainAgent: true
+inheritCustomizations: false
+tools: [%s]
+---
+
+# System Prompt
+
+Follow the user's message exactly.
+"""
 
 
 class AgyAdapter(BackendAdapter):
@@ -1007,8 +1064,13 @@ class AgyAdapter(BackendAdapter):
     ) -> RunResult:
         # Image critics read blinded files in cwd, which plan mode blocks headlessly.
         mode = "auto" if images else "plan"
+        agent_file = cwd / ".agents" / "agents" / "blind-critic" / "agent.md"
+        agent_file.parent.mkdir(parents=True, exist_ok=True)
+        agent_file.write_text(AGY_CRITIC_AGENT % ("read_file" if images else ""), encoding="utf-8")
         cmd = [
             "agy",
+            "--agent",
+            "blind-critic",
             "--input-format",
             "stream-json",
             "--output-format",
