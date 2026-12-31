@@ -87,6 +87,7 @@ SPEC_EXAMPLE: dict[str, Any] = {
 
 SUPPORTED_BACKENDS = ("claude", "codex", "agy")
 SUPPORTED_ARTIFACT_TYPES = ("text", "image")
+PAGE_TEXT_LIMIT = 200_000
 BROWSER_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
 WIN_RULES = ("overall", "per-model")
 PIECE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -122,6 +123,7 @@ class RoundRecord:
     error_votes: int = 0
     votes: list[dict[str, Any]] = field(default_factory=list)
     output: str = ""
+    builder_note: str = ""
 
 
 @dataclass
@@ -542,7 +544,7 @@ def _atomic_write_text(path: Path, content: str) -> None:
         suffix=".tmp",
     )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
             fh.write(content)
         _ctx_compat.atomic_replace(tmp_name, str(path))
     except BaseException:
@@ -1565,6 +1567,44 @@ def _format_vote_breakdown(votes: list[dict[str, Any]], critic_backends: list[st
     return out
 
 
+def _render_output(run_dir: Path, piece_id: str, record: RoundRecord) -> str:
+    if not record.output:
+        return ""
+    src = urllib.parse.quote(record.output)
+    if record.output.lower().endswith(BROWSER_IMAGE_SUFFIXES):
+        return f'<a href="{src}"><img src="{src}" alt="Round {record.round_num} output"></a>'
+    link = f'<a href="{src}">Open file</a>'
+    try:
+        with open(run_dir / record.output, "rb") as fh:
+            # A UTF-8 character takes at most four bytes.
+            data = fh.read(4 * PAGE_TEXT_LIMIT + 1)
+    except OSError:
+        return link
+    if b"\0" in data:
+        return link
+    text = data.decode("utf-8", errors="replace")
+    cut = " (shortened)" if len(text) > PAGE_TEXT_LIMIT else ""
+    shown = " open" if record.actual_winner == "ours" else ""
+    return (
+        f'<details id="output-{piece_id}-{record.round_num}"{shown}><summary>Output{cut}</summary>{link}'
+        f"<pre>{html.escape(text[:PAGE_TEXT_LIMIT])}</pre></details>"
+    )
+
+
+def _render_votes(piece_id: str, record: RoundRecord) -> str:
+    if not record.votes:
+        return ""
+    many = len({v.get("question", 1) for v in record.votes}) > 1
+    items = "".join(
+        "<li>"
+        + (f"Q{v['question']} " if many else "")
+        + html.escape(f"{v['backend']} picked {v['actual']}" if v["actual"] != "error" else f"{v['backend']} failed")
+        + f"<br><span class='gap'>{html.escape(v.get('error') or v.get('gap') or '')}</span></li>"
+        for v in record.votes
+    )
+    return f'<details id="votes-{piece_id}-{record.round_num}"><summary>All critic votes</summary><ul>{items}</ul></details>'
+
+
 def render_progress_html(
     *,
     goal: str,
@@ -1594,17 +1634,14 @@ def render_progress_html(
             else:
                 err_note = f", err={r.error_votes}" if r.error_votes else ""
                 meta = f"ours={r.ours_slot}, pick={r.critic_pick}{err_note}"
-            output = ""
-            if r.output:
-                src = urllib.parse.quote(r.output)
-                is_image = r.output.lower().endswith(BROWSER_IMAGE_SUFFIXES)
-                label = f'<img src="{src}" alt="Round {r.round_num} output">' if is_image else "Output"
-                output = f'<br><a href="{src}">{label}</a>'
+            note = f"<p class='gap'>Builder: {html.escape(r.builder_note)}</p>" if r.builder_note else ""
             round_items.append(
                 f"<li><span class='badge {cls}'>R{r.round_num} {badge}</span> "
                 f"<small>({html.escape(meta)}, "
                 f"build {r.builder_s:.1f}s / critic {r.critic_s:.1f}s)</small><br>"
-                f"<span class='gap'>{html.escape(detail)}</span>{output}</li>"
+                f"<span class='gap'>{html.escape(detail)}</span>{note}"
+                # The stop file sits in the run directory, which record paths are relative to.
+                f"{_render_output(stop_file.parent, st.piece_id, r)}{_render_votes(st.piece_id, r)}</li>"
             )
         err_line = f"<p class='err-msg'>{html.escape(st.last_error)}</p>" if st.last_error else ""
         rows.append(
@@ -1632,8 +1669,11 @@ def render_progress_html(
   ul {{ margin: 0.5rem 0 0 1.2rem; padding: 0; }}
   li {{ margin-bottom: 0.5rem; line-height: 1.45; }}
   .gap {{ white-space: pre-wrap; }}
-  a {{ color: #8ec5ff; }}
+  a, summary {{ color: #8ec5ff; }}
+  summary {{ cursor: pointer; margin-top: 0.4rem; }}
+  p.gap {{ margin: 0.4rem 0; color: #9aa3b2; }}
   img {{ max-width: 100%; max-height: 480px; margin-top: 0.4rem; border-radius: 6px; }}
+  pre {{ white-space: pre-wrap; overflow-wrap: anywhere; background: #0f1115; padding: 0.75rem; border-radius: 6px; }}
   .badge {{ font-size: 0.72rem; padding: 0.15rem 0.45rem; border-radius: 999px; font-weight: 600; }}
   .won {{ background: #164e31; color: #7ef2b1; }}
   .running {{ background: #1e3a5f; color: #8ec5ff; }}
@@ -1651,6 +1691,18 @@ def render_progress_html(
   Stop run: <code>touch {html.escape(str(stop_file))}</code> or Ctrl-C
 </div>
 {''.join(rows)}
+<script>
+  // The page reloads during a run, which would undo whatever the reader opened or closed.
+  const key = "folds " + location.pathname;
+  const saved = JSON.parse(sessionStorage.getItem(key) || "{{}}");
+  for (const box of document.querySelectorAll("details")) {{
+    if (box.id in saved) box.open = saved[box.id];
+    box.addEventListener("toggle", () => {{
+      saved[box.id] = box.open;
+      sessionStorage.setItem(key, JSON.stringify(saved));
+    }});
+  }}
+</script>
 </body>
 </html>
 """
@@ -1800,6 +1852,7 @@ def run_piece_loop(
     builder_retry_note: str | None = None
     last_builder_s = 0.0
     round_output = ""
+    builder_note = ""
     last_check_passed: bool | None = None
     last_check_note = ""
 
@@ -1843,6 +1896,7 @@ def run_piece_loop(
                     error_votes=error_votes,
                     votes=votes or [],
                     output=round_output,
+                    builder_note=builder_note,
                 )
             )
             if consecutive_errors >= 3:
@@ -1953,6 +2007,7 @@ def run_piece_loop(
 
         if not retry_critic_only:
             round_output = ""
+            builder_note = ""
             before_hash = _file_sha256(artifact_path)
             print(f"[{piece['id']}] Round {round_num}: running builder ({builder.name})...", flush=True)
             b_prompt = build_builder_prompt(
@@ -1974,6 +2029,7 @@ def run_piece_loop(
                 control=control,
             )
             last_builder_s = b_res.duration_s
+            builder_note = b_res.text.strip()[:2000]
             if control.is_stopped():
                 return _stop_state()
             if _deadline_reached():
@@ -2085,6 +2141,7 @@ def run_piece_loop(
                                 check_passed=False,
                                 check_note=last_check_note,
                                 output=round_output,
+                                builder_note=builder_note,
                             )
                         )
 
@@ -2166,6 +2223,7 @@ def run_piece_loop(
                     error_votes=err_votes,
                     votes=votes,
                     output=round_output,
+                    builder_note=builder_note,
                 )
             )
             if actual == "ours":

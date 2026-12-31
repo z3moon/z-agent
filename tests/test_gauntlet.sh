@@ -295,6 +295,40 @@ class GauntletUnitTests(unittest.TestCase):
         )
         self.assertIn('<a href="rounds/p1/round-1.png"><img src="rounds/p1/round-1.png"', page)
 
+    def test_progress_page_survives_hostile_model_text(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            # Model replies can hold markup and half of an emoji.
+            bad = "<script>\ud83d"
+            votes = [
+                {"question": q, "backend": "claude", "actual": a, "gap": bad, "error": bad if a == "error" else ""}
+                for q, a in ((1, "bar"), (2, "error"))
+            ]
+            record = gauntlet.RoundRecord(1, "A", "B", "bar", bad, 1.0, 1.0, votes=votes, builder_note=bad)
+            state = gauntlet.PieceState("p1", "P", rounds=[record])
+            gauntlet.StateWriter(Path(td), "G", "claude", ["claude"], 1, "overall", [state]).flush()
+            page = (Path(td) / "progress.html").read_text(encoding="utf-8")
+            self.assertEqual(page.count("&lt;script&gt;?"), 4)
+            self.assertNotIn("<script>?", page)
+            self.assertIn("Q1 claude picked bar", page)
+            self.assertIn("Q2 claude failed", page)
+            json.loads((Path(td) / "state.json").read_text(encoding="utf-8"))
+
+    def test_round_output_on_the_page_is_escaped_and_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            record = gauntlet.RoundRecord(1, "A", "A", "ours", "", 1.0, 1.0, output="r.html")
+
+            def render(data):
+                (Path(td) / "r.html").write_bytes(data)
+                return gauntlet._render_output(Path(td), "p1", record)
+
+            self.assertIn("<pre>&lt;script&gt;</pre>", render(b"<script>"))
+            long = render(b"x" * (gauntlet.PAGE_TEXT_LIMIT + 1))
+            self.assertIn("Output (shortened)", long)
+            self.assertEqual(long.count("x"), gauntlet.PAGE_TEXT_LIMIT)
+            self.assertEqual(render(b"\0binary"), '<a href="r.html">Open file</a>')
+            (Path(td) / "r.html").unlink()
+            self.assertEqual(gauntlet._render_output(Path(td), "p1", record), '<a href="r.html">Open file</a>')
+
     def test_loop_runs_until_ours_wins_and_hides_blind_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -354,7 +388,15 @@ class GauntletUnitTests(unittest.TestCase):
             for n, record in enumerate(final.rounds, 1):
                 self.assertEqual(record.output, f"{writer.rounds_dir}/secret-piece-id/round-{n}.md")
                 self.assertEqual((gauntlet_dir / record.output).read_text(encoding="utf-8"), f"ours draft round {n}\n")
-                self.assertIn(f'<a href="{record.output}">Output</a>', progress_html)
+                self.assertEqual(record.builder_note, "updated")
+                self.assertIn(f"<pre>ours draft round {n}\n</pre>", progress_html)
+                self.assertIn(f"fake gap from round {n}", progress_html)
+            self.assertEqual(progress_html.count("Builder: updated"), 3)
+            self.assertEqual(progress_html.count("fake picked bar"), 2)
+            self.assertEqual(progress_html.count("fake picked ours"), 1)
+            # Only the winning version starts unfolded.
+            self.assertEqual(progress_html.count(" open><summary>"), 1)
+            self.assertIn('<details id="output-secret-piece-id-3" open>', progress_html)
 
     def test_multi_backend_per_model_loop(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -653,6 +695,7 @@ class GauntletUnitTests(unittest.TestCase):
                 [r.output for r in final.rounds],
                 [f"{writer.rounds_dir}/p1/round-{n}.md" for n in (1, 2, 2)],
             )
+            self.assertEqual([r.builder_note for r in final.rounds], ["updated"] * 3)
 
     def test_builder_denial_continues_when_artifact_updated_and_hints_when_not(self) -> None:
         class DeniedUpdateAdapter(FakeAdapter):
