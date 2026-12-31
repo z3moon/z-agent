@@ -41,6 +41,17 @@ import json, sys
 d = json.loads(sys.stdin.read())
 sys.stdout.write("".join(s["systemMessage"]["systemMessage"] for s in d.get("injectSteps", [])))' <<<"$1"
 }
+cmsg() {
+  python3 -c '
+import json, sys
+want = sys.argv[1]
+d = json.loads(sys.stdin.read())
+assert isinstance(d, dict) and set(d) == {"hookSpecificOutput"}, d
+h = d["hookSpecificOutput"]
+assert isinstance(h, dict) and set(h) == {"hookEventName", "additionalContext"}, h
+assert h["hookEventName"] == want and isinstance(h["additionalContext"], str), h
+sys.stdout.write(h["additionalContext"])' "$2" <<<"$1"
+}
 hkt() { out=$(printf '%s' "$2" | "${3:-$C/bin/ctx-hook}" "$1" turn 2>"$S/hook.err"); rc=$?; }
 OFF='[z-agent turn] End every reply, even a trivial one, with this exact last line: z-agent: off'
 
@@ -220,17 +231,18 @@ fi
 # 10. Placement after Korean STRATEGY.md focus lines and TODO in active worktree + invariants
 printf -- '---\nas_of: 2026-01-01\n---\n## Focus This Quarter\n\n1. G1 first Korean-style focus\n' >"$S/strat/STRATEGY.md"
 hkt codex "$(std wt1 "$WT")"
-focus_ln=$(grep -n 'G1 first' <<<"$out" | cut -d: -f1)
-todo_ln=$(grep -n '^- TODO:' <<<"$out" | cut -d: -f1)
-lang_ln=$(grep -n '^- Language:' <<<"$out" | cut -d: -f1)
-if [ $rc -eq 0 ] && [ -n "$focus_ln" ] && [ -n "$todo_ln" ] && [ -n "$lang_ln" ] \
+msg=$(cmsg "$out" UserPromptSubmit); jrc=$?
+focus_ln=$(grep -n 'G1 first' <<<"$msg" | cut -d: -f1)
+todo_ln=$(grep -n '^- TODO:' <<<"$msg" | cut -d: -f1)
+lang_ln=$(grep -n '^- Language:' <<<"$msg" | cut -d: -f1)
+if [ $rc -eq 0 ] && [ $jrc -eq 0 ] && [ -n "$focus_ln" ] && [ -n "$todo_ln" ] && [ -n "$lang_ln" ] \
    && [ "$lang_ln" -gt "$focus_ln" ] && [ "$lang_ln" -gt "$todo_ln" ] \
-   && grep -q 'verbatim quotes' <<<"$out" \
-   && grep -q 'script-parsed English headings/fields' <<<"$out" \
-   && grep -q 'existing history/ unchanged' <<<"$out"; then
+   && grep -q 'verbatim quotes' <<<"$msg" \
+   && grep -q 'script-parsed English headings/fields' <<<"$msg" \
+   && grep -q 'existing history/ unchanged' <<<"$msg"; then
   ok "language line sits after strategy focus and TODO with quote, code, heading, and history invariants"
 else
-  bad "placement focus=$focus_ln todo=$todo_ln lang=$lang_ln out=[$out]"
+  bad "placement rc=$rc/$jrc focus=$focus_ln todo=$todo_ln lang=$lang_ln out=[$out]"
 fi
 
 # 11. Dir-mode unbound and --no-topic sessions still resolve workspace overrides
