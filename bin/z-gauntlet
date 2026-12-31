@@ -735,6 +735,16 @@ class BackendAdapter:
         raise NotImplementedError
 
 
+def _claude_failure(out: str, err: str) -> str:
+    # The reason sits behind a long usage block, so cutting raw output loses it.
+    try:
+        env = json.loads(out)
+        reason = env.get("result") or "; ".join(map(str, env.get("errors") or []))
+    except (AttributeError, json.JSONDecodeError):
+        reason = None
+    return str(reason or err or out)[:500]
+
+
 class ClaudeAdapter(BackendAdapter):
     name = "claude"
 
@@ -768,7 +778,7 @@ class ClaudeAdapter(BackendAdapter):
         if rc != 0:
             return RunResult(
                 False,
-                error=f"claude builder rc={rc}: {(err or out)[:500]}",
+                error=f"claude builder rc={rc}: {_claude_failure(out, err)}",
                 duration_s=dur,
             )
         try:
@@ -831,7 +841,7 @@ class ClaudeAdapter(BackendAdapter):
         if rc != 0:
             return RunResult(
                 False,
-                error=f"claude critic rc={rc}: {(err or out)[:500]}",
+                error=f"claude critic rc={rc}: {_claude_failure(out, err)}",
                 duration_s=dur,
             )
         try:
@@ -1934,6 +1944,7 @@ def run_piece_loop(
                 state.status = "error"
 
         writer.update(_mutate)
+        print(f"[{piece['id']}] Round {round_num}: error: {msg[:1000]}", file=sys.stderr, flush=True)
         return consecutive_errors >= 3
 
     asked = split_by_question(piece)

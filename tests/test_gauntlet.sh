@@ -659,24 +659,27 @@ class GauntletUnitTests(unittest.TestCase):
             writer = gauntlet.StateWriter(
                 gauntlet_dir, "Test goal", "fake", ["fake"], 1, "overall", [state]
             )
-            final = gauntlet.run_piece_loop(
-                goal="Test goal",
-                piece=piece,
-                state=state,
-                workdir=root,
-                schema_path=schema,
-                builder=fake,
-                critics=[fake],
-                builder_model=None,
-                critic_models=None,
-                yolo=False,
-                max_rounds=None,
-                deadline=None,
-                timeout_s=30,
-                writer=writer,
-            )
+            log = io.StringIO()
+            with redirect_stderr(log):
+                final = gauntlet.run_piece_loop(
+                    goal="Test goal",
+                    piece=piece,
+                    state=state,
+                    workdir=root,
+                    schema_path=schema,
+                    builder=fake,
+                    critics=[fake],
+                    builder_model=None,
+                    critic_models=None,
+                    yolo=False,
+                    max_rounds=None,
+                    deadline=None,
+                    timeout_s=30,
+                    writer=writer,
+                )
             self.assertEqual(final.status, "error")
             self.assertIn("without modifying artifact", final.last_error)
+            self.assertIn("Round 2: error: ", log.getvalue())
             self.assertEqual([bool(r.output) for r in final.rounds], [True, False, False, False])
             self.assertEqual(fake.critic_calls, 1)
 
@@ -1099,6 +1102,28 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertTrue(res.ok)
                 cmd = mocked.call_args.args[0]
                 self.assertIn("--dangerously-skip-permissions", cmd)
+
+    def test_claude_failure_keeps_the_reason(self) -> None:
+        adapter = gauntlet.ClaudeAdapter()
+        failed = json.dumps({"usage": {"pad": "x" * 900}, "is_error": True, "result": "Usage limit reached"})
+        no_result = json.dumps({"usage": {"pad": "x" * 900}, "is_error": True, "errors": ["bad schema", "gave up"]})
+        with tempfile.TemporaryDirectory() as td:
+            schema = Path(td) / "s.json"
+            schema.write_text(json.dumps(gauntlet.CRITIC_SCHEMA), encoding="utf-8")
+            for out, err, want in (
+                (failed, "", "Usage limit reached"),
+                (failed, "unrelated warning", "Usage limit reached"),
+                (no_result, "unrelated warning", "bad schema; gave up"),
+                ("", "claude: not logged in", "claude: not logged in"),
+                ("[]", "", "[]"),
+            ):
+                with mock.patch.object(gauntlet, "_run_subprocess", return_value=(1, out, err, 0.5)):
+                    built = adapter.run_builder("build", cwd=Path(td), model=None, yolo=False, timeout_s=10)
+                    judged = adapter.run_critic(
+                        "judge", cwd=Path(td), schema_path=schema, images=[], model=None, timeout_s=10
+                    )
+                self.assertEqual(built.error, f"claude builder rc=1: {want}")
+                self.assertEqual(judged.error, f"claude critic rc=1: {want}")
 
     def test_codex_adapter_uses_double_dash_before_stdin(self) -> None:
         adapter = gauntlet.CodexAdapter()
