@@ -34,7 +34,7 @@ Invoke skills with `/z-*` in Antigravity and Claude Code, or `$z-*` in Codex.
 | `z-fix-fanout` | User or natural language | Fan out GitHub issue URLs (or trackers added via `~/.config/z-agent/fanout.d/*.py`) or plain-text tasks into child herdr/Orca worktrees and yolo-mode agent sessions |
 | `z-task-relay` | User or natural language | Run a repository's task list sequentially by handing one task at a time to a fresh subagent, verifying commits, and judging improvement proposals |
 | `z-sync` | User or natural language | Interactively configure and manage periodic git repository sync (`z-sync`), AI conflict resolution, notifications, and OS timers |
-| `z-gauntlet-loop` | User or natural language | Turn any goal into a paste-ready gauntlet prompt or drive the Builder vs. blind Critic loop via `z-gauntlet` until output beats a real reference bar |
+| `z-gauntlet-loop` | User or natural language | Get the judging questions approved, then drive the Builder vs. blind Critic loop via `z-gauntlet` in the current session until output beats a real reference bar |
 
 ## Invocation Guardrails
 

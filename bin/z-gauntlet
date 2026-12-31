@@ -2350,7 +2350,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "- measurable_bar is builder-only and never sent to blind critics.\n"
         "- After inspecting the fetched bar, prefer setting judge_criteria to a short judging question naming 2-3 concrete, transferable craft qualities the bar demonstrates that fit the goal (avoid generic phrasing and bar-specific layout or style tells), keeping it topic-neutral when the bar covers a different subject or brand.\n"
         "- judge_criteria can also be a list of questions. Each one gets its own critic panel, and the piece wins only by winning all of them in the same round. Use it for qualities that hide each other, such as detail and lighting in a game scene.\n"
-        "- Before the run, review judge_criteria once with '~/.config/z-agent/bin/z-gauntlet review-criteria <spec_path> --critic <csv>', and change only wording that at least two critic models flag (if only one model was asked or replied, what you agree with). Keep the qualities themselves. Then show the user the final questions before starting the run.\n"
+        "- Before the run, review judge_criteria once with '~/.config/z-agent/bin/z-gauntlet review-criteria <spec_path> --critic <csv>', and change only wording that at least two critic models flag (if only one model was asked or replied, what you agree with). Keep the qualities themselves. Then show the user the final questions and start the run only after they approve.\n"
         "- Omit unused optional fields or leave them null.",
         flush=True,
     )
