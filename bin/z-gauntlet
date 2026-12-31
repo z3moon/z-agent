@@ -95,6 +95,7 @@ WIN_RULES = ("overall", "per-model")
 PIECE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DEFAULT_RETENTION_COUNT = 5
 DEFAULT_BUILDER_TIMEOUT_S = 1800
+STOP_GRACE_S = 10
 LEGACY_ACTIVE_GRACE_S = 24 * 3600
 
 
@@ -2621,6 +2622,18 @@ def cmd_run(args: argparse.Namespace) -> int:
     workers = max(1, min(args.parallel, len(pieces)))
     max_concurrency = max(workers, args.critic_workers)
     control = RunControl(stop_file, max_concurrency=max_concurrency)
+    finished = threading.Event()
+
+    def _watch_stop_file() -> None:
+        # A builder call can run for a long time, so the file is also checked while one is running.
+        while not finished.wait(1):
+            if stop_file.exists():
+                control.request_stop("stop file")
+                if not finished.wait(STOP_GRACE_S):
+                    control.request_stop("stop file", force=True)
+                return
+
+    threading.Thread(target=_watch_stop_file, daemon=True).start()
 
     received_signal, restore_signals = _stop_on_signals(control)
 
@@ -2662,6 +2675,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         for fut in futs:
             fut.cancel()
         pool.shutdown(wait=not interrupted)
+        finished.set()
         restore_signals()
 
     if interrupted or received_signal:

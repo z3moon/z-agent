@@ -919,6 +919,45 @@ class GauntletUnitTests(unittest.TestCase):
             self.assertEqual(final.status, "error")
             self.assertIn("Bar file missing", final.last_error)
 
+    def test_stop_file_ends_a_running_builder_call(self) -> None:
+        class SlowBuilder(FakeAdapter):
+            def run_builder(self, prompt, *, cwd, control=None, **kwargs):
+                # The file appears only once the call is under way.
+                code = (
+                    "import pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "pathlib.Path('st/STOP').touch(); time.sleep(20)"
+                )
+                rc, _, err, _ = gauntlet._run_subprocess([sys.executable, "-c", code], cwd=cwd, control=control)
+                return gauntlet.RunResult(rc == 0, error=err)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("bar", encoding="utf-8")
+            spec = root / "spec.json"
+            piece = {"title": "P", "instructions": "Do it", "artifact_path": "a.md", "bar_path": "bar.md"}
+            spec.write_text(json.dumps({"goal": "G", "pieces": [
+                {**piece, "id": "p1"}, {**piece, "id": "p2"},
+            ]}), encoding="utf-8")
+            loop = gauntlet.run_piece_loop
+
+            def crash_first(**kwargs):
+                if kwargs["piece"]["id"] == "p1":
+                    while not (root / "st" / "STOP").exists():
+                        time.sleep(0.01)
+                    raise PermissionError("unreadable")
+                return loop(**kwargs)
+
+            started = time.monotonic()
+            with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: SlowBuilder(name, win_on_round=1)), \
+                    mock.patch.object(gauntlet, "STOP_GRACE_S", 1), \
+                    mock.patch.object(gauntlet, "run_piece_loop", crash_first), \
+                    self.assertRaises(PermissionError):
+                gauntlet.main(["run", str(spec), "--state-dir", str(root / "st"), "--parallel", "2"])
+            # The stop also reaches a call that ignores SIGTERM while another piece has crashed.
+            self.assertLess(time.monotonic() - started, 10)
+            state = json.loads((root / "st" / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["pieces"][1]["status"], "stopped")
+
     def test_stop_file_and_control_halt_loop(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
