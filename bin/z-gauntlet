@@ -134,6 +134,7 @@ class PieceState:
     current_round: int = 0
     rounds: list[RoundRecord] = field(default_factory=list)
     last_error: str = ""
+    reference: str = ""
 
 
 def _terminate_proc(proc: subprocess.Popen[str], *, force: bool = False) -> None:
@@ -1567,15 +1568,15 @@ def _format_vote_breakdown(votes: list[dict[str, Any]], critic_backends: list[st
     return out
 
 
-def _render_output(run_dir: Path, piece_id: str, record: RoundRecord) -> str:
-    if not record.output:
+def _render_file(run_dir: Path, rel_path: str, label: str, fold_id: str, *, unfolded: bool = False) -> str:
+    if not rel_path:
         return ""
-    src = urllib.parse.quote(record.output)
-    if record.output.lower().endswith(BROWSER_IMAGE_SUFFIXES):
-        return f'<a href="{src}"><img src="{src}" alt="Round {record.round_num} output"></a>'
+    src = urllib.parse.quote(rel_path)
+    if rel_path.lower().endswith(BROWSER_IMAGE_SUFFIXES):
+        return f'<a href="{src}"><img src="{src}" alt="{label}"></a>'
     link = f'<a href="{src}">Open file</a>'
     try:
-        with open(run_dir / record.output, "rb") as fh:
+        with open(run_dir / rel_path, "rb") as fh:
             # A UTF-8 character takes at most four bytes.
             data = fh.read(4 * PAGE_TEXT_LIMIT + 1)
     except OSError:
@@ -1584,9 +1585,8 @@ def _render_output(run_dir: Path, piece_id: str, record: RoundRecord) -> str:
         return link
     text = data.decode("utf-8", errors="replace")
     cut = " (shortened)" if len(text) > PAGE_TEXT_LIMIT else ""
-    shown = " open" if record.actual_winner == "ours" else ""
     return (
-        f'<details id="output-{piece_id}-{record.round_num}"{shown}><summary>Output{cut}</summary>{link}'
+        f'<details id="{fold_id}"{" open" if unfolded else ""}><summary>{label}{cut}</summary>{link}'
         f"<pre>{html.escape(text[:PAGE_TEXT_LIMIT])}</pre></details>"
     )
 
@@ -1621,6 +1621,8 @@ def render_progress_html(
     total_critics = len(critic_backends) * critics_per_backend
     critic_label = f"{','.join(critic_backends)} × {critics_per_backend} ({total_critics} per question, {win_rule})"
     rows: list[str] = []
+    # The stop file sits in the run directory, which kept files are relative to.
+    run_dir = stop_file.parent
     for st in states:
         round_items = []
         for r in st.rounds:
@@ -1634,21 +1636,30 @@ def render_progress_html(
             else:
                 err_note = f", err={r.error_votes}" if r.error_votes else ""
                 meta = f"ours={r.ours_slot}, pick={r.critic_pick}{err_note}"
+            output = _render_file(
+                run_dir,
+                r.output,
+                f"Round {r.round_num} output",
+                f"output-{st.piece_id}-{r.round_num}",
+                unfolded=r.actual_winner == "ours",
+            )
             note = f"<p class='gap'>Builder: {html.escape(r.builder_note)}</p>" if r.builder_note else ""
             round_items.append(
                 f"<li><span class='badge {cls}'>R{r.round_num} {badge}</span> "
                 f"<small>({html.escape(meta)}, "
                 f"build {r.builder_s:.1f}s / critic {r.critic_s:.1f}s)</small><br>"
                 f"<span class='gap'>{html.escape(detail)}</span>{note}"
-                # The stop file sits in the run directory, which record paths are relative to.
-                f"{_render_output(stop_file.parent, st.piece_id, r)}{_render_votes(st.piece_id, r)}</li>"
+                f"{output}{_render_votes(st.piece_id, r)}</li>"
             )
         err_line = f"<p class='err-msg'>{html.escape(st.last_error)}</p>" if st.last_error else ""
+        reference = _render_file(run_dir, st.reference, "Reference", f"reference-{st.piece_id}")
+        if reference and not reference.startswith("<details"):
+            reference = f"<p>Reference<br>{reference}</p>"
         rows.append(
             f"<section class='card'>"
             f"<h2>{html.escape(st.title)} <code>{html.escape(st.piece_id)}</code> "
             f"<span class='badge {st.status}'>{st.status.upper()}</span></h2>"
-            f"<p>Round: {st.current_round}</p>{err_line}"
+            f"{reference}<p>Round: {st.current_round}</p>{err_line}"
             f"<ul>{''.join(round_items) or '<li>Waiting to start...</li>'}</ul>"
             f"</section>"
         )
@@ -1750,6 +1761,7 @@ class StateWriter:
                     "status": s.status,
                     "current_round": s.current_round,
                     "last_error": s.last_error,
+                    "reference": s.reference,
                     "rounds": [r.__dict__ for r in s.rounds],
                 }
                 for s in self.states
@@ -1840,8 +1852,22 @@ def run_piece_loop(
             flush=True,
         )
 
+    def _keep(source: Path, name: str) -> str:
+        """Copy a file for the progress page, because the next round overwrites the artifact."""
+        rel_path = f"{writer.rounds_dir}/{piece['id']}/{name}{source.suffix.lower()}"
+        kept = writer.gauntlet_dir / rel_path
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, kept)
+        return rel_path
+
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
-    writer.update(lambda: setattr(state, "status", "running"))
+    reference = _keep(bar_path, "reference")
+
+    def _mark_running() -> None:
+        state.status = "running"
+        state.reference = reference
+
+    writer.update(_mark_running)
 
     last_gap: str | None = None
     consecutive_errors = 0
@@ -1904,14 +1930,6 @@ def run_piece_loop(
 
         writer.update(_mutate)
         return consecutive_errors >= 3
-
-    def _keep_output() -> str:
-        """Copy the artifact, because the next round overwrites it."""
-        output = f"{writer.rounds_dir}/{piece['id']}/round-{round_num}{artifact_path.suffix.lower()}"
-        kept = writer.gauntlet_dir / output
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(artifact_path, kept)
-        return output
 
     asked = split_by_question(piece)
 
@@ -2121,7 +2139,7 @@ def run_piece_loop(
                 last_check_passed = rc == 0
                 last_check_note = (out or err).strip()[:300]
                 if not last_check_passed:
-                    round_output = _keep_output()
+                    round_output = _keep(artifact_path, f"round-{round_num}")
                     judged_rounds += 1
                     last_judged_hash = after_hash
                     consecutive_errors = 0
@@ -2152,7 +2170,7 @@ def run_piece_loop(
         if _deadline_reached():
             return _stop_state("Time limit reached")
         if not retry_critic_only:
-            round_output = _keep_output()
+            round_output = _keep(artifact_path, f"round-{round_num}")
 
         schedule = [
             (question, b_name, slot)

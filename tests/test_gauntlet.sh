@@ -289,11 +289,13 @@ class GauntletUnitTests(unittest.TestCase):
         self.assertNotIn("<img", page)
 
         st.rounds[0].output = "rounds/p1/round-1.png"
+        st.reference = "rounds/p1/reference.jpg"
         page = gauntlet.render_progress_html(
             goal="Goal", builder_name="claude", critic_backends=["claude"], critics_per_backend=3,
             win_rule="overall", started_at="now", states=[st], stop_file=Path("/tmp/STOP"),
         )
-        self.assertIn('<a href="rounds/p1/round-1.png"><img src="rounds/p1/round-1.png"', page)
+        self.assertIn('<a href="rounds/p1/round-1.png"><img src="rounds/p1/round-1.png" alt="Round 1 output">', page)
+        self.assertLess(page.index('<img src="rounds/p1/reference.jpg"'), page.index("R1 LOST"))
 
     def test_progress_page_survives_hostile_model_text(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -315,11 +317,9 @@ class GauntletUnitTests(unittest.TestCase):
 
     def test_round_output_on_the_page_is_escaped_and_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            record = gauntlet.RoundRecord(1, "A", "A", "ours", "", 1.0, 1.0, output="r.html")
-
             def render(data):
                 (Path(td) / "r.html").write_bytes(data)
-                return gauntlet._render_output(Path(td), "p1", record)
+                return gauntlet._render_file(Path(td), "r.html", "Output", "f")
 
             self.assertIn("<pre>&lt;script&gt;</pre>", render(b"<script>"))
             long = render(b"x" * (gauntlet.PAGE_TEXT_LIMIT + 1))
@@ -327,7 +327,7 @@ class GauntletUnitTests(unittest.TestCase):
             self.assertEqual(long.count("x"), gauntlet.PAGE_TEXT_LIMIT)
             self.assertEqual(render(b"\0binary"), '<a href="r.html">Open file</a>')
             (Path(td) / "r.html").unlink()
-            self.assertEqual(gauntlet._render_output(Path(td), "p1", record), '<a href="r.html">Open file</a>')
+            self.assertEqual(gauntlet._render_file(Path(td), "r.html", "Output", "f"), '<a href="r.html">Open file</a>')
 
     def test_loop_runs_until_ours_wins_and_hides_blind_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -391,6 +391,9 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertEqual(record.builder_note, "updated")
                 self.assertIn(f"<pre>ours draft round {n}\n</pre>", progress_html)
                 self.assertIn(f"fake gap from round {n}", progress_html)
+            self.assertEqual(final.reference, f"{writer.rounds_dir}/secret-piece-id/reference.md")
+            self.assertIn("<pre>strong bar content\n</pre>", progress_html)
+            self.assertLess(progress_html.index("strong bar content"), progress_html.index("R1 LOST"))
             self.assertEqual(progress_html.count("Builder: updated"), 3)
             self.assertEqual(progress_html.count("fake picked bar"), 2)
             self.assertEqual(progress_html.count("fake picked ours"), 1)
