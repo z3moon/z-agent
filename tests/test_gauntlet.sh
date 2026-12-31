@@ -1790,7 +1790,8 @@ class GauntletUnitTests(unittest.TestCase):
             os.symlink(str(outside), str(state_root / "cur-proj" / "20260101-000000-link"))
 
             env_base = {"Z_GAUNTLET_STATE_DIR": str(state_root)}
-            with mock.patch.dict(os.environ, env_base, clear=False):
+            with mock.patch.dict(os.environ, env_base, clear=False), \
+                    mock.patch.object(gauntlet, "DEFAULT_RETENTION_COUNT", 5):
                 with mock.patch.object(gauntlet._ctx_compat, "pid_alive", side_effect=lambda p: p == os.getpid()):
                     self.assertEqual(gauntlet.main(["prune", "--keep", "-1"]), 2)
                     with self.assertRaises(ValueError):
@@ -1933,7 +1934,7 @@ class GauntletUnitTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 missing_payload = json.loads(buf.getvalue())
                 self.assertEqual(missing_payload["removed"], [])
-                self.assertEqual(missing_payload["keep"], 5)
+                self.assertEqual(missing_payload["keep"], 10)
 
                 buf_txt = io.StringIO()
                 with redirect_stdout(buf_txt):
@@ -1955,16 +1956,16 @@ class GauntletUnitTests(unittest.TestCase):
             os.utime(unrelated / "notes.txt", (ts_old, ts_old))
             os.utime(unrelated, (ts_old, ts_old))
 
-            # Five newer runs push the two older edge-case runs past the default latest-5 window.
+            # Ten newer runs push the two older edge-case runs past the default latest-10 window.
             newer_runs: list[Path] = []
-            for idx in range(5):
+            for idx in range(10):
                 rdir = state_root / "recent" / f"2026122{idx}-000000-new{idx}"
                 rdir.mkdir(parents=True)
                 (rdir / "state.json").write_text(
                     json.dumps({"pid": 999999, "pieces": [{"id": "p1", "status": "won"}]}),
                     encoding="utf-8",
                 )
-                ts_recent = time.time() - (5 - idx) * 3600.0
+                ts_recent = time.time() - (10 - idx) * 3600.0
                 os.utime(rdir / "state.json", (ts_recent, ts_recent))
                 os.utime(rdir, (ts_recent, ts_recent))
                 newer_runs.append(rdir)
@@ -1987,15 +1988,15 @@ class GauntletUnitTests(unittest.TestCase):
             os.utime(legacy_expired, (ts_old, ts_old))
 
             with mock.patch.dict(os.environ, {"Z_GAUNTLET_STATE_DIR": str(state_root)}):
-                # Invalid or negative env var falls back to 5 with a warning instead of disabling.
+                # Invalid or negative env var falls back to 10 with a warning instead of disabling.
                 for bad_val in ("5x", "3.5", "-2"):
                     err_buf = io.StringIO()
                     with mock.patch.dict(os.environ, {"Z_GAUNTLET_RETENTION_COUNT": bad_val}):
                         with redirect_stderr(err_buf):
-                            self.assertEqual(gauntlet.retention_count_from_env(), 5)
+                            self.assertEqual(gauntlet.retention_count_from_env(), 10)
                     self.assertIn("Warning:", err_buf.getvalue())
 
-                # Human-readable prune output removes corrupt + expired legacy runs, keeps 5 newer + unrelated dir.
+                # Human-readable prune output removes corrupt + expired legacy runs, keeps 10 newer + unrelated dir.
                 buf_human = io.StringIO()
                 with redirect_stdout(buf_human):
                     rc = gauntlet.main(["prune"])
