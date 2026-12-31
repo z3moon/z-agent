@@ -315,6 +315,43 @@ class GauntletUnitTests(unittest.TestCase):
             self.assertIn("Q2 claude failed", page)
             json.loads((Path(td) / "state.json").read_text(encoding="utf-8"))
 
+    def test_page_shows_the_questions_critics_get(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("bar", encoding="utf-8")
+            piece = {"title": "P", "instructions": "Do it", "artifact_path": "out/piece.md", "bar_path": "bar.md"}
+            spec = root / "spec.json"
+            spec.write_text(json.dumps({"goal": "G", "pieces": [
+                {**piece, "id": "two", "judge_criteria": ["Detail <b>?", "Light?"]},
+                {**piece, "id": "one", "judge_criteria": "  Only?  "},
+                {**piece, "id": "none", "judge_criteria": "  "},
+            ]}), encoding="utf-8")
+            pages, prompts = [], []
+
+            class Spy(FakeAdapter):
+                def run_builder(self, prompt, **kwargs):
+                    pages.append((root / "st" / "progress.html").read_text(encoding="utf-8"))
+                    return super().run_builder(prompt, **kwargs)
+
+                def run_critic(self, prompt, **kwargs):
+                    prompts.append(prompt)
+                    return super().run_critic(prompt, **kwargs)
+
+            with mock.patch.object(gauntlet, "get_adapter", side_effect=lambda name: Spy(name, win_on_round=1)):
+                self.assertEqual(gauntlet.main([
+                    "run", str(spec), "--state-dir", str(root / "st"), "--critics", "1", "--critic-workers", "1",
+                ]), 0)
+            # Every piece shows its questions before the first builder call.
+            for shown in (
+                "Judging question Q1: Detail &lt;b&gt;?<",
+                "Judging question Q2: Light?<",
+                "Judging question: Only?<",
+                f"Judging question: {gauntlet.DEFAULT_QUESTION}<",
+            ):
+                self.assertIn(shown, pages[0])
+            asked = [p.split("Judging question: ")[1].splitlines()[0] for p in prompts]
+            self.assertEqual(asked, ["Detail <b>?", "Light?", "Only?", gauntlet.DEFAULT_QUESTION])
+
     def test_round_output_on_the_page_is_escaped_and_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             def render(data):

@@ -86,6 +86,8 @@ SPEC_EXAMPLE: dict[str, Any] = {
 }
 
 SUPPORTED_BACKENDS = ("claude", "codex", "agy")
+# Keep the default question topic-neutral so bars from other domains are not penalized.
+DEFAULT_QUESTION = "Which candidate is stronger overall in craft, clarity, and execution?"
 SUPPORTED_ARTIFACT_TYPES = ("text", "image")
 PAGE_TEXT_LIMIT = 200_000
 BROWSER_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
@@ -134,6 +136,7 @@ class PieceState:
     current_round: int = 0
     rounds: list[RoundRecord] = field(default_factory=list)
     last_error: str = ""
+    questions: list[str] = field(default_factory=list)
     reference: str = ""
 
 
@@ -1264,11 +1267,7 @@ def build_critic_prompt(
     cand_a: Path,
     cand_b: Path,
 ) -> str:
-    # Keep the default question topic-neutral so bars from other domains are not penalized.
-    criteria = (
-        (piece.get("judge_criteria") or "").strip()
-        or "Which candidate is stronger overall in craft, clarity, and execution?"
-    )
+    criteria = (piece.get("judge_criteria") or "").strip() or DEFAULT_QUESTION
     header = (
         "You are a harsh, impartial blind critic. Praise is not useful. "
         "You are given two unlabeled candidates, A and B. "
@@ -1652,6 +1651,11 @@ def render_progress_html(
                 f"{output}{_render_votes(st.piece_id, r)}</li>"
             )
         err_line = f"<p class='err-msg'>{html.escape(st.last_error)}</p>" if st.last_error else ""
+        numbered = len(st.questions) > 1
+        questions = "".join(
+            f"<p class='gap'>Judging question{f' Q{n}' if numbered else ''}: {html.escape(q)}</p>"
+            for n, q in enumerate(st.questions, 1)
+        )
         reference = _render_file(run_dir, st.reference, "Reference", f"reference-{st.piece_id}")
         if reference and not reference.startswith("<details"):
             reference = f"<p>Reference<br>{reference}</p>"
@@ -1659,7 +1663,7 @@ def render_progress_html(
             f"<section class='card'>"
             f"<h2>{html.escape(st.title)} <code>{html.escape(st.piece_id)}</code> "
             f"<span class='badge {st.status}'>{st.status.upper()}</span></h2>"
-            f"{reference}<p>Round: {st.current_round}</p>{err_line}"
+            f"{questions}{reference}<p>Round: {st.current_round}</p>{err_line}"
             f"<ul>{''.join(round_items) or '<li>Waiting to start...</li>'}</ul>"
             f"</section>"
         )
@@ -1679,7 +1683,7 @@ def render_progress_html(
   code {{ background: #232a36; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.85rem; }}
   ul {{ margin: 0.5rem 0 0 1.2rem; padding: 0; }}
   li {{ margin-bottom: 0.5rem; line-height: 1.45; }}
-  .gap {{ white-space: pre-wrap; }}
+  .gap {{ white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }}
   a, summary {{ color: #8ec5ff; }}
   summary {{ cursor: pointer; margin-top: 0.4rem; }}
   p.gap {{ margin: 0.4rem 0; color: #9aa3b2; }}
@@ -2345,7 +2349,7 @@ def cmd_schema(args: argparse.Namespace) -> int:
         "- measurable_bar is builder-only and never sent to blind critics.\n"
         "- After inspecting the fetched bar, prefer setting judge_criteria to a short judging question naming 2-3 concrete, transferable craft qualities the bar demonstrates that fit the goal (avoid generic phrasing and bar-specific layout or style tells), keeping it topic-neutral when the bar covers a different subject or brand.\n"
         "- judge_criteria can also be a list of questions. Each one gets its own critic panel, and the piece wins only by winning all of them in the same round. Use it for qualities that hide each other, such as detail and lighting in a game scene.\n"
-        "- Before the run, review judge_criteria once with '~/.config/z-agent/bin/z-gauntlet review-criteria <spec_path> --critic <csv>', and change only wording that at least two critic models flag (if only one model was asked or replied, what you agree with). Keep the qualities themselves.\n"
+        "- Before the run, review judge_criteria once with '~/.config/z-agent/bin/z-gauntlet review-criteria <spec_path> --critic <csv>', and change only wording that at least two critic models flag (if only one model was asked or replied, what you agree with). Keep the qualities themselves. Then show the user the final questions before starting the run.\n"
         "- Omit unused optional fields or leave them null.",
         flush=True,
     )
@@ -2574,7 +2578,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     schema_path = gauntlet_dir / "critic_schema.json"
     _atomic_write_text(schema_path, json.dumps(CRITIC_SCHEMA, indent=2))
 
-    states = [PieceState(piece_id=p["id"], title=p["title"]) for p in pieces]
+    states = [
+        PieceState(
+            piece_id=p["id"],
+            title=p["title"],
+            questions=[(q["judge_criteria"] or "").strip() or DEFAULT_QUESTION for q in split_by_question(p)],
+        )
+        for p in pieces
+    ]
     writer = StateWriter(
         gauntlet_dir,
         spec["goal"],
