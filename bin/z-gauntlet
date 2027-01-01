@@ -29,6 +29,17 @@ from typing import Any, Callable, Iterable, Iterator
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import _ctx_compat  # noqa: E402
 
+# Test any rewording on real pairs. With a looser "small", a draft that lost 0 to 9 would have passed as near.
+GAP_SIZE_GUIDE = (
+    "How far the losing candidate falls short of the winner on the judging question. "
+    "Decide by the weakness you named in biggest_gap. "
+    "none: you could not name a real weakness that the winner does not share. "
+    "small: the weakness can be noticed only by comparing with the winner, "
+    "and someone who saw the loser alone would not object to it. "
+    "large: someone who saw the loser alone would notice the weakness, "
+    "for example because something looks artificial, unfinished or wrong."
+)
+
 CRITIC_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -40,8 +51,9 @@ CRITIC_SCHEMA: dict[str, Any] = {
                 "short of the winner."
             ),
         },
+        "gap_size": {"type": "string", "enum": ["none", "small", "large"], "description": GAP_SIZE_GUIDE},
     },
-    "required": ["winner", "biggest_gap"],
+    "required": ["winner", "biggest_gap", "gap_size"],
     "additionalProperties": False,
 }
 
@@ -92,6 +104,8 @@ SUPPORTED_ARTIFACT_TYPES = ("text", "image")
 PAGE_TEXT_LIMIT = 200_000
 BROWSER_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
 WIN_RULES = ("overall", "per-model")
+# Gap sizes at which a vote for the bar still counts for ours.
+PASS_LEVELS: dict[str, tuple[str, ...]] = {"beat": (), "match": ("none",), "near": ("none", "small")}
 PIECE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DEFAULT_RETENTION_COUNT = 10
 DEFAULT_BUILDER_TIMEOUT_S = 1800
@@ -1326,6 +1340,10 @@ def build_critic_prompt(
         "Then name the single biggest concrete gap that caused the losing candidate to fall short of the winner.\n\n"
         f"Judging question: {criteria}\n"
     )
+    answer = (
+        f"Also report gap_size. {GAP_SIZE_GUIDE} Pick a winner even when gap_size is none.\n"
+        "Return ONLY JSON matching the schema with winner ('A' or 'B'), biggest_gap and gap_size."
+    )
 
     if artifact_type == "image":
         return (
@@ -1333,7 +1351,7 @@ def build_critic_prompt(
             + "\nInspect both images directly before deciding.\n"
             + f"Candidate A image: {cand_a}\n"
             + f"Candidate B image: {cand_b}\n"
-            + "Return ONLY JSON matching the schema with winner ('A' or 'B') and biggest_gap."
+            + answer
         )
 
     text_a = cand_a.read_text(encoding="utf-8", errors="replace")
@@ -1347,7 +1365,7 @@ def build_critic_prompt(
         + "=== CANDIDATE B ===\n"
         + text_b
         + "\n=== END CANDIDATE B ===\n\n"
-        + "Return ONLY JSON matching the schema with winner ('A' or 'B') and biggest_gap."
+        + answer
     )
 
 
@@ -1525,11 +1543,18 @@ def build_critic_schedule(
     return schedule
 
 
+def _accepted(vote: dict[str, Any], pass_level: str) -> bool:
+    return vote["actual"] == "ours" or (
+        vote["actual"] == "bar" and vote.get("gap_size") in PASS_LEVELS[pass_level]
+    )
+
+
 def evaluate_panel_votes(
     votes: list[dict[str, Any]],
     critic_backends: list[str],
     critics_per_backend: int,
     win_rule: str,
+    pass_level: str = "beat",
 ) -> tuple[str, int, int, int, str]:
     total_planned = len(critic_backends) * critics_per_backend
     ours_votes = sum(1 for v in votes if v["actual"] == "ours")
@@ -1540,25 +1565,33 @@ def evaluate_panel_votes(
         errs = [v["error"] for v in votes if v.get("error")]
         return "error", 0, 0, error_votes, "; ".join(errs[:3]) or "All critic calls failed"
 
+    def _enough(count: int, planned: int) -> bool:
+        # Critics who see equal work split evenly, so a tie passes unless we must beat the bar.
+        return count > planned / 2 if pass_level == "beat" else count >= planned / 2
+
+    accepted = [v for v in votes if _accepted(v, pass_level)]
     # Compare against total planned votes so failed calls never lower the win bar.
     if win_rule == "per-model":
         won = True
         decisive_loss = False
         for b in critic_backends:
-            b_ours = sum(1 for v in votes if v["backend"] == b and v["actual"] == "ours")
+            b_accepted = sum(1 for v in accepted if v["backend"] == b)
             b_err = sum(1 for v in votes if v["backend"] == b and v["actual"] == "error")
-            if b_ours <= critics_per_backend / 2:
+            if not _enough(b_accepted, critics_per_backend):
                 won = False
-            if b_ours + b_err <= critics_per_backend / 2:
+            if not _enough(b_accepted + b_err, critics_per_backend):
                 decisive_loss = True
     elif win_rule == "overall":
-        won = ours_votes > total_planned / 2
-        decisive_loss = (ours_votes + error_votes) <= total_planned / 2
+        won = _enough(len(accepted), total_planned)
+        decisive_loss = not _enough(len(accepted) + error_votes, total_planned)
     else:
         raise ValueError(f"Unsupported win_rule {win_rule!r}. Choose from {WIN_RULES}.")
 
     if won:
-        win_gaps = [v["gap"] for v in votes if v["actual"] == "ours" and v.get("gap")]
+        # A round can pass while most critics picked the bar. Then the gap left in ours matters more.
+        side = "ours" if ours_votes > bar_votes else "bar"
+        by_size = sorted(votes, key=lambda v: v.get("gap_size") == "none")
+        win_gaps = [v["gap"] for v in by_size if v["actual"] == side and v.get("gap")]
         summary_gap = win_gaps[0] if win_gaps else ""
         return "ours", ours_votes, bar_votes, error_votes, summary_gap
 
@@ -1572,6 +1605,8 @@ def evaluate_panel_votes(
         return "error", ours_votes, bar_votes, error_votes, msg
 
     losing = [v for v in votes if v["actual"] == "bar" and v.get("gap")]
+    # A critic who found no difference has nothing the builder can fix.
+    losing = [v for v in losing if v.get("gap_size") != "none"] or losing
     if len(losing) == 1:
         combined_gap = losing[0]["gap"]
     elif losing:
@@ -1586,12 +1621,13 @@ def evaluate_round(
     critic_backends: list[str],
     critics_per_backend: int,
     win_rule: str,
+    pass_level: str = "beat",
 ) -> tuple[str, int, int, int, str]:
     """Judge each question's panel on its own. Ours wins the round only by winning every question."""
     questions = sorted({v["question"] for v in votes})
     panels = [
         evaluate_panel_votes(
-            [v for v in votes if v["question"] == q], critic_backends, critics_per_backend, win_rule
+            [v for v in votes if v["question"] == q], critic_backends, critics_per_backend, win_rule, pass_level
         )
         for q in questions
     ]
@@ -1602,17 +1638,22 @@ def evaluate_round(
     return actual, sum(p[1] for p in panels), sum(p[2] for p in panels), sum(p[3] for p in panels), gap
 
 
-def _format_vote_breakdown(votes: list[dict[str, Any]], critic_backends: list[str]) -> str:
+def _format_vote_breakdown(
+    votes: list[dict[str, Any]], critic_backends: list[str], pass_level: str = "beat"
+) -> str:
     questions = sorted({v.get("question", 1) for v in votes})
-    if len(critic_backends) <= 1 and len(questions) <= 1:
+    if len(critic_backends) <= 1 and len(questions) <= 1 and pass_level == "beat":
         return ""
     out = ""
     for q in questions:
         parts = []
         for b in critic_backends:
-            picks = [v["actual"] for v in votes if v["backend"] == b and v.get("question", 1) == q]
+            panel = [v for v in votes if v["backend"] == b and v.get("question", 1) == q]
+            picks = [v["actual"] for v in panel]
             be = picks.count("error")
             suffix = f"/{be}err" if be else ""
+            if pass_level != "beat":
+                suffix += f" ({sum(_accepted(v, pass_level) for v in panel)} accepted)"
             parts.append(f"{b} {picks.count('ours')}:{picks.count('bar')}{suffix}")
         out += " | " + (f"Q{q} " if len(questions) > 1 else "") + ", ".join(parts)
     return out
@@ -1649,6 +1690,7 @@ def _render_votes(piece_id: str, record: RoundRecord) -> str:
         "<li>"
         + (f"Q{v['question']} " if many else "")
         + html.escape(f"{v['backend']} picked {v['actual']}" if v["actual"] != "error" else f"{v['backend']} failed")
+        + (f", gap {html.escape(v['gap_size'])}" if v.get("gap_size") else "")
         + f"<br><span class='gap'>{html.escape(v.get('error') or v.get('gap') or '')}</span></li>"
         for v in record.votes
     )
@@ -1665,22 +1707,24 @@ def render_progress_html(
     started_at: str,
     states: list[PieceState],
     stop_file: Path,
+    pass_level: str = "beat",
 ) -> str:
     all_done = all(s.status in ("won", "stopped", "error") for s in states)
     refresh_meta = "" if all_done else '<meta http-equiv="refresh" content="5">'
     total_critics = len(critic_backends) * critics_per_backend
-    critic_label = f"{','.join(critic_backends)} × {critics_per_backend} ({total_critics} per question, {win_rule})"
+    critic_label = f"{','.join(critic_backends)} × {critics_per_backend} ({total_critics} per question, {win_rule}, {pass_level})"
+    passed_label = "WON" if pass_level == "beat" else "PASSED"
     rows: list[str] = []
     # The stop file sits in the run directory, which kept files are relative to.
     run_dir = stop_file.parent
     for st in states:
         round_items = []
         for r in st.rounds:
-            badge = "WON" if r.actual_winner == "ours" else ("ERR" if r.error else "LOST")
+            badge = passed_label if r.actual_winner == "ours" else ("ERR" if r.error else "LOST")
             cls = "won" if r.actual_winner == "ours" else ("err" if r.error else "lost")
             detail = r.error or r.biggest_gap
             if len(r.votes) > 1:
-                breakdown = _format_vote_breakdown(r.votes, critic_backends)
+                breakdown = _format_vote_breakdown(r.votes, critic_backends, pass_level)
                 err_note = f", err {r.error_votes}" if r.error_votes else ""
                 meta = f"ours {r.ours_votes} : bar {r.bar_votes}{err_note}{breakdown}"
             else:
@@ -1713,7 +1757,7 @@ def render_progress_html(
         rows.append(
             f"<section class='card'>"
             f"<h2>{html.escape(st.title)} <code>{html.escape(st.piece_id)}</code> "
-            f"<span class='badge {st.status}'>{st.status.upper()}</span></h2>"
+            f"<span class='badge {st.status}'>{passed_label if st.status == 'won' else st.status.upper()}</span></h2>"
             f"{questions}{reference}<p>Round: {st.current_round}</p>{err_line}"
             f"<ul>{''.join(round_items) or '<li>Waiting to start...</li>'}</ul>"
             f"</section>"
@@ -1784,6 +1828,7 @@ class StateWriter:
         critics_per_backend: int,
         win_rule: str,
         states: list[PieceState],
+        pass_level: str = "beat",
     ) -> None:
         self.gauntlet_dir = gauntlet_dir
         self.goal = goal
@@ -1791,6 +1836,7 @@ class StateWriter:
         self.critic_backends = critic_backends
         self.critics_per_backend = critics_per_backend
         self.win_rule = win_rule
+        self.pass_level = pass_level
         self.states = states
         now = datetime.now(timezone.utc)
         self.started_at = now.strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -1808,6 +1854,7 @@ class StateWriter:
             "critics": self.critic_backends,
             "critics_per_backend": self.critics_per_backend,
             "win_rule": self.win_rule,
+            "pass_level": self.pass_level,
             "started_at": self.started_at,
             "pieces": [
                 {
@@ -1833,6 +1880,7 @@ class StateWriter:
             critic_backends=self.critic_backends,
             critics_per_backend=self.critics_per_backend,
             win_rule=self.win_rule,
+            pass_level=self.pass_level,
             started_at=self.started_at,
             states=self.states,
             stop_file=self.stop_file,
@@ -1856,11 +1904,14 @@ def restore_states(
     critic_backends: list[str],
     critics_per_backend: int,
     win_rule: str,
+    pass_level: str,
 ) -> None:
     """Load earlier rounds from state.json. Raise ValueError if their votes cannot be compared with new ones."""
     try:
         data = json.loads((gauntlet_dir / "state.json").read_text(encoding="utf-8"))
-        saved_rule = (sorted(data["critics"]), data["critics_per_backend"], data["win_rule"])
+        # Runs from before pass levels had to beat the bar.
+        saved_level = data.get("pass_level", "beat")
+        saved_rule = (sorted(data["critics"]), data["critics_per_backend"], data["win_rule"], saved_level)
         saved = {p["id"]: p for p in data["pieces"]}
         rounds = {pid: [RoundRecord(**r) for r in p["rounds"]] for pid, p in saved.items()}
     except FileNotFoundError:
@@ -1872,9 +1923,11 @@ def restore_states(
             f"this run is still active as process {data['pid']}. Stop it first. "
             'If that process is something else, remove "pid" from state.json'
         )
-    if saved_rule != (sorted(critic_backends), critics_per_backend, win_rule):
-        names, count, rule = saved_rule
-        raise ValueError(f"the earlier rounds used --critic {','.join(names)} --critics {count} --win-rule {rule}")
+    if saved_rule != (sorted(critic_backends), critics_per_backend, win_rule, pass_level):
+        names, count, rule, level = saved_rule
+        raise ValueError(
+            f"the earlier rounds used --critic {','.join(names)} --critics {count} --win-rule {rule} --pass-level {level}"
+        )
     gone = [pid for pid, r in rounds.items() if r and pid not in {s.piece_id for s in states}]
     if gone:
         raise ValueError(f"the spec no longer has {', '.join(gone)}, and saving would erase its rounds")
@@ -1904,6 +1957,7 @@ def run_piece_loop(
     critics: list[BackendAdapter],
     critics_per_backend: int = 1,
     win_rule: str = "overall",
+    pass_level: str = "beat",
     critic_workers: int = 12,
     builder_model: str | None,
     critic_models: dict[str, str | None] | str | None,
@@ -2116,6 +2170,7 @@ def run_piece_loop(
             "pick": pick,
             "actual": actual,
             "gap": gap,
+            "gap_size": str(c_res.structured.get("gap_size", "")).strip().lower(),
             "duration_s": round(c_res.duration_s, 2),
             "error": "",
         }
@@ -2320,7 +2375,7 @@ def run_piece_loop(
             return _stop_state("" if control.is_stopped() else reason)
 
         actual, ours_votes, bar_votes, err_votes, combined_gap = evaluate_round(
-            votes, critic_backends, critics_per_backend, win_rule
+            votes, critic_backends, critics_per_backend, win_rule, pass_level
         )
         if actual == "error":
             # Retry only the critic panel next turn so an unjudged draft is not discarded.
@@ -2373,12 +2428,13 @@ def run_piece_loop(
 
         writer.update(_record_judged)
         last_builder_s = 0.0
-        breakdown = _format_vote_breakdown(votes, critic_backends)
+        breakdown = _format_vote_breakdown(votes, critic_backends, pass_level)
         err_suffix = f" ({err_votes} err)" if err_votes else ""
+        verdict = "PASSED" if actual == "ours" and pass_level != "beat" else actual.upper()
         first_line_gap = combined_gap.splitlines()[0][:140] if combined_gap else ""
         print(
             f"[{piece['id']}] Round {round_num}: ours {ours_votes} : bar {bar_votes}{err_suffix}{breakdown} "
-            f"({win_rule}) -> {actual.upper()} | gap: {first_line_gap}",
+            f"({win_rule}, {pass_level}) -> {verdict} | gap: {first_line_gap}",
             flush=True,
         )
 
@@ -2492,7 +2548,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     schema_path.write_text(json.dumps(CRITIC_SCHEMA, indent=2), encoding="utf-8")
 
     prompt = (
-        "Return winner='A' and biggest_gap='Candidate B lacked concrete examples'. "
+        "Return winner='A', biggest_gap='Candidate B lacked concrete examples' and gap_size='small'. "
         "Do not use any tools or run commands."
     )
     all_ok = True
@@ -2508,11 +2564,12 @@ def cmd_check(args: argparse.Namespace) -> int:
                 model=model_map.get(name),
                 timeout_s=args.timeout,
             )
-            if res.ok and res.structured and res.structured.get("winner") in ("A", "B"):
+            answer = res.structured or {}
+            if res.ok and answer.get("winner") in ("A", "B") and answer.get("gap_size"):
                 print(f"OK ({res.duration_s:.1f}s) -> {res.structured}", flush=True)
             else:
                 all_ok = False
-                print(f"FAIL ({res.duration_s:.1f}s) -> {res.error}", flush=True)
+                print(f"FAIL ({res.duration_s:.1f}s) -> {res.error or res.structured}", flush=True)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return 0 if all_ok else 1
@@ -2705,7 +2762,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.resume:
         bar_paths = [_resolve_path(workdir, p["bar_path"]) for p in pieces]
         try:
-            restore_states(gauntlet_dir, states, bar_paths, critic_backends, args.critics, args.win_rule)
+            restore_states(gauntlet_dir, states, bar_paths, critic_backends, args.critics, args.win_rule, args.pass_level)
         except (OSError, ValueError) as exc:
             print(f"Error: cannot resume, {exc}.", file=sys.stderr)
             return 2
@@ -2726,6 +2783,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         args.critics,
         args.win_rule,
         states,
+        args.pass_level,
     )
     writer.flush()
     in_use = [gauntlet_dir, spec_path.parent]
@@ -2741,7 +2799,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"Stop file: {stop_file}", flush=True)
     print(
         f"Running {len(pieces)} piece(s) | builder={builder_name}({builder_mode}) "
-        f"critics={','.join(critic_backends)} x{args.critics} ({total_critics} per question, {args.win_rule})",
+        f"critics={','.join(critic_backends)} x{args.critics} ({total_critics} per question, {args.win_rule}, {args.pass_level})",
         flush=True,
     )
 
@@ -2784,6 +2842,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 critics=critics,
                 critics_per_backend=args.critics,
                 win_rule=args.win_rule,
+                pass_level=args.pass_level,
                 critic_workers=args.critic_workers,
                 builder_model=builder_model_map.get(builder_name),
                 critic_models=critic_model_map,
@@ -2822,7 +2881,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 130
 
     won = sum(1 for s in states if s.status == "won")
-    print(f"\nSummary: {won}/{len(states)} pieces won blind. Progress: {progress_url}", flush=True)
+    outcome = "won blind" if args.pass_level == "beat" else f"passed blind at --pass-level {args.pass_level}"
+    print(f"\nSummary: {won}/{len(states)} pieces {outcome}. Progress: {progress_url}", flush=True)
     _print_output_dir(workdir)
     return 0 if won == len(states) else 1
 
@@ -2878,7 +2938,7 @@ def main(argv: list[str] | None = None) -> int:
     p_review.add_argument("--timeout", type=int, default=300, help="Per-call timeout in seconds")
     p_review.set_defaults(func=cmd_review_criteria)
 
-    p_run = sub.add_parser("run", help="Run a gauntlet spec until every piece wins blind")
+    p_run = sub.add_parser("run", help="Run a gauntlet spec until every piece passes the blind comparison")
     p_run.add_argument("spec", help="Path to spec.json")
     p_run.add_argument("--backend", choices=SUPPORTED_BACKENDS, default="claude")
     p_run.add_argument("--builder", choices=SUPPORTED_BACKENDS, default=None)
@@ -2898,6 +2958,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=WIN_RULES,
         default="overall",
         help="Majority rule when multiple critic backends are enabled",
+    )
+    p_run.add_argument(
+        "--pass-level",
+        choices=tuple(PASS_LEVELS),
+        default="beat",
+        help="beat counts only votes for ours and needs a majority (default). match also counts votes that found "
+        "no real gap, near also counts small gaps, and both need only half of the votes",
     )
     p_run.add_argument("--critic-workers", type=int, default=12, help="Max concurrent critic calls")
     p_run.add_argument("--model", default=None, help="Single model or backend=model,... pairs")

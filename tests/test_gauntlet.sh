@@ -262,6 +262,129 @@ class GauntletUnitTests(unittest.TestCase):
         self.assertIn("weak hook", gap2)
         self.assertNotIn("timeout", gap2)
 
+    def test_pass_level_decides_which_votes_count_and_how_many(self) -> None:
+        def _votes(text: str, backend: str = "claude") -> list[dict]:
+            kinds = {
+                "W": ("ours", "large"), "0": ("bar", "none"), "s": ("bar", "small"),
+                "L": ("bar", "large"), "?": ("bar", None), "E": ("error", None),
+            }
+            out = []
+            for c in text:
+                actual, size = kinds[c]
+                vote = {"backend": backend, "actual": actual, "gap": f"gap {c}", "error": "boom" if c == "E" else ""}
+                out.append({**vote, "gap_size": size} if size else vote)
+            return out
+
+        for text, *expected in (
+            ("WWWWLL", "ours", "ours", "ours"),
+            ("WWWLLL", "bar", "ours", "ours"),
+            ("WW0LLL", "bar", "ours", "ours"),
+            ("WW0000", "bar", "ours", "ours"),
+            ("WWsLLL", "bar", "bar", "ours"),
+            ("ssssss", "bar", "bar", "ours"),
+            ("WW?LLL", "bar", "bar", "bar"),
+            ("0sL", "bar", "bar", "ours"),
+            ("WLL", "bar", "bar", "bar"),
+            # A failed call blocks the verdict only while it could still change it.
+            ("WWLLLE", "bar", "error", "error"),
+            ("WLLLLE", "bar", "bar", "bar"),
+            ("WWsLLE", "bar", "error", "ours"),
+            ("WsLLLE", "bar", "bar", "error"),
+        ):
+            for level, want in zip(("beat", "match", "near"), expected):
+                with self.subTest(votes=text, level=level):
+                    got = gauntlet.evaluate_panel_votes(_votes(text), ["claude"], len(text), "overall", level)
+                    self.assertEqual(got[0], want)
+                    # The score stays what the critics picked.
+                    self.assertEqual(got[1:3], (text.count("W"), sum(c in "0sL?" for c in text)))
+
+        mixed = _votes("sLL") + _votes("WWW", "codex")
+        for rule, want in (("overall", "ours"), ("per-model", "bar")):
+            self.assertEqual(gauntlet.evaluate_panel_votes(mixed, ["claude", "codex"], 3, rule, "near")[0], want)
+        two = _votes("ssL") + _votes("WWL", "codex")
+        for level, want in (("match", "bar"), ("near", "ours")):
+            self.assertEqual(gauntlet.evaluate_panel_votes(two, ["claude", "codex"], 3, "per-model", level)[0], want)
+
+        unsure = _votes("sLE") + _votes("WWW", "codex")
+        for level, want in (("match", "bar"), ("near", "error")):
+            self.assertEqual(gauntlet.evaluate_panel_votes(unsure, ["claude", "codex"], 3, "per-model", level)[0], want)
+
+        # Most critics still preferred the bar here, so the page shows what is left to fix.
+        self.assertEqual(gauntlet.evaluate_panel_votes(_votes("W0sss"), ["claude"], 5, "overall", "near")[4], "gap s")
+        self.assertEqual(gauntlet.evaluate_panel_votes(_votes("WWs"), ["claude"], 3, "overall", "near")[4], "gap W")
+
+        # Each question has to pass at the level on its own.
+        for second, want in (("ssL", "ours"), ("sLL", "bar")):
+            both = [{**v, "question": q} for q, text in ((1, "WWW"), (2, second)) for v in _votes(text)]
+            self.assertEqual(gauntlet.evaluate_round(both, ["claude"], 3, "overall", "near")[0], want)
+            self.assertIn(
+                f"Q1 claude 3:0 (3 accepted) | Q2 claude 0:3 ({second.count('s')} accepted)",
+                gauntlet._format_vote_breakdown(both, ["claude"], "near"),
+            )
+
+        # The builder hears only complaints it can act on.
+        gap = gauntlet.evaluate_panel_votes(_votes("0LL"), ["claude"], 3, "overall")[4]
+        self.assertEqual(gap, "- [claude] gap L\n- [claude] gap L")
+        self.assertIn("gap 0", gauntlet.evaluate_panel_votes(_votes("000"), ["claude"], 3, "overall")[4])
+
+    def test_run_passes_at_the_chosen_level_without_telling_anyone(self) -> None:
+        prompts: list[str] = []
+
+        class CloseCritic(FakeAdapter):
+            def run_builder(self, prompt, **kwargs):
+                prompts.append(prompt)
+                return super().run_builder(prompt, **kwargs)
+
+            def run_critic(self, prompt, **kwargs):
+                prompts.append(prompt)
+                schema = json.loads(kwargs["schema_path"].read_text(encoding="utf-8"))
+                assert schema["properties"]["gap_size"]["enum"] == ["none", "small", "large"]
+                assert "gap_size" in schema["required"]
+                assert gauntlet.GAP_SIZE_GUIDE in prompt
+                res = super().run_critic(prompt, **kwargs)
+                # Not every CLI enforces the schema.
+                res.structured["gap_size"] = "Small "
+                return res
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "bar.md").write_text("bar", encoding="utf-8")
+            spec = root / "spec.json"
+            spec.write_text(json.dumps({"goal": "G", "pieces": [{
+                "id": "p1", "title": "P", "instructions": "Do it",
+                "artifact_path": "out/piece.md", "bar_path": "bar.md",
+            }]}), encoding="utf-8")
+            for level, rc, status, summary in (
+                ("beat", 1, "stopped", "0/1 pieces won blind"),
+                ("match", 1, "stopped", "0/1 pieces passed blind at --pass-level match"),
+                ("near", 0, "won", "1/1 pieces passed blind at --pass-level near"),
+            ):
+                with self.subTest(level=level):
+                    prompts.clear()
+                    out = io.StringIO()
+                    critic = CloseCritic("claude", win_on_round=99)
+                    with mock.patch.object(gauntlet, "get_adapter", return_value=critic), redirect_stdout(out):
+                        self.assertEqual(gauntlet.main([
+                            "run", str(spec), "--state-dir", str(root / level), "--max-rounds", "2", "--pass-level", level,
+                        ]), rc)
+                    self.assertIn(summary, out.getvalue())
+                    self.assertEqual("ours 0 : bar 3 | claude 0:3 (3 accepted) (overall, near) -> PASSED" in out.getvalue(), rc == 0)
+                    saved = json.loads((root / level / "state.json").read_text(encoding="utf-8"))
+                    self.assertEqual((saved["pass_level"], saved["pieces"][0]["status"]), (level, status))
+                    if level == "near":
+                        self.assertEqual(gauntlet.main([
+                            "run", str(spec), "--state-dir", str(root / level), "--resume", "--pass-level", level,
+                        ]), 0)
+                    first = saved["pieces"][0]["rounds"][0]
+                    self.assertEqual((first["ours_votes"], first["bar_votes"]), (0, 3))
+                    page = (root / level / "progress.html").read_text(encoding="utf-8")
+                    self.assertIn("claude picked bar, gap small", page)
+                    self.assertEqual("R1 PASSED" in page and "claude 0:3 (3 accepted)" in page, level == "near")
+                    self.assertNotIn("WON", page)
+                    self.assertTrue(prompts)
+                    for prompt in prompts:
+                        self.assertNotIn("pass level", prompt.lower().replace("-", " "))
+
     def test_render_progress_html_shows_error_votes_for_single_backend(self) -> None:
         st = gauntlet.PieceState("p1", "Piece 1", status="running", current_round=1)
         st.rounds.append(
@@ -648,7 +771,8 @@ class GauntletUnitTests(unittest.TestCase):
             before = (root / "run" / "state.json").read_bytes()
             rc, _, err = _run("--resume", "--critics", "5")
             self.assertEqual(rc, 2)
-            self.assertIn("--critic claude --critics 3 --win-rule overall", err)
+            self.assertIn("--critic claude --critics 3 --win-rule overall --pass-level beat", err)
+            self.assertEqual(_run("--resume", "--pass-level", "near")[0], 2)
             self.assertEqual(_run("--resume", "--win-rule", "per-model")[0], 2)
             self.assertEqual(_run("--resume", "--critic", "codex")[0], 2)
             removed = pieces.pop()
@@ -671,7 +795,10 @@ class GauntletUnitTests(unittest.TestCase):
             bar.write_text("strong bar\n", encoding="utf-8")
             self.assertEqual((root / "run" / "state.json").read_bytes(), before)
 
-            # An unchanged file is not judged twice.
+            # A run from before pass levels counts as beat, and an unchanged file is not judged twice.
+            older = json.loads(before)
+            del older["pass_level"]
+            (root / "run" / "state.json").write_text(json.dumps(older), encoding="utf-8")
             rc, tool, err = _run("--resume", idle=True)
             self.assertEqual((rc, tool.critic_calls), (1, 0))
             self.assertIn("Round 3: error: Builder finished without modifying artifact", err)
@@ -1757,7 +1884,7 @@ class GauntletUnitTests(unittest.TestCase):
                         rc = gauntlet.main(["run", str(spec_path), "--builder", "claude"])
                 self.assertEqual(rc, 0)
                 self.assertIn(f"Progress page: {progress_url}", run_buf.getvalue())
-                self.assertIn("critics=claude x3 (3 per question, overall)", run_buf.getvalue())
+                self.assertIn("critics=claude x3 (3 per question, overall, beat)", run_buf.getvalue())
                 self.assertIn(f"Progress: {progress_url}", run_buf.getvalue())
 
                 int_buf = io.StringIO()

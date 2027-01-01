@@ -5,8 +5,8 @@ description: >-
   quality bar, splits the work into small judgeable pieces, gets the user's
   approval of the judging questions, then runs a builder and separate harsh
   critics on each piece, compares blind against the bar, and loops until it
-  wins. Works across Claude Code, Codex, and Antigravity for builds, writing,
-  code, research, or design.
+  passes at the level the user chose. Works across Claude Code, Codex, and
+  Antigravity for builds, writing, code, research, or design.
   Triggers on "/z-gauntlet-loop", "$z-gauntlet-loop", "gauntlet loop",
   "gauntlet this", "loop until it beats X".
 ---
@@ -20,19 +20,24 @@ On Windows in Git Bash, append `.cmd` to commands under `~/.config/z-agent/bin/`
 ## Flow
 
 1. **Read the goal & detect installed CLIs.** One-line restatement in your head, not on screen. Run `~/.config/z-agent/bin/z-gauntlet detect` to see which CLIs (`agy`, `claude`, `codex`) are installed on this machine.
-2. **Collect choices using the host's structured Ask UI (single batched call).**
+2. **Collect choices using the host's structured Ask UI (two calls).**
    - Always use the host's native interactive question tool: `AskUserQuestion` (Claude Code), `ask_question` (Antigravity), or `request_user_input` (Codex). Each question passed to these tools must include **at least two options** because the UI's built-in `Other` entry does not count toward the schema minimum. Only fall back to numbered plain-text questions if the tool is unavailable in the current mode (for example, Codex Default mode without `default_mode_request_user_input`).
-   - Include only the questions that apply (up to 4 questions in one call; if a host limits a call to 3, split into two calls):
+   - Include only the questions that apply in the first call (up to 4 questions; if a host limits a call to 3, split it):
      - **Quality bar** *(omit if the user already supplied a concrete reference)*: single-select with **2 or 3 named, fetchable, comparable candidate bars**, one line each.
      - **Critic models** *(omit if only 1 CLI is installed)*:
        - On hosts with multi-select Ask UI (`AskUserQuestion` in Claude Code, `ask_question` in Antigravity): use **multi-select checkboxes** (`multiSelect: true` / `is_multi_select: true`) listing every installed CLI (`agy`, `claude`, `codex`), putting the current tool first with `(Recommended)`. Require at least 1 model selected; if the user submits none, re-ask until at least 1 is chosen.
        - On hosts with single-select-only Ask UI (`request_user_input` in Codex, 2-3 options): offer practical single-select presets built from the detected CLIs - e.g. `Current tool only (Recommended)`, `Current + cross-model (e.g. codex,claude)`, and `All installed CLIs (e.g. agy,claude,codex)` (users can choose Other to specify any comma-separated subset).
      - **Critics per model**: single-select for how many blind critics to spawn **per enabled critic model for each judging question** every round (`3 - clear majority, 2 of 3 (Recommended)`, `1 - fast, but one wrong vote decides`, `5 - high-confidence panel (3 of 5)`). Rely on the host Ask UI's built-in final `Other` / free-text option for custom counts (do not duplicate `"Other"` in `options` on hosts that add it automatically; in plain-text fallback, list `4) Custom count` as the last option).
      - For a game or 3D goal, say in the critic count question that the final scene is judged on two questions, which doubles its critic calls.
-     - **Max rounds**: single-select (`Unlimited - until our work wins blind (Recommended)`, `3 rounds`, `5 rounds`; users can pick Other for any custom cap). Never emit `--max-rounds` unless the user explicitly selects a capped option.
-   - **Follow-up question (only if 2+ critic models were checked):** ask one single-select question via Ask UI for the **Win rule**:
-     - `Overall majority (Recommended)` - win when total votes across all critics exceed 50% on each judging question (simpler and faster, e.g. 4 of 6)
-     - `Per-model majority` - must win >50% within every selected critic model on each judging question (stricter; catches blind spots that one model misses)
+     - **Max rounds**: single-select (`Unlimited - until our work passes (Recommended)`, `3 rounds`, `5 rounds`; users can pick Other for any custom cap). Never emit `--max-rounds` unless the user explicitly selects a capped option.
+   - **Second call (always):** ask these together, because both decide when a round passes:
+     - **Pass level**: single-select. Each critic always picks the better candidate and also says how far the loser falls short (`none`, `small`, `large`). The pass level decides which votes count for us:
+       - `Must win` - only votes that pick ours count, and we need more than half
+       - `A tie is enough (Recommended)` - votes for the reference that found no real gap count too, and half is enough. With an odd number of critics this is nearly the same as `Must win`, because critics rarely call two different works equal
+       - `Close is enough (about 90%)` - votes for the reference whose gap shows only side by side count too, and half is enough. Usually the quickest to finish
+     - **Win rule** *(omit if only 1 critic model was checked)*: single-select. Each judging question is counted on its own:
+       - `Overall majority (Recommended)` - count the votes of all critics together (simpler and faster, e.g. 4 of 6 when we must win)
+       - `Per-model majority` - reach the required votes within every selected critic model (stricter, catches blind spots that one model misses). With `Must win` or `A tie is enough` this can take many rounds, so say so in the option
 3. **Prepare the run.** Wait until the user has answered every question above. Then follow steps 1 to 4 of [Running the loop](#running-the-loop). Say first that the user's next decision comes in a few minutes, after the critic models have reviewed the judging questions, unless the reference turns out to be unusable.
 4. **Get the judging questions approved, then run.** Follow the rest of [Running the loop](#running-the-loop). No builder starts before the user approves.
 
@@ -110,14 +115,15 @@ If the goal has a measurable half (load time, token cost, benchmark score, word 
    - If they want a different question after the start, `touch <stop_file>`, wait until the runner exits, edit `spec.json`, get the new wording approved, and run it again. Tell them that every piece starts over at round 1, even one that has already won.
 6. **Run the deterministic runner.** Use the current tool as the builder and the flags from the user's answers:
    ```bash
-   ~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder <tool> --critic <csv> --critics <N> [--win-rule overall|per-model] [--max-rounds <M>]
+   ~/.config/z-agent/bin/z-gauntlet run <spec_path> --builder <tool> --critic <csv> --critics <N> --pass-level beat|match|near [--win-rule overall|per-model] [--max-rounds <M>]
    ```
+   - `--pass-level` is `beat` for `Must win`, `match` for `A tie is enough`, and `near` for `Close is enough`. Without it the runner uses `beat`.
    - Add `--win-rule` only with 2 or more critic models, and `--max-rounds` or `--max-minutes` only if the user set a limit.
    - By default, the builder runs with each CLI's yolo flag (`claude --dangerously-skip-permissions`, `codex exec --dangerously-bypass-approvals-and-sandbox`, `agy --dangerously-skip-permissions`) while critics stay read-only and sandboxed, and run without the user's global instructions. Pass `--no-yolo` if the user wants restricted builder permissions (for example, with untrusted reference bars).
-   - If a run ends before it wins (usage limit, reboot, STOP, round cap), repeat the same command with `--resume`. It continues after the last round, keeps the history on the progress page, and skips pieces that already won. It refuses when the judging questions, the reference, the critic tools or their count, or the win rule changed, because those votes cannot be compared, and when a piece with earlier rounds is missing from the spec. Keep the same critic models too, since it does not check them. `--builder` may change, for example when one tool hit its limit. `--max-rounds` counts from the resume.
+   - If a run ends before it passes (usage limit, reboot, STOP, round cap), repeat the same command with `--resume`. It continues after the last round, keeps the history on the progress page, and skips pieces that already won. It refuses when the judging questions, the reference, the critic tools or their count, the win rule, or the pass level changed, because those votes cannot be compared, and when a piece with earlier rounds is missing from the spec. Keep the same critic models too, since it does not check them. `--builder` may change, for example when one tool hit its limit. `--max-rounds` counts from the resume.
    - Each builder call may run for 30 minutes. Raise `--builder-timeout <seconds>` when one round needs longer, such as a large 3D scene.
 7. **Surface the live progress page.** At run start and again in your final summary, print the exact `progress_url` (`file:///...`) from `z-gauntlet init` (or the URL on the `Progress page:` line from `z-gauntlet run`) as plain text on its own line without Markdown links, backticks, relative paths (such as `.gauntlet/progress.html`), or short link labels, so it stays clickable and browser copy-pasteable across Claude Code, Codex, and Antigravity. Tell the user they can stop anytime with Ctrl-C or `touch <stop_file>`.
-8. **Hand over the output.** In the final summary, give the full path from the `Output directory:` line of `z-gauntlet run`. If the runner says the directory gets deleted, tell the user and offer to copy all of it where they want. The progress page shows the judging questions, the reference, and a history of every round with the version judged, what the builder changed, and every critic's vote. Those copies are in `rounds/` in the run directory and get deleted with it after 10 newer runs, even when the deliverable is in a project, so offer to copy them too.
+8. **Hand over the output.** In the final summary, give the full path from the `Output directory:` line of `z-gauntlet run`. If the runner says the directory gets deleted, tell the user and offer to copy all of it where they want. The progress page shows the judging questions, the reference, and a history of every round with the version judged, what the builder changed, and every critic's vote. Those copies are in `rounds/` in the run directory and get deleted with it after 10 newer runs, even when the deliverable is in a project, so offer to copy them too. Name the pass level and give the actual votes. When a piece passed at `match` or `near` without most votes picking ours, say that it came close to the reference, not that it won.
 
 ## Games and 3D
 
@@ -143,5 +149,5 @@ The goal is met when the scene the player sees matches or beats the reference im
 - **A strawman bar.** Cutting an incomplete fragment out of a longer piece or comparing mismatched lengths/scopes hands the builder a fake round-one win.
 - **The builder judging its own work.** The critic must be a separate agent with fresh context. It should not know how hard the builder tried.
 - **A soft critic.** The runner already asks for a harsh A or B pick, so keep tone and scores out of `judge_criteria`. Scores out of 10 drift upward every round.
-- **Named exit after N rounds.** The exit is winning the comparison, or the user stopping the run. Never add a round count unless the user explicitly chooses one.
+- **Named exit after N rounds.** The exit is passing the comparison at the level the user chose, or the user stopping the run. Never add a round count unless the user explicitly chooses one.
 - **Over-specifying.** Every extra instruction is one fewer decision the agent makes with its own judgment. Minimal wins.
