@@ -539,10 +539,209 @@ class GauntletUnitTests(unittest.TestCase):
             self.assertIn("LIGHT? gap 1", fake.seen_gaps[0])
             self.assertNotIn("DETAIL?", fake.seen_gaps[0])
             self.assertIn("DETAIL? gap 2", fake.seen_gaps[1])
-            self.assertNotIn("LIGHT?", fake.seen_gaps[1])
+            self.assertNotIn("LIGHT?", fake.seen_gaps[1].split("Single biggest remaining gap")[1])
+            # Earlier rounds stay visible in short form.
+            self.assertIn("- Round 1, votes 3:3. Changed: updated. Lost because: LIGHT? gap 1\n", fake.seen_gaps[1])
             page = (root / "progress.html").read_text(encoding="utf-8")
             self.assertIn("Q1 fake 3:0 | Q2 fake 0:3", page)
             self.assertIn("3 per question", page)
+
+    def test_round_summary_is_short_and_names_only_lost_questions(self) -> None:
+        def _vote(question: int, actual: str, gap: str) -> dict:
+            return {"question": question, "backend": "b", "actual": actual, "gap": gap}
+
+        rounds = [
+            gauntlet.RoundRecord(
+                n, "balanced", "3:3", "bar", "- [b] " + "L" * 900, 0.0, 0.0, ours_votes=3, bar_votes=3,
+                votes=[_vote(1, "bar", "minority complaint"), _vote(1, "ours", ""), _vote(2, "bar", "L" * 900)],
+                builder_note=f"note {n}\n\nsecond line " + "가" * 2000,
+            )
+            for n in range(1, 13)
+        ]
+        rounds.insert(11, gauntlet.RoundRecord(99, "-", "-", "error", "", 0.0, 0.0, error="boom"))
+        rounds.append(gauntlet.RoundRecord(13, "-", "-", "bar", "Measurable check failed: slow", 0.0, 0.0))
+        rounds.append(gauntlet.RoundRecord(14, "-", "-", "bar", "newest complaint", 0.0, 0.0))
+        text = gauntlet.summarize_rounds(rounds)
+        lines = text.split("\n")
+        self.assertEqual(len(lines), gauntlet.HISTORY_ROUNDS)
+        self.assertTrue(lines[0].startswith("- Round 5, votes 3:3. Changed: note 5 second line 가"))
+        self.assertIn("Lost because: LLL", lines[0])
+        self.assertLess(len(lines[0]), 800)
+        self.assertEqual(lines[-2], "- Round 13. Lost because: Measurable check failed: slow")
+        self.assertEqual(lines[-1], "- Round 14")
+        for absent in ("minority", "boom", "newest complaint"):
+            self.assertNotIn(absent, text)
+        self.assertEqual(gauntlet.summarize_rounds([]), "")
+
+    def test_resume_continues_after_the_last_round(self) -> None:
+        class Tool(FakeAdapter):
+            """Build p1 and p2 as separate files. Critics pick ours in the rounds listed for each piece."""
+            wins = {"p1": {4}, "p2": {1}}
+            broken = stopping = late_stop = idle = False
+
+            def __init__(self) -> None:
+                super().__init__("claude", win_on_round=1)
+                self.built: list[tuple[str, str]] = []
+
+            def run_builder(self, prompt, *, cwd, **kwargs):
+                pid = "p1" if "(p1)" in prompt else "p2"
+                self.built.append((pid, prompt))
+                if self.idle:
+                    return gauntlet.RunResult(True, text="nothing")
+                n = sum(p == pid for p, _ in self.built) + self.offset.get(pid, 0)
+                (cwd / f"{pid}.md").write_text(f"{pid} ours draft round {n}\n", encoding="utf-8")
+                return gauntlet.RunResult(True, text=f"change {n}")
+
+            def run_critic(self, prompt, **kwargs):
+                for hidden in ("Recent rounds", "Changed:", "change "):
+                    assert hidden not in prompt
+                if self.stopping or self.late_stop:
+                    kwargs["control"].request_stop("test")
+                if self.broken or self.stopping:
+                    return gauntlet.RunResult(False, error="limit")
+                pid = "p1" if "p1 ours" in prompt else "p2"
+                n = int(prompt.split("ours draft round ")[1].split()[0])
+                self.win_on_round = n if n in self.wins[pid] else 99
+                return super().run_critic(prompt, **kwargs)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bar = root / "bar.md"
+            bar.write_text("strong bar\n", encoding="utf-8")
+            spec = root / "spec.json"
+            pieces = [
+                {
+                    "id": pid, "title": pid, "instructions": "Do it",
+                    "artifact_path": f"{pid}.md", "bar_path": "bar.md", "judge_criteria": "Which?",
+                }
+                for pid in ("p1", "p2")
+            ]
+
+            def _write_spec() -> None:
+                spec.write_text(json.dumps({"goal": "G", "pieces": pieces}), encoding="utf-8")
+
+            def _run(*extra: str, **attrs) -> tuple[int, Tool, str]:
+                tool = Tool()
+                tool.offset = {"p1": p1_drafts}
+                for key, value in attrs.items():
+                    setattr(tool, key, value)
+                err = io.StringIO()
+                with mock.patch.object(gauntlet, "get_adapter", return_value=tool), redirect_stderr(err):
+                    rc = gauntlet.main(["run", str(spec), "--state-dir", str(root / "run"), *extra])
+                return rc, tool, err.getvalue()
+
+            def _saved() -> dict:
+                return json.loads((root / "run" / "state.json").read_text(encoding="utf-8"))
+
+            _write_spec()
+            p1_drafts = 0
+            rc, tool, err = _run("--resume")
+            self.assertEqual((rc, tool.built), (2, []))
+            self.assertIn("nothing to resume", err)
+            self.assertFalse((root / "run").exists())
+
+            rc, _, _ = _run("--max-rounds", "2")
+            self.assertEqual(rc, 1)
+            self.assertEqual([p["status"] for p in _saved()["pieces"]], ["stopped", "won"])
+
+            # Votes from a different comparison must not be mixed in.
+            before = (root / "run" / "state.json").read_bytes()
+            rc, _, err = _run("--resume", "--critics", "5")
+            self.assertEqual(rc, 2)
+            self.assertIn("--critic claude --critics 3 --win-rule overall", err)
+            self.assertEqual(_run("--resume", "--win-rule", "per-model")[0], 2)
+            self.assertEqual(_run("--resume", "--critic", "codex")[0], 2)
+            removed = pieces.pop()
+            _write_spec()
+            rc, _, err = _run("--resume")
+            self.assertEqual(rc, 2)
+            self.assertIn("no longer has p2", err)
+            pieces.append(removed)
+            pieces[0]["judge_criteria"] = "Other?"
+            _write_spec()
+            rc, _, err = _run("--resume")
+            self.assertEqual(rc, 2)
+            self.assertIn("judging questions of p1 changed", err)
+            pieces[0]["judge_criteria"] = "Which?"
+            _write_spec()
+            bar.write_text("another bar\n", encoding="utf-8")
+            rc, _, err = _run("--resume")
+            self.assertEqual(rc, 2)
+            self.assertIn("reference of p1 changed", err)
+            bar.write_text("strong bar\n", encoding="utf-8")
+            self.assertEqual((root / "run" / "state.json").read_bytes(), before)
+
+            # An unchanged file is not judged twice.
+            rc, tool, err = _run("--resume", idle=True)
+            self.assertEqual((rc, tool.critic_calls), (1, 0))
+            self.assertIn("Round 3: error: Builder finished without modifying artifact", err)
+            (root / "run" / "state.json").write_bytes(before)
+
+            # Three critic failures end the run with a finished draft that nobody judged.
+            p1_drafts = 2
+            crashed = json.loads(before)
+            crashed["pieces"][0]["status"] = "running"
+            crashed["pid"] = 999_999_999
+            (root / "run" / "state.json").write_text(json.dumps(crashed), encoding="utf-8")
+            rc, tool, _ = _run("--resume", broken=True)
+            self.assertEqual(rc, 1)
+            self.assertEqual([pid for pid, _ in tool.built], ["p1"])
+            self.assertIn("This is round 3.", tool.built[0][1])
+            self.assertIn("- Round 1, votes 0:3. Changed: change 1. Lost because: claude gap from round 1", tool.built[0][1])
+            self.assertIn("gap to close: - [claude] claude gap from round 2" , tool.built[0][1])
+            self.assertEqual([r["round_num"] for r in _saved()["pieces"][0]["rounds"]], [1, 2, 3, 4, 5])
+
+            # Stopping while critics judge that draft does not lose it either.
+            p1_drafts = 3
+            rc, tool, _ = _run("--resume", stopping=True)
+            self.assertEqual((rc, tool.built), (1, []))
+            p1 = _saved()["pieces"][0]
+            self.assertEqual((p1["status"], p1["rounds"][-1]["round_num"]), ("stopped", 6))
+            self.assertIn("Stopped before the critics finished", p1["rounds"][-1]["error"])
+
+            # The draft is judged first but still has to pass the check, and a round cap counts from the resume.
+            stopped = (root / "run" / "state.json").read_bytes()
+            pieces[0]["check_cmd"] = "exit 1"
+            _write_spec()
+            draft = (root / "p1.md").read_bytes()
+            rc, tool, _ = _run("--resume", "--max-rounds", "1")
+            self.assertEqual((rc, tool.built, tool.critic_calls), (1, [], 0))
+            (root / "run" / "state.json").write_bytes(stopped)
+            rc, tool, _ = _run("--resume", "--max-rounds", "2")
+            self.assertEqual((rc, len(tool.built), tool.critic_calls), (1, 1, 0))
+            (root / "p1.md").write_bytes(draft)
+            del pieces[0]["check_cmd"]
+            _write_spec()
+            (root / "run" / "state.json").write_bytes(stopped)
+            # A stop that arrives with the last vote keeps the verdict.
+            rc, tool, _ = _run("--resume", late_stop=True)
+            self.assertEqual((rc, tool.built, tool.critic_calls), (1, [], 3))
+            last = _saved()["pieces"][0]["rounds"][-1]
+            self.assertEqual((last["round_num"], last["actual_winner"], last["builder_note"]), (7, "bar", "change 3"))
+
+            rc, tool, _ = _run("--resume")
+            self.assertEqual(rc, 0)
+            self.assertEqual([pid for pid, _ in tool.built], ["p1"])
+            self.assertIn("claude gap from round 3", tool.built[0][1].split("gap to close")[1])
+            p1, p2 = _saved()["pieces"]
+            self.assertEqual((p1["status"], p1["rounds"][-1]["round_num"]), ("won", 8))
+            self.assertEqual((p2["status"], len(p2["rounds"])), ("won", 1))
+            page = (root / "run" / "progress.html").read_text(encoding="utf-8")
+            for text in ("p1 ours draft round 1\n", "p1 ours draft round 4\n", "p2 ours draft round 1\n"):
+                self.assertIn(text, page)
+
+            state = _saved()
+            state["pieces"][0]["status"] = "running"
+            (root / "run" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+            rc, tool, err = _run("--resume")
+            self.assertEqual((rc, tool.built), (2, []))
+            self.assertIn(f"still active as process {os.getpid()}", err)
+            with mock.patch.object(gauntlet, "create_run_dir", side_effect=AssertionError), redirect_stderr(io.StringIO()):
+                self.assertEqual(gauntlet.main(["run", str(spec), "--resume"]), 2)
+            (root / "run" / "state.json").write_text('{"pieces": []}', encoding="utf-8")
+            rc, _, err = _run("--resume")
+            self.assertEqual(rc, 2)
+            self.assertIn("cannot read the earlier rounds", err)
 
     def test_builder_has_its_own_longer_timeout(self) -> None:
         seen = []

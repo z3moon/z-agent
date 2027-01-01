@@ -96,6 +96,7 @@ PIECE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DEFAULT_RETENTION_COUNT = 10
 DEFAULT_BUILDER_TIMEOUT_S = 1800
 STOP_GRACE_S = 10
+HISTORY_ROUNDS = 10
 LEGACY_ACTIVE_GRACE_S = 24 * 3600
 
 
@@ -1238,6 +1239,38 @@ def resolve_actual_winner(ours_slot: str, critic_pick: str) -> str:
     return "ours" if critic_pick == ours_slot else "bar"
 
 
+def _judged(rounds: list[RoundRecord]) -> list[RoundRecord]:
+    return [r for r in rounds if r.actual_winner in ("ours", "bar")]
+
+
+def _one_line(text: str, limit: int) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[:limit] + "..."
+
+
+def summarize_rounds(rounds: list[RoundRecord]) -> str:
+    """List what recent rounds changed and why they lost. Full complaints would flood the prompt."""
+    recent = _judged(rounds)[-HISTORY_ROUNDS:]
+    lines = []
+    for r in recent:
+        line = f"- Round {r.round_num}"
+        if r.votes:
+            line += f", votes {r.ours_votes}:{r.bar_votes}"
+        if r.builder_note:
+            line += f". Changed: {_one_line(r.builder_note, 400)}"
+        # The newest complaint follows in full.
+        if r is not recent[-1]:
+            gaps: dict[int, str] = {}
+            for v in r.votes:
+                # biggest_gap leaves out complaints about questions we won.
+                if v["actual"] == "bar" and v.get("gap") and v["gap"] in r.biggest_gap:
+                    gaps.setdefault(v.get("question", 1), v["gap"])
+            lost = " / ".join(_one_line(g, 300) for g in gaps.values() or [r.biggest_gap] if g)
+            line += f". Lost because: {lost}" if lost else ""
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def build_builder_prompt(
     *,
     goal: str,
@@ -1246,6 +1279,7 @@ def build_builder_prompt(
     bar_rel: str,
     round_num: int,
     last_gap: str | None,
+    history: str = "",
     retry_note: str | None = None,
 ) -> str:
     parts = [
@@ -1263,6 +1297,12 @@ def build_builder_prompt(
         parts.append(
             f"This is round {round_num}. A blind harsh critic compared our previous output against the bar and picked the bar."
         )
+        if history:
+            parts.append(
+                f"Recent rounds, all lost, with votes as ours:bar:\n{history}\n"
+                "Do not go back to something critics already rejected. If the gap below is the opposite of an "
+                "earlier one, solve it in a new way instead of undoing the earlier fix."
+            )
         parts.append(f"Single biggest remaining gap to close: {last_gap}")
         parts.append("Fix that gap decisively without degrading other qualities. Update the artifact file directly.")
     if retry_note:
@@ -1777,6 +1817,7 @@ class StateWriter:
                     "current_round": s.current_round,
                     "last_error": s.last_error,
                     "reference": s.reference,
+                    "questions": s.questions,
                     "rounds": [r.__dict__ for r in s.rounds],
                 }
                 for s in self.states
@@ -1806,6 +1847,50 @@ class StateWriter:
         with self._lock:
             mutator()
             self._flush_locked()
+
+
+def restore_states(
+    gauntlet_dir: Path,
+    states: list[PieceState],
+    bar_paths: list[Path],
+    critic_backends: list[str],
+    critics_per_backend: int,
+    win_rule: str,
+) -> None:
+    """Load earlier rounds from state.json. Raise ValueError if their votes cannot be compared with new ones."""
+    try:
+        data = json.loads((gauntlet_dir / "state.json").read_text(encoding="utf-8"))
+        saved_rule = (sorted(data["critics"]), data["critics_per_backend"], data["win_rule"])
+        saved = {p["id"]: p for p in data["pieces"]}
+        rounds = {pid: [RoundRecord(**r) for r in p["rounds"]] for pid, p in saved.items()}
+    except FileNotFoundError:
+        raise ValueError(f"nothing to resume in {gauntlet_dir}") from None
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"cannot read the earlier rounds in {gauntlet_dir / 'state.json'} ({exc!r})") from exc
+    if _is_run_active(gauntlet_dir, latest_mtime=0.0, now=time.time()):
+        raise ValueError(
+            f"this run is still active as process {data['pid']}. Stop it first. "
+            'If that process is something else, remove "pid" from state.json'
+        )
+    if saved_rule != (sorted(critic_backends), critics_per_backend, win_rule):
+        names, count, rule = saved_rule
+        raise ValueError(f"the earlier rounds used --critic {','.join(names)} --critics {count} --win-rule {rule}")
+    gone = [pid for pid, r in rounds.items() if r and pid not in {s.piece_id for s in states}]
+    if gone:
+        raise ValueError(f"the spec no longer has {', '.join(gone)}, and saving would erase its rounds")
+    for state, bar_path in zip(states, bar_paths):
+        if not rounds.get(state.piece_id):
+            continue
+        old = saved[state.piece_id]
+        if old.get("questions") != state.questions:
+            raise ValueError(f"the judging questions of {state.piece_id} changed or were not saved")
+        if _file_sha256(bar_path) != _file_sha256(gauntlet_dir / old["reference"]):
+            raise ValueError(f"the reference of {state.piece_id} changed")
+        state.rounds = rounds[state.piece_id]
+        state.current_round = state.rounds[-1].round_num
+        state.reference = old["reference"]
+        if old["status"] == "won":
+            state.status = "won"
 
 
 def run_piece_loop(
@@ -1886,7 +1971,7 @@ def run_piece_loop(
 
     last_gap: str | None = None
     consecutive_errors = 0
-    round_num = 0
+    round_num = state.rounds[-1].round_num if state.rounds else 0
     judged_rounds = 0
     last_judged_hash: str | None = None
     retry_critic_only = False
@@ -1896,6 +1981,14 @@ def run_piece_loop(
     builder_note = ""
     last_check_passed: bool | None = None
     last_check_note = ""
+
+    if earlier := _judged(state.rounds):
+        last_gap = earlier[-1].biggest_gap
+        last_judged_hash = _file_sha256(writer.gauntlet_dir / earlier[-1].output)
+    # Critics never finished judging this draft, so it goes through capture and check again without a new build.
+    unjudged: RoundRecord | None = None
+    if state.rounds and state.rounds[-1].actual_winner == "error" and state.rounds[-1].votes:
+        unjudged = state.rounds[-1]
 
     def _deadline_reached() -> bool:
         return deadline is not None and time.monotonic() >= deadline
@@ -2043,7 +2136,8 @@ def run_piece_loop(
             round_output = ""
             builder_note = ""
             before_hash = _file_sha256(artifact_path)
-            print(f"[{piece['id']}] Round {round_num}: running builder ({builder.name})...", flush=True)
+            who = "judging the last draft first" if unjudged else f"running builder ({builder.name})"
+            print(f"[{piece['id']}] Round {round_num}: {who}...", flush=True)
             b_prompt = build_builder_prompt(
                 goal=goal,
                 piece=piece,
@@ -2051,17 +2145,22 @@ def run_piece_loop(
                 bar_rel=str(bar_path) if piece["bar_path"].startswith("~") else piece["bar_path"],
                 round_num=round_num,
                 last_gap=last_gap,
+                history=summarize_rounds(state.rounds),
                 retry_note=builder_retry_note,
             )
             builder_retry_note = None
-            b_res = builder.run_builder(
-                b_prompt,
-                cwd=workdir,
-                model=builder_model,
-                yolo=yolo,
-                timeout_s=builder_timeout,
-                control=control,
-            )
+            if unjudged:
+                b_res = RunResult(True, text=unjudged.builder_note)
+                unjudged = None
+            else:
+                b_res = builder.run_builder(
+                    b_prompt,
+                    cwd=workdir,
+                    model=builder_model,
+                    yolo=yolo,
+                    timeout_s=builder_timeout,
+                    control=control,
+                )
             last_builder_s = b_res.duration_s
             builder_note = b_res.text.strip()[:2000]
             if control.is_stopped():
@@ -2206,10 +2305,19 @@ def run_piece_loop(
                 votes = [f.result() for f in futs]
         critic_wall_s = time.monotonic() - c_t0
 
-        if control.is_stopped():
-            return _stop_state()
-        if _deadline_reached():
-            return _stop_state("Time limit reached")
+        # A full set of votes still counts when the stop arrives late.
+        unfinished = any(v["actual"] == "error" for v in votes)
+        if unfinished and (control.is_stopped() or _deadline_reached()):
+            reason = "Stopped" if control.is_stopped() else "Time limit reached"
+            # Keep the draft on record so that --resume judges it instead of building again.
+            _record_error(
+                f"{reason} before the critics finished",
+                builder_s=last_builder_s,
+                critic_s=critic_wall_s,
+                error_votes=sum(v["actual"] == "error" for v in votes),
+                votes=votes,
+            )
+            return _stop_state("" if control.is_stopped() else reason)
 
         actual, ours_votes, bar_votes, err_votes, combined_gap = evaluate_round(
             votes, critic_backends, critics_per_backend, win_rule
@@ -2580,15 +2688,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         gauntlet_dir = _resolve_path(Path.cwd(), args.state_dir)
     elif _is_strictly_under(spec_path.parent, state_root):
         gauntlet_dir = spec_path.parent.resolve()
+    elif args.resume:
+        print("Error: --resume needs a spec inside its run directory, or --state-dir.", file=sys.stderr)
+        return 2
     else:
         gauntlet_dir = create_run_dir(workdir)
-    gauntlet_dir.mkdir(parents=True, exist_ok=True)
-    stop_file = gauntlet_dir / "STOP"
-    if stop_file.exists():
-        stop_file.unlink()
-
-    schema_path = gauntlet_dir / "critic_schema.json"
-    _atomic_write_text(schema_path, json.dumps(CRITIC_SCHEMA, indent=2))
 
     states = [
         PieceState(
@@ -2598,6 +2702,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
         for p in pieces
     ]
+    if args.resume:
+        bar_paths = [_resolve_path(workdir, p["bar_path"]) for p in pieces]
+        try:
+            restore_states(gauntlet_dir, states, bar_paths, critic_backends, args.critics, args.win_rule)
+        except (OSError, ValueError) as exc:
+            print(f"Error: cannot resume, {exc}.", file=sys.stderr)
+            return 2
+
+    gauntlet_dir.mkdir(parents=True, exist_ok=True)
+    stop_file = gauntlet_dir / "STOP"
+    if stop_file.exists():
+        stop_file.unlink()
+
+    schema_path = gauntlet_dir / "critic_schema.json"
+    _atomic_write_text(schema_path, json.dumps(CRITIC_SCHEMA, indent=2))
+
     writer = StateWriter(
         gauntlet_dir,
         spec["goal"],
@@ -2676,6 +2796,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 control=control,
             )
             for piece, state in zip(pieces, states)
+            if state.status != "won"
         ]
         for fut in concurrent.futures.as_completed(futs):
             fut.result()
@@ -2797,7 +2918,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_run.set_defaults(yolo=True)
     p_run.add_argument("--state-dir", default=None, help="Override runtime state directory")
-    p_run.add_argument("--max-rounds", type=int, default=None, help="Optional cap, omitted by default")
+    p_run.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue an earlier run after its last round and skip pieces that already won",
+    )
+    p_run.add_argument(
+        "--max-rounds", type=int, default=None, help="Optional cap on rounds judged by this command, omitted by default"
+    )
     p_run.add_argument("--max-minutes", type=float, default=None, help="Optional wall-clock cap")
     p_run.add_argument("--parallel", type=int, default=1, help="Max concurrent pieces (default 1)")
     p_run.add_argument(
